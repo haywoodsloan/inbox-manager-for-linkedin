@@ -644,6 +644,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   color: var(--ink);
 }
 .mx { color: var(--teal-ink); background: var(--teal-wash); border-radius: 3px; box-shadow: 0 0 0 1px var(--teal-wash); }
+.mx.mx-tag { color: var(--plum); background: var(--plum-wash); box-shadow: 0 0 0 1px var(--plum-wash); }
 .mx.mx-error { color: var(--alert); background: var(--alert-wash); box-shadow: 0 0 0 1px var(--alert-wash); text-decoration: underline wavy var(--alert); text-decoration-skip-ink: none; text-underline-offset: 3px; }
 /* One line, so the dialog does not move when the cursor leaves the box. */
 .mx-diag { min-height: 22px; padding: 4px 2px 0; font-size: var(--small); color: var(--graphite); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

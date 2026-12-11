@@ -1515,11 +1515,11 @@ t("macros: the three names, however they are written", () => {
 t("macros: mistakes are caught, other braces are text", () => {
   same(marks("{frstName}"), [["{frstName}", null, "Unknown macro {frstName}. Did you mean {firstName}?"]]);
   same(marks("{lastNme}"), [["{lastNme}", null, "Unknown macro {lastNme}. Did you mean {lastName}?"]]);
-  same(marks("{company}"), [["{company}", null, "Unknown macro {company}. Use {firstName}, {lastName} or {fullName}."]]);
+  same(marks("{company}"), [["{company}", null, "Unknown macro {company}. Use {firstName}, {lastName} or {fullName}, or {tag:company} for tags such as \u201ccompany: \u2026\u201d."]]);
   same(marks("Hi {first, ok"), [["{first", null, "Close the macro with }: {firstName}"]]);
   same(marks("Hi {f"), [["{f", null, "Finish the macro: {firstName} or {fullName}"]]);
   same(marks("{first {last}"), [["{first", null, "Close the macro with }: {firstName}"], ["{last}", "lastName", null]]);
-  for (const plain of ["{ }", "{}", "{:-)}", "{ return x }", "price {50}", "{x", "a { b", "}{", "{see the attached file please}", "{firstNameX more", "{\\nfirst}"]) same(marks(plain), [], plain);
+  for (const plain of ["{ }", "{}", "{:-)}", "{ return x }", "price {50}", "{x", "a { b", "}{", "{see the attached file please}", "{firstNameX more", "{\nfirst}"]) same(marks(plain), [], plain);
   // names that objects already have are not macros
   for (const odd of ["{constructor}", "{__proto__}", "{toString}", "{hasOwnProperty}", "{valueOf"]) {
     const m = M.parse(odd).macros;
@@ -1543,14 +1543,14 @@ t("macros: the name parts of every kind of recipient", () => {
 });
 t("macros: filling in, and what is missing", () => {
   const ana = { first: "Ana", last: "Ruiz", name: "Ana Ruiz" };
-  assert.strictEqual(M.fill("Hi {firstName},\\n{fullName} ({last}) {{first}}", ana), "Hi Ana,\\nAna Ruiz (Ruiz) Ana");
+  assert.strictEqual(M.fill("Hi {firstName},\n{fullName} ({last}) {{first}}", ana), "Hi Ana,\nAna Ruiz (Ruiz) Ana");
   assert.strictEqual(M.fill("No macros { here }", ana), "No macros { here }");
   assert.strictEqual(M.fill("Hi {frstName}", ana), "Hi {frstName}", "a mistake is left as typed; the dialog does not send it");
   assert.strictEqual(M.fill("Hi {firstName}", { first: '<img src=x onerror="1">', last: "$& $1 $$" }), 'Hi <img src=x onerror="1">', "names are text, never patterns or markup");
   assert.strictEqual(M.fill("{lastName}", { first: "a", last: "$& $` $'" }), "$& $` $'");
   assert.strictEqual(M.fill("Hi {lastName}!", { first: "Cher", last: "" }), "Hi !");
-  same(M.missing("Hi {firstName} {lastName}", { first: "Cher", last: "" }), ["lastName"]);
-  same(M.missing("Hi {firstName}", null), ["firstName"]);
+  same(M.missing("Hi {firstName} {lastName}", { first: "Cher", last: "" }), ["{lastName}"]);
+  same(M.missing("Hi {firstName}", null), ["{firstName}"]);
   same(M.missing("Hi there", null), []);
   assert.strictEqual(M.fill(null, ana), "");
 });
@@ -1576,17 +1576,75 @@ t("macros: suggestions while typing", () => {
   assert.strictEqual(M.suggest("{", 99).from, 0, "a caret past the end counts as the end");
 });
 t("macros: what the macro at the caret does", () => {
-  const ana = { first: "Ana", last: "Ruiz", name: "Ana Ruiz" };
+  const ana = { who: "Ana Ruiz", person: { first: "Ana", last: "Ruiz", name: "Ana Ruiz" } };
   same(M.describe("Hi {firstName}", 5, ana), { level: "info", text: "{firstName}: their first name. For Ana Ruiz: Ana" });
   same(M.describe("Hi {firstName}", 14, ana), { level: "info", text: "{firstName}: their first name. For Ana Ruiz: Ana" }, "right after the }");
-  same(M.describe("Hi {lastName}", 5, { first: "Cher", last: "" }), { level: "info", text: "{lastName}: their last name. Cher has none on LinkedIn." });
+  same(M.describe("Hi {lastName}", 5, { person: { first: "Cher", last: "" } }), { level: "info", text: "{lastName}: their last name. Cher has none on LinkedIn." });
   same(M.describe("Hi {fullName}", 5), { level: "info", text: "{fullName}: their first and last name." });
+  same(M.describe("Hi {firstName}", 5, { who: "Docs writers weekly", person: null }), { level: "info", text: "{firstName}: their first name. Docs writers weekly has no one name to use." });
   same(M.describe("Hi {frstName}", 5, ana).level, "error");
   assert.strictEqual(M.describe("Hi {firstName}", 3, ana), null, "before the {");
   assert.strictEqual(M.describe("Hi there", 2, ana), null);
 });
+t("tag macros: tags written as name: value", () => {
+  const f = M.fieldsOf(["event: DevDays", "Company name:Contoso", "weekly", "design review", "event: DevDays", "name: Nick", ": x", "a b c: x", "toolongtobeaname-reallyreally: x", 5, null, "constructor: c", "__proto__: p"]);
+  same(Object.keys(f).sort(), ["companyname", "constructor", "event", "name"], "a tag name starts with a letter");
+  same([f.event.name, f.event.values, f.companyname.name, f.companyname.values, f.name.values, f.constructor.values], ["event", ["DevDays"], "Company name", ["Contoso"], ["Nick"], ["c"]]);
+  same(M.fieldsOf(["event: A", "Event: B"]).event.values, ["A", "B"], "two values: unclear");
+  assert.strictEqual(M.valueOf(M.fieldsOf(["event: A", "Event: B"]), "event"), "");
+  assert.strictEqual(M.valueOf(M.fieldsOf([]), "toString"), "");
+  same(Object.keys(M.fieldsOf(undefined)), []);
+  // what a new group shares: the same single value for everyone
+  const shared = M.sharedFields([M.fieldsOf(["event: DevDays", "team: Docs", "x: 1"]), M.fieldsOf(["event: DevDays", "team: Docs", "x: 2"]), M.fieldsOf(["event: DevDays", "team: Docs", "team: Web"])]);
+  same(Object.keys(shared), ["event"]);
+  same(Object.keys(M.sharedFields([])), []);
+});
+t("tag macros: {tag:...} never clashes with the name macros", () => {
+  const ctx = { fields: M.fieldsOf(["event: DevDays", "Company name: Contoso", "name: Nick", "first: Uno"]) };
+  const tm = (text) => M.parse(text, ctx).macros.map((m) => [m.raw, m.id, m.field, m.diag ? m.diag.message : null]);
+  same(tm("{tag:event} {TAG : Event} {{tag:event}} {tag:company name} {tag:Company_Name}"), [["{tag:event}", null, "event", null], ["{TAG : Event}", null, "event", null], ["{{tag:event}}", null, "event", null], ["{tag:company name}", null, "companyname", null], ["{tag:Company_Name}", null, "companyname", null]]);
+  // a tag called "name" or "first" is only ever {tag:name} / {tag:first}
+  same(tm("{name} {tag:name} {first} {tag:first}"), [["{name}", "fullName", null, null], ["{tag:name}", null, "name", null], ["{first}", "firstName", null, null], ["{tag:first}", null, "first", null]]);
+  const conv = M.fieldsOf(["name: Nick", "first: Uno", "event: DevDays"]);
+  assert.strictEqual(M.fill("{name}/{tag:name} {first}/{tag:first} at {tag:event}", { first: "Ana", last: "Ruiz" }, conv, ctx), "Ana Ruiz/Nick Ana/Uno at DevDays");
+  // mistakes
+  same(tm("{event}"), [["{event}", null, null, "Unknown macro {event}. Did you mean {tag:event}?"]]);
+  same(tm("{tag:evnt}"), [["{tag:evnt}", null, null, "No conversation is tagged “evnt: …”. Did you mean {tag:event}?"]]);
+  same(tm("{tag:team}"), [["{tag:team}", null, null, "No conversation is tagged “team: …” yet. Tag the conversations that way to use {tag:team}."]]);
+  same(tm("{tag:}").map((x) => x[3].startsWith("Put a tag name after tag:")), [true]);
+  same(tm("{tag:a b c}").map((x) => x[3].startsWith("Put a tag name after tag:")), [true]);
+  same(tm("{tag:ev more"), [["{tag:ev", null, null, "Finish the macro: {tag:event}"]]);
+  same(tm("{tag:event, more"), [["{tag:event", null, null, "Close the macro with }: {tag:event}"]]);
+  same(tm("{tag:"), [["{tag:", null, null, "Finish the macro: {tag:Company name}, {tag:event}, {tag:first} or {tag:name}"]]);
+  same(M.parse("{tag:x}").macros[0].diag.message, "No conversation is tagged “x: …” yet. Tag the conversations that way to use {tag:x}.", "no tags at all");
+  same(M.parse("{tag:event} {firstName} {tag:event}", ctx).fields, ["event"]);
+  same(M.parse("{tag:event} {firstName}", ctx).used, ["firstName"]);
+});
+t("tag macros: filling in, suggestions and what they are", () => {
+  const ctx = { fields: M.fieldsOf(["event: DevDays", "event: Build", "Company name: Contoso", "Q3: hiring"]) };
+  const conv = M.fieldsOf(["event: DevDays"]);
+  assert.strictEqual(M.fill("At {tag:event}, {firstName}. {tag:Q3}", { first: "Ana" }, conv, ctx), "At DevDays, Ana. ");
+  same(M.missing("At {tag:event} {tag:q3} {lastName}", { first: "Ana" }, conv, ctx), ["{lastName}", "{tag:Q3}"]);
+  assert.strictEqual(M.fill("{tag:event}", null, M.fieldsOf(["event: A", "event: B"]), ctx), "", "two values fill in nothing; the dialog stops the send");
+  assert.strictEqual(M.fill("{tag:event}", null, conv), "DevDays", "without a context, the conversation's own tags");
+  const labels = (s) => (s ? s.items.map((i) => i.label) : null);
+  same(labels(M.suggest("Hi {", 4, ctx)), ["{firstName}", "{lastName}", "{fullName}", "{tag:Company name}", "{tag:event}", "{tag:Q3}"]);
+  same(labels(M.suggest("Hi {ev", 6, ctx)), ["{tag:event}"]);
+  same(labels(M.suggest("Hi {tag:", 8, ctx)), ["{tag:Company name}", "{tag:event}", "{tag:Q3}"]);
+  same(labels(M.suggest("Hi {tag:c", 9, ctx)), ["{tag:Company name}"]);
+  same(labels(M.suggest("Hi {ta", 6, ctx)), ["{tag:Company name}", "{tag:event}", "{tag:Q3}"]);
+  assert.strictEqual(M.suggest("Hi {tag:event}", 13, ctx), null, "finished");
+  same(M.suggest("Hi {tag:ev}", 10, ctx).to, 11, "takes the } already there");
+  assert.ok(M.suggest("Hi {ev", 6, ctx).items[0].detail.includes("event: DevDays"));
+  same(M.describe("At {tag:event}", 6, { who: "Docs writers weekly", person: null, fields: conv }, ctx), { level: "info", text: "{tag:event}: from the conversation's “event: …” tag. For Docs writers weekly: DevDays" });
+  same(M.describe("At {tag:event}", 6, { who: "Bo Chen", fields: M.fieldsOf([]) }, ctx).text, "{tag:event}: from the conversation's “event: …” tag. Bo Chen has no event tag.");
+  same(M.describe("At {tag:event}", 6, { who: "Bo Chen", fields: M.fieldsOf(["event: A", "event: B"]) }, ctx).text, "{tag:event}: from the conversation's “event: …” tag. Bo Chen has more than one: A, B.");
+  same(M.describe("At {tag:event}", 6, { who: "Everyone", fields: conv, shared: true }, ctx).text, "{tag:event}: from the “event: …” tag that everyone shares. For Everyone: DevDays");
+});
 t("macros: random text never throws, covers every character once and stays fast", () => {
-  const alphabet = ["{", "}", "{{", "}}", "first", "Name", "last", "full", " ", "\\n", "x", "_", "-", "é", "😀", "constructor", "__proto__", ":", "$&"];
+  const alphabet = ["{", "}", "{{", "}}", "first", "Name", "last", "full", " ", "\n", "x", "_", "-", "é", "😀", "constructor", "__proto__", ":", "$&", "tag:", "event", "TAG :"];
+  const ctx = { fields: M.fieldsOf(["event: DevDays", "x: y", "constructor: c"]) };
+  const conv = M.fieldsOf(["event: DevDays", "constructor: c"]);
   let seed = 7;
   const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
   const ana = { first: "Ana", last: "Ruiz", name: "Ana Ruiz" };
@@ -1595,18 +1653,18 @@ t("macros: random text never throws, covers every character once and stays fast"
     const n = Math.floor(rnd() * 14);
     for (let k = 0; k < n; k++) s += alphabet[Math.floor(rnd() * alphabet.length)];
     const caret = Math.floor(rnd() * (s.length + 1));
-    const p = M.parse(s);
+    const p = M.parse(s, ctx);
     assert.strictEqual(p.tokens.map((x) => x.raw).join(""), s, JSON.stringify(s));
     let at = 0;
     for (const tk of p.tokens) { assert.strictEqual(tk.start, at, JSON.stringify(s)); at = tk.end; }
     // every macro that has a name is replaced, and nothing else changes
-    const filled = M.fill(s, ana);
-    assert.strictEqual(filled, p.tokens.map((x) => (x.id ? { firstName: "Ana", lastName: "Ruiz", fullName: "Ana Ruiz" }[x.id] : x.raw)).join(""), JSON.stringify(s));
-    M.suggest(s, caret);
-    M.describe(s, caret, ana);
-    M.missing(s, ana);
+    const filled = M.fill(s, ana, conv, ctx);
+    assert.strictEqual(filled, p.tokens.map((x) => (x.diag || x.type === "text" ? x.raw : x.id ? { firstName: "Ana", lastName: "Ruiz", fullName: "Ana Ruiz" }[x.id] : { event: "DevDays", x: "", constructor: "c" }[x.field])).join(""), JSON.stringify(s));
+    M.suggest(s, caret, ctx);
+    M.describe(s, caret, { who: "Ana Ruiz", person: ana, fields: conv }, ctx);
+    M.missing(s, ana, conv, ctx);
   }
-  const long = ("Hi {firstName}, about {lastName} {x} { y } {first\\n").repeat(200);
+  const long = ("Hi {firstName}, about {lastName} {x} { y } {first\n").repeat(200);
   const t0 = Date.now();
   M.fill(long, ana);
   M.suggest(long, long.length);

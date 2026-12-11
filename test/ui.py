@@ -1,5 +1,5 @@
 # Runs the real extension page, bridge and client against a fake LinkedIn, in headless Chromium.
-import sys, time, subprocess, os, json
+import sys, time, subprocess, os, json, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -1414,8 +1414,134 @@ def run(pw):
         check("no console errors (macros)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ tag macros: {tag:event} from "event: DevDays"
+    def tagmacros():
+        pg = page(gap=300)
+        go = ".dlg-foot .btn-primary"
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.querySelector('.rcpt-tag') ? ' [' + li.querySelector('.rcpt-tag').textContent + ']' : ''))")
+        def add_by_name(name):
+            # pick the suggestion with exactly this name, so a group conversation named "Ana Ruiz, Bo Chen" is never taken for Ana
+            pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2)
+            pg.locator(".add-option").filter(has=pg.locator(".add-name", has_text=re.compile("^" + re.escape(name) + "$"))).first.dispatch_event("mousedown"); time.sleep(0.2)
+        def new_dialog(): pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        def close_dialog(): pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
+        def write(text): pg.fill(".dlg-text", text); time.sleep(0.15)
+        def blur(): pg.locator(".dlg-text").evaluate("e => e.blur()"); time.sleep(0.2)
+        def diag(): return pg.inner_text(".mx-diag")
+        def warn(): return pg.evaluate("(() => { const d = document.querySelector('.mx-warn'); return d.hidden ? '' : d.innerText; })()")
+        def marks(): return pg.evaluate("[...document.querySelectorAll('.mx-hl .mx')].map(s => s.textContent + (s.classList.contains('mx-error') ? ' !' : s.classList.contains('mx-tag') ? ' tag' : ''))")
+        def sugg(): return pg.evaluate("(() => { const u = document.querySelector('.mx-suggest'); return u.hidden ? [] : [...u.querySelectorAll('.q-option-label')].map(e => e.textContent); })()")
+        def tag(cid, *names): pg.evaluate("([u, n]) => { LIM.app._data.tags[u] = n; }", [conv_urn(cid), list(names)])
+        def got(p): return {(x["body"].get("hostRecipientUrns") or [x["body"]["message"].get("conversationUrn")])[0]: (x["body"]["message"]["body"]["text"], x["body"]["message"].get("subject")) for x in p}
+        GROUP, ANA, BO = conv_urn("2-G1"), conv_urn("2-T0"), conv_urn("2-T1")
+        P0, P1 = "urn:li:fsd_profile:P0", "urn:li:fsd_profile:P1"
+
+        # a "name: value" tag, added the usual way, on the group conversation
+        setq(pg, "is:group")
+        pg.locator("tr.row").first.click(); time.sleep(0.4)
+        pg.fill(".d-tags .tag-input", "event: DevDays"); pg.press(".d-tags .tag-input", "Enter"); time.sleep(0.3)
+        check("tag macros: a tag can be written as name: value", "event: DevDays" in pg.inner_text(".side") and pg.evaluate("u => LIM.app._data.tags[u]", GROUP) == ["event: DevDays"], pg.evaluate("u => LIM.app._data.tags[u]", GROUP))
+        tag("2-T0", "company: Microsoft", "event: DevDays")
+        tag("2-T1", "company: Microsoft", "event: Build")
+        # the group conversation, with Ana and Bo, as separate messages
+        pg.locator("tr.row td.c-sel input").first.click(); time.sleep(0.15)
+        setq(pg, "")
+        open_dialog(pg)
+        add_by_name("Ana Ruiz"); add_by_name("Bo Chen")
+        check("tag macros: a group conversation and two people", chips() == ["Docs writers weekly", "Ana Ruiz", "Bo Chen"], chips())
+        check("tag macros: the hint names a tag macro there is", "or a tag macro, like {tag:company}" in diag(), diag())
+        pg.click(".dlg-text"); pg.keyboard.type("See you at {"); time.sleep(0.15)
+        check("tag macros: { lists the name macros, then the tag macros", sugg() == ["{firstName}", "{lastName}", "{fullName}", "{tag:company}", "{tag:event}"], sugg())
+        pg.keyboard.type("ev"); time.sleep(0.1)
+        check("tag macros: typing the tag's name finds it", sugg() == ["{tag:event}"] and "From tags like “event: " in pg.inner_text(".mx-suggest"), [sugg(), pg.inner_text(".mx-suggest")])
+        pg.keyboard.press("Tab"); time.sleep(0.15)
+        check("tag macros: it goes in as {tag:event}, colored apart from names", pg.input_value(".dlg-text") == "See you at {tag:event}" and marks() == ["{tag:event} tag"], [pg.input_value(".dlg-text"), marks()])
+        check("tag macros: the line under the box says where it comes from", "{tag:event}: from the conversation's “event: …” tag. For Docs writers weekly: DevDays" in diag(), diag())
+        write("See you at {tag:event}! From the {tag:company} docs team")
+        check("tag macros: a conversation without the tag is named, and the send waits", "No “company: …” tag on Docs writers weekly, so {tag:company} can't be filled in" in warn() and pg.locator(go).is_disabled(), warn())
+        tag("2-G1", "company: Microsoft", "event: DevDays")
+        write("See you at {tag:event}! From the {tag:company} docs team")
+        blur()
+        check("tag macros: once it is tagged, it can go out, and the group conversation is shown first", warn() == "" and not pg.locator(go).is_disabled() and diag() == "Docs writers weekly gets: See you at DevDays! From the Microsoft docs team", [warn(), diag()])
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        p = got(posts(pg)[n0:])
+        check("tag macros: each conversation, the group conversation included, gets its own tag's value", p == {GROUP: ("See you at DevDays! From the Microsoft docs team", None), ANA: ("See you at DevDays! From the Microsoft docs team", None), BO: ("See you at Build! From the Microsoft docs team", None)} and pg.evaluate("__li.sendProblems") == [], p)
+        check("tag macros: the progress colors them too", pg.evaluate("[...document.querySelectorAll('.send-quote .mx-tag')].map(e => e.textContent)") == ["{tag:event}", "{tag:company}"])
+        close_dialog(); idle(pg)
+
+        # names still need one person; tags work in the same group conversation
+        setq(pg, "is:group"); pg.locator("tr.row td.c-sel input").first.click(); time.sleep(0.15); setq(pg, "")
+        open_dialog(pg)
+        write("Hi {firstName}, see you at {tag:event}")
+        check("tag macros: a name macro is still refused for a group conversation, and the tip points to tags", "{firstName} needs one person's name" in warn() and "Tag macros such as {tag:company} work there" in warn() and pg.locator(go).is_disabled(), warn())
+        close_dialog()
+        setq(pg, "is:group"); pg.locator("tr.row td.c-sel input").first.click(); time.sleep(0.15); setq(pg, "")
+
+        # two values on one conversation are unclear
+        tag("2-T0", "event: Build", "event: DevDays")
+        new_dialog(); add_by_name("Ana Ruiz")
+        write("At {tag:event}")
+        check("tag macros: two values on one conversation stop the send", "Ana Ruiz has more than one “event: …” tag (Build, DevDays)" in warn() and pg.locator(go).is_disabled(), warn())
+        close_dialog()
+
+        # a new group: everyone sees the same text, so they must all share the value
+        tag("2-T0", "event: DevDays")
+        new_dialog(); add_by_name("Ana Ruiz"); add_by_name("Bo Chen")
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        check("tag macros: in a new group, the hint offers tag macros only", "Type { for a tag macro everyone shares" in diag(), diag())
+        write("Meet at {tag:event}")
+        check("tag macros: a new group whose people have different values can't be sent", "different “event: …” tags (DevDays, Build)" in warn() and pg.locator(go).is_disabled(), warn())
+        tag("2-T1", "company: Microsoft", "event: DevDays")
+        write("Meet at {tag:event}, {tag:company} folks")
+        check("tag macros: a value they don't all have is named", "No “company: …” tag on Ana Ruiz" in warn() and pg.locator(go).is_disabled(), warn())
+        write("Meet at {tag:event}")
+        blur()
+        check("tag macros: with a value everyone shares, the group message can go", warn() == "" and not pg.locator(go).is_disabled() and diag() == "Everyone gets: Meet at DevDays", [warn(), diag()])
+        write("Hi {firstName}, meet at {tag:event}")
+        check("tag macros: name macros are still refused in a new group", "Everyone in a group conversation sees the same message" in warn() and pg.locator(go).is_disabled(), warn())
+        write("Meet at {tag:event}")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        p = posts(pg)[n0:]
+        check("tag macros: the new group gets the shared value", len(p) == 1 and sorted(p[0]["body"]["hostRecipientUrns"]) == [P0, P1] and p[0]["body"]["message"]["body"]["text"] == "Meet at DevDays" and states(pg) == ["sent"], [x["body"] for x in p])
+        close_dialog(); idle(pg)
+
+        # people with no conversation have no tags; InMail subjects take tag macros too
+        new_dialog()
+        paste_into(pg, profile("dana-whitfield") + " " + profile("victor-hale")); lookups_done(pg)
+        add_by_name("Ana Ruiz")
+        write("At {tag:event}")
+        check("tag macros: someone with no conversation yet has no tags to use", "No “event: …” tag on Dana Whitfield and Victor Hale" in warn() and "no conversations with them to tag yet" in warn() and pg.locator(go).is_disabled(), warn())
+        pg.click(".mx-warn .linklike"); time.sleep(0.2)
+        check("tag macros: one click takes them out", chips() == ["Ana Ruiz"] and warn() == "" and not pg.locator(go).is_disabled(), [chips(), warn()])
+        close_dialog()
+        new_dialog()
+        paste_into(pg, profile("victor-hale")); lookups_done(pg)
+        write("Hello Victor")
+        pg.fill(".subject-input", "About {tag:event}"); time.sleep(0.15)
+        check("tag macros: an InMail subject is checked too", "No “event: …” tag on Victor Hale" in warn() and pg.locator(go).is_disabled(), warn())
+        close_dialog()
+
+        # mistakes, and a tag called "name" that can't be confused with {name}
+        tag("2-T0", "event: DevDays", "name: Ana from Docs")
+        new_dialog(); add_by_name("Ana Ruiz")
+        write("{event} and {tag:evnt} and {tag:team}")
+        m = marks()
+        check("tag macros: mistakes are marked", m == ["{event} !", "{tag:evnt} !", "{tag:team} !"] and pg.locator(go).is_disabled(), m)
+        blur()
+        check("tag macros: {event} points to {tag:event}", "Unknown macro {event}. Did you mean {tag:event}?" in diag(), diag())
+        write("{name} / {tag:name}")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        p = got(posts(pg)[n0:])
+        check("tag macros: a tag called name: never takes the place of {name}", p == {ANA: ("Ana Ruiz / Ana from Docs", None)}, p)
+        close_dialog(); idle(pg)
+        check("no console errors (tag macros)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros)]
+                 ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

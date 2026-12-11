@@ -1398,7 +1398,7 @@
     return S.busy === "sync" ? "Wait for the sync to finish" : S.busy === "threads" ? "Wait for the download to finish" : "";
   }
 
-  // ---- macros in the message: {firstName}, {lastName} and {fullName} ----
+  // ---- macros in the message: {firstName}, {lastName}, {fullName} and {tag:...} ----
 
   // The message box draws its text a second time underneath, with each macro colored, the same
   // way the search bar does. The box's own text is transparent; the caret and selection are its own.
@@ -1431,7 +1431,7 @@
     if (typeof ResizeObserver === "function") new ResizeObserver(() => syncMacroScroll()).observe(ta);
   }
 
-  // The one person whose name fills in the macros for an entry: the other person in a
+  // The one person whose name fills in the name macros for an entry: the other person in a
   // one-to-one conversation, or the person added from a profile link (a connection, a message
   // request or InMail). Group conversations, and a new group, have no one person: null.
   function macroPerson(it) {
@@ -1443,62 +1443,119 @@
     return ps.length === 1 ? ps[0] : null;
   }
 
-  // The first person in the To box, to show what a macro becomes.
-  function macroSample(b) {
-    for (const it of (b && b.items) || []) { const p = macroPerson(it); if (p) return p; }
-    return null;
+  // The tag macros of an entry, from its conversation's tags ("event: DevDays"). People with no
+  // conversation yet have no tags. A new group has the ones everyone in it shares.
+  function macroFields(it, b) {
+    if (it && it.isGroup) return M.sharedFields(((b && b.recipients) || []).map((x) => macroFields(x)));
+    return M.fieldsOf(it && it.urn ? D.tags[it.urn] || [] : []);
+  }
+
+  // The tag macros that exist: every "name: value" tag on a stored conversation.
+  function macroCtx() { return { fields: M.fieldsOf(allTags().map((t) => t.name)) }; }
+  const tagLabel = (key, ctx) => M.label("tag:" + (ctx.fields[key] ? ctx.fields[key].name : key));
+  const tagWord = (key, ctx) => "“" + (ctx.fields[key] ? ctx.fields[key].name : key) + ": …”";
+  const isGroupSend = (b) => b.mode === "group" && b.items.length > 1;
+
+  // Whose version of the message the dialog shows: { who, person, fields }. For a new group,
+  // everyone's: the tags they all share. Otherwise the first in the To box, or with name macros,
+  // the first who has one name.
+  function macroSample(b, parsed) {
+    if (!b || !b.items.length) return null;
+    if (isGroupSend(b)) return { who: "Everyone", person: null, fields: M.sharedFields(b.items.map((it) => macroFields(it, b))), shared: true };
+    const pick = (parsed && parsed.used.length && b.items.find((it) => macroPerson(it))) || b.items[0];
+    return { who: pick.name, person: macroPerson(pick), fields: macroFields(pick, b) };
   }
 
   const MACRO_WORD = { firstName: "first name", lastName: "last name", fullName: "name" };
 
-  // What the macros in the draft need before it can go out:
-  // used: macro ids in the message or, for InMail, the subject. errors / subjectErrors: macros
-  // that are unknown or unfinished. groupMode: macros in a message for a new group, where
-  // everyone sees the same text. noPerson: entries with no one person to take the name from.
-  // blank: entries whose name LinkedIn does not have, with the macros left blank for them.
-  // longest: the longest message anyone gets, with names filled in. blocked: can't be sent.
+  // What the macros in the draft need before it can go out. used / fields: the name and tag
+  // macros in the message or, for InMail, the subject. errors / subjectErrors: macros that are
+  // unknown or unfinished. groupNames: name macros in a message for a new group, where everyone
+  // sees the same text. noPerson: entries with no one name (group conversations). noTag: per tag
+  // macro, the entries without that tag. unclear: an entry with two values for one tag macro.
+  // differ: tag macros a new group's people don't all share the same value of. blank: entries
+  // whose name LinkedIn does not have (sent with the macro left blank). longest: the longest
+  // message anyone gets, filled in. blocked: it can't be sent.
   function macroCheck(b) {
-    const text = M.parse(b.text);
+    const ctx = macroCtx();
+    const text = M.parse(b.text, ctx);
     const inmail = b.items.some((it) => it.isInmail);
-    const subject = M.parse(inmail ? b.subject : "");
-    const res = { used: text.used.concat(subject.used.filter((id) => !text.used.includes(id))), errors: text.errors, subjectErrors: subject.errors, groupMode: false, noPerson: [], blank: [], longest: b.text.trim().length, blocked: false };
-    if (b.mode === "group" && b.items.length > 1 && b.phase === "compose") res.groupMode = text.used.length > 0;
-    else if (res.used.length) {
+    const subject = M.parse(inmail ? b.subject : "", ctx);
+    const union = (x, y) => x.concat(y.filter((v) => !x.includes(v)));
+    const res = {
+      ctx, used: union(text.used, subject.used), fields: union(text.fields, subject.fields), errors: text.errors, subjectErrors: subject.errors,
+      groupNames: false, noPerson: [], noTag: [], unclear: [], differ: [], blank: [], longest: b.text.trim().length, blocked: false,
+    };
+    const noTag = (key, it) => { let x = res.noTag.find((y) => y.key === key); if (!x) res.noTag.push(x = { key, items: [] }); x.items.push(it); };
+    if (b.phase === "compose" && isGroupSend(b)) {
+      res.groupNames = text.used.length > 0;
+      const each = b.items.map((it) => ({ it, f: macroFields(it, b) }));
+      for (const key of text.fields) {
+        each.forEach((x) => { if (!x.f[key]) noTag(key, x.it); else if (x.f[key].values.length > 1) res.unclear.push({ key, it: x.it, values: x.f[key].values }); });
+        const values = [];
+        each.forEach((x) => { const v = M.valueOf(x.f, key); if (v && !values.includes(v)) values.push(v); });
+        if (values.length > 1) res.differ.push({ key, values });
+      }
+      if (text.fields.length) res.longest = M.fill(b.text, null, M.sharedFields(each.map((x) => x.f)), ctx).trim().length;
+    } else if (res.used.length || res.fields.length) {
       let longest = -1;
       for (const it of b.items) {
-        const ids = text.used.concat(it.isInmail ? subject.used.filter((id) => !text.used.includes(id)) : []);
-        if (!ids.length) continue;
+        const ids = it.isInmail ? res.used : text.used;
+        const keys = it.isInmail ? res.fields : text.fields;
+        if (!ids.length && !keys.length) continue;
         const p = macroPerson(it);
-        if (!p) { res.noPerson.push(it); continue; }
-        const names = M.namesOf(p);
-        const empty = ids.filter((id) => !names[id]);
-        if (empty.length) res.blank.push({ it, ids: empty });
-        longest = Math.max(longest, M.fill(b.text, p).trim().length);
+        const f = macroFields(it, b);
+        if (ids.length && !p) res.noPerson.push(it);
+        else if (ids.length) {
+          const names = M.namesOf(p);
+          const empty = ids.filter((id) => !names[id]);
+          if (empty.length) res.blank.push({ it, ids: empty });
+        }
+        for (const key of keys) {
+          if (!f[key]) noTag(key, it);
+          else if (f[key].values.length > 1) res.unclear.push({ key, it, values: f[key].values });
+        }
+        longest = Math.max(longest, M.fill(b.text, p, f, ctx).trim().length);
       }
       if (longest >= 0) res.longest = longest;
     }
-    res.blocked = res.errors.length > 0 || res.subjectErrors.length > 0 || res.groupMode || res.noPerson.length > 0;
+    res.blocked = res.errors.length > 0 || res.subjectErrors.length > 0 || res.groupNames || res.noPerson.length > 0 || res.noTag.length > 0 || res.unclear.length > 0 || res.differ.length > 0;
     return res;
   }
 
-  // Problems with the macros that the dialog shows above the message box.
+  // Problems with the macros, shown under the message box.
   function renderMacroWarn(b, mc) {
     const sd = els.sd;
-    const names = (its) => its.map((it) => it.name).join("\u0001");
-    const sig = [mc.groupMode, mc.used.join(","), names(mc.noPerson), mc.blank.map((x) => x.it.name + x.ids.join(",")).join("\u0001"), mc.subjectErrors.map((t) => t.diag.message).join("\u0001")].join("\u0002");
-    const show = mc.groupMode || mc.noPerson.length || mc.blank.length || mc.subjectErrors.length;
+    const ctx = mc.ctx;
+    const sig = JSON.stringify([mc.groupNames, mc.used, mc.noPerson.map((it) => it.name), mc.noTag.map((x) => [x.key, x.items.map((it) => it.name)]),
+      mc.unclear.map((x) => [x.key, x.it.name, x.values]), mc.differ, mc.blank.map((x) => [x.it.name, x.ids]), mc.subjectErrors.map((t) => t.diag.message), Object.keys(ctx.fields)]);
+    const show = mc.groupNames || mc.noPerson.length || mc.noTag.length || mc.unclear.length || mc.differ.length || mc.blank.length || mc.subjectErrors.length;
     sd.mx.warn.hidden = !show;
+    const remove = (its, what) => h("button", { class: "linklike", type: "button", onclick: () => { const gone = new Set(its); b.items = b.items.filter((x) => !gone.has(x)); renderSendDialog(); } },
+      its.length === 1 ? "Remove " + its[0].name : "Remove these " + its.length + " " + what);
+    const separate = () => h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead");
+    const example = Object.keys(ctx.fields).length ? tagLabel(Object.keys(ctx.fields).sort()[0], ctx) : "{tag:event}";
     paint(sd.mx.warn, sig, (el) => {
       if (!show) return;
       const first = M.label(mc.used[0] || "firstName");
-      if (mc.groupMode) {
-        el.append(h("p", { text: "Everyone in a group conversation sees the same message, so " + first + " can't be filled in for each person. Take the macros out, or send separate messages." }),
-          h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead"));
+      if (mc.groupNames) {
+        el.append(h("p", { text: "Everyone in a group conversation sees the same message, so " + first + " can't be filled in for each person. Tag macros such as " + example + " work when everyone has the same tag." }), separate());
       }
       if (mc.noPerson.length) {
         const out = mc.noPerson;
-        el.append(h("p", { text: "Macros need one person to take the name from, so " + first + " can't be filled in for " + (out.length === 1 ? "the group conversation " + out[0].name + "." : "these group conversations: " + nameList(out.map((it) => it.name)) + ".") }),
-          h("button", { class: "linklike", type: "button", onclick: () => { const gone = new Set(out); b.items = b.items.filter((x) => !gone.has(x)); renderSendDialog(); } }, out.length === 1 ? "Remove " + out[0].name : "Remove these " + out.length + " conversations"));
+        el.append(h("p", { text: first + " needs one person's name, so it can't be filled in for " + (out.length === 1 ? "the group conversation " + out[0].name : "these group conversations: " + nameList(out.map((it) => it.name))) + ". Tag macros such as " + example + " work there." }),
+          remove(out, "conversations"));
+      }
+      for (const x of mc.noTag) {
+        const one = x.items.length === 1;
+        const fresh = x.items.filter((it) => !it.urn).length;
+        el.append(h("p", { text: "No " + tagWord(x.key, ctx) + " tag on " + nameList(x.items.map((it) => it.name)) + ", so " + tagLabel(x.key, ctx) + " can't be filled in. "
+          + (fresh === x.items.length ? (one ? "There is no conversation with them to tag yet. Take them out" : "There are no conversations with them to tag yet. Take them out") : "Tag " + (one ? "the conversation" : "their conversations") + ", or take " + (one ? "it" : "them") + " out") + "." }),
+          remove(x.items, "from the list"));
+      }
+      for (const x of mc.unclear) el.append(h("p", { text: x.it.name + " has more than one " + tagWord(x.key, ctx) + " tag (" + x.values.join(", ") + "). Keep one, so " + tagLabel(x.key, ctx) + " is clear." }));
+      for (const x of mc.differ) {
+        el.append(h("p", { text: "The people in the group have different " + tagWord(x.key, ctx) + " tags (" + x.values.join(", ") + "), and everyone sees the same message. Give them the same one, or send separate messages." }), separate());
       }
       for (const t of mc.subjectErrors) el.append(h("p", { text: "Subject: " + t.diag.message }));
       if (mc.blank.length) {
@@ -1520,13 +1577,14 @@
     const sd = els.sd;
     if (!sd) return;
     const text = sd.text.value;
-    const parsed = M.parse(text);
-    const sample = macroSample(S.batch);
+    const ctx = macroCtx();
+    const parsed = M.parse(text, ctx);
+    const sample = macroSample(S.batch, parsed);
     const hl = clear(sd.mx.hl);
     for (const t of parsed.tokens) {
       if (t.type === "text") { hl.append(t.raw); continue; }
-      const span = h("span", { class: "mx" + (t.diag ? " mx-error" : ""), text: t.raw });
-      const d = t.diag ? { text: t.diag.message } : M.describe(text, t.start + 1, sample);
+      const span = h("span", { class: "mx" + (t.diag ? " mx-error" : t.field ? " mx-tag" : ""), text: t.raw });
+      const d = t.diag ? { text: t.diag.message } : M.describe(text, t.start + 1, sample, ctx);
       span.tip = d ? d.text : "";
       hl.append(span);
     }
@@ -1534,7 +1592,7 @@
     hl.append("​");
     sd.mx.drawn = text;
     syncMacroScroll();
-    renderMacroDiag(parsed);
+    renderMacroDiag(parsed, ctx);
   }
 
   function syncMacroScroll() {
@@ -1551,21 +1609,26 @@
   }
 
   // The line under the message box: what the macro at the caret does, the first mistake, or how
-  // the message reads for the first person.
-  function renderMacroDiag(parsed) {
+  // the message reads for the first person (or, for a new group, for everyone).
+  function renderMacroDiag(parsed, context) {
     const sd = els.sd;
     const b = S.batch;
     if (!sd || !b) return;
     const text = sd.text.value;
-    const p = parsed || M.parse(text);
-    const sample = macroSample(b);
-    let d = document.activeElement === sd.text && sd.text.selectionStart === sd.text.selectionEnd ? M.describe(text, sd.text.selectionStart || 0, sample) : null;
+    const ctx = context || macroCtx();
+    const p = parsed || M.parse(text, ctx);
+    const sample = macroSample(b, p);
+    const group = isGroupSend(b);
+    let d = document.activeElement === sd.text && sd.text.selectionStart === sd.text.selectionEnd ? M.describe(text, sd.text.selectionStart || 0, sample, ctx) : null;
     if (!d && p.errors.length) d = { level: "error", text: p.errors[0].diag.message };
-    if (!d && p.used.length && sample && !(b.mode === "group" && b.items.length > 1)) {
-      const filled = M.fill(text, sample).trim().replace(/\s+/g, " ");
-      d = { level: "preview", text: M.namesOf(sample).fullName + " gets: " + (filled.length > 160 ? filled.slice(0, 159) + "…" : filled) };
+    if (!d && (p.used.length || p.fields.length) && sample && !(group && p.used.length)) {
+      const filled = M.fill(text, sample.person, sample.fields, ctx).trim().replace(/\s+/g, " ");
+      d = { level: "preview", text: sample.who + " gets: " + (filled.length > 160 ? filled.slice(0, 159) + "…" : filled) };
     }
-    if (!d && !p.used.length && b.items.length > 1 && b.mode !== "group") d = { level: "hint", text: "Type { to put in each person's own name, like {firstName}." };
+    if (!d && !p.used.length && !p.fields.length && b.items.length > 1) {
+      const tag = Object.keys(ctx.fields).length ? tagLabel(Object.keys(ctx.fields).sort()[0], ctx) : "{tag:event}";
+      d = { level: "hint", text: group ? "Type { for a tag macro everyone shares, like " + tag + "." : "Type { to put in each person's own name, like {firstName}, or a tag macro, like " + tag + "." };
+    }
     sd.mx.diag.className = "mx-diag" + (d ? " is-" + d.level : "");
     sd.mx.diag.textContent = d ? d.text : "";
     sd.mx.diag.title = d ? d.text : "";
@@ -1600,12 +1663,13 @@
     const sd = els.sd;
     const mx = sd.mx;
     const ta = sd.text;
-    const s = S.batch && S.batch.phase === "compose" && document.activeElement === ta && ta.selectionStart === ta.selectionEnd ? M.suggest(ta.value, ta.selectionStart) : null;
+    const ctx = macroCtx();
+    const s = S.batch && S.batch.phase === "compose" && document.activeElement === ta && ta.selectionStart === ta.selectionEnd ? M.suggest(ta.value, ta.selectionStart, ctx) : null;
     if (!s) { closeMacroSuggest(); return; }
     mx.open = s;
     mx.index = Math.max(0, Math.min(mx.index, s.items.length - 1));
-    const sample = macroSample(S.batch);
-    const names = sample ? M.namesOf(sample) : null;
+    const sample = macroSample(S.batch, { used: ["firstName"] });
+    const names = sample && sample.person ? M.namesOf(sample.person) : null;
     clear(mx.suggest);
     s.items.forEach((it, i) => mx.suggest.append(h("li", {
       id: "mx-sugg-" + i,
@@ -1785,7 +1849,7 @@
     const subj = b.items.some((it) => it.isInmail) ? L.cleanSubject(b.subject) : "";
     sd.sentSubject.hidden = !subj;
     sd.sentSubject.textContent = subj ? "InMail subject: " + subj : "";
-    paint(sd.quote, b.text.trim(), (el) => M.parse(b.text.trim()).tokens.forEach((t) => el.append(t.type === "macro" ? h("span", { class: "mx" + (t.diag ? " mx-error" : ""), text: t.raw }) : t.raw)));
+    paint(sd.quote, b.text.trim(), (el) => M.parse(b.text.trim(), macroCtx()).tokens.forEach((t) => el.append(t.type === "macro" ? h("span", { class: "mx" + (t.diag ? " mx-error" : t.field ? " mx-tag" : ""), text: t.raw }) : t.raw)));
     sd.quote.hidden = !b.text.trim();
     sd.sentFiles.hidden = !b.files.length;
     sd.sentFiles.textContent = b.files.length ? "Attached: " + b.files.map((f) => f.name + " (" + L.formatBytes(f.size) + ")").join(", ") : "";
@@ -1867,12 +1931,17 @@
       await SEND.runBatch(b.items, text, {
         send: async (it, t, o) => {
           let sent;
-          // Each person gets the text, and an InMail subject, with their own name in the macros.
+          // Each conversation gets the text, and an InMail subject, with its own name and tags in
+          // the macros. A new group gets the tags everyone in it shares.
           const person = macroPerson(it);
-          const needs = M.parse(t).used.length > 0 || (it.isInmail && M.parse(b.subject).used.length > 0);
-          if (needs && !person) throw new L.LinkedInError("no-name", "There was no one name to fill in the macros with, so nothing was sent here.");
-          const subject = it.isInmail && needs ? M.fill(b.subject, person) : b.subject;
-          if (needs) t = M.fill(t, person);
+          const fields = macroFields(it, b);
+          const tp = M.parse(t, mc.ctx);
+          const sp = M.parse(it.isInmail ? b.subject : "", mc.ctx);
+          if ((tp.used.length || sp.used.length) && !person) throw new L.LinkedInError("no-name", "There was no one name to fill in the macros with, so nothing was sent here.");
+          const unfilled = tp.fields.concat(sp.fields).find((k) => !M.valueOf(fields, k));
+          if (unfilled) throw new L.LinkedInError("no-tag", "This conversation has no single " + tagWord(unfilled, mc.ctx) + " tag for " + tagLabel(unfilled, mc.ctx) + ", so nothing was sent here.");
+          const subject = it.isInmail ? M.fill(b.subject, person, fields, mc.ctx) : b.subject;
+          t = M.fill(t, person, fields, mc.ctx);
           // Every message carries its own copy of the attached files.
           const so = files.length ? Object.assign({}, o, { files }) : o;
           try {

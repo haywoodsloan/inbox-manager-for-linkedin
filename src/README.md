@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.7.0. Not affiliated with LinkedIn.
+Version 0.8.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.7.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.8.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -121,9 +121,20 @@ For example, `Hi {firstName}, ...` reaches Ana Ruiz as `Hi Ana, ...` and Bo Chen
 - Macros are colored in the message box. Hover over one, or put the cursor in it, to see what it becomes for the first person in the **To** box. With the cursor elsewhere, the line under the box shows the whole message as that person gets it.
 - Macros work for everyone you can send separate messages to: your conversations, connections, message requests and InMail, in any mix. InMail subjects can have macros too.
 - A misspelled or unfinished macro, such as `{frstName}` or `{first`, is underlined in red with what it probably should be, and nothing is sent until it is fixed. Braces that don't look like a macro name, like `{ }` or `:-{)`, are sent as typed.
-- Macros can't go in a new group conversation, where everyone sees the same message, or into a group conversation you already have, which has no one name to use. The dialog says so and offers to send separate messages or to take those conversations out.
+- Name macros can't go in a new group conversation, where everyone sees the same message, or into a group conversation you already have, which has no one name to use. The dialog says so and offers to send separate messages or to take those conversations out. Tag macros (below) work there.
 - When LinkedIn has no name for someone (a company page has no last name, for example), the dialog names them and their macro is left blank. The message can still be sent.
-- The 8,000-character limit counts the longest message anyone gets, with the names filled in.
+- The 8,000-character limit counts the longest message anyone gets, with the macros filled in.
+
+### Tag macros: values from your tags
+
+A tag written as `name: value`, such as `event: DevDays` or `company: Contoso`, can be put in a message as `{tag:name}`. Each conversation gets its own tag's value: with `event: DevDays` on one conversation and `event: Build` on another, `See you at {tag:event}` reaches them as `See you at DevDays` and `See you at Build`.
+
+- The `tag:` in front keeps tag macros apart from the name macros, so a tag such as `name: Ana from Docs` is `{tag:name}` and never changes what `{name}` means.
+- Tag macros work in group conversations you already have, since a group conversation has its own tags. In a new group conversation, everyone sees the same message, so the people in it must all have the same value (from the tags on your conversations with them).
+- Type `{` to see the tag macros your tags make, after the name macros. Tag macros are colored apart from names, and hovering over one shows the value it takes.
+- Nothing is sent while a conversation in the **To** box has no tag for a tag macro the message uses, has two values for it (such as `event: Build` and `event: DevDays`), or, in a new group, while people have different values. People you have no conversation with yet have no tags. The dialog says who needs fixing, and offers to take out the ones with no tag.
+- A tag macro no tag makes, such as `{tag:team}` when nothing is tagged `team: ...`, is marked in red with the closest one there is. So is `{event}` without `tag:`.
+- InMail subjects can have tag macros too.
 
 ### Group conversations
 
@@ -190,7 +201,7 @@ app/               The Inbox Manager page
   lib/linkedin.js  LinkedIn messaging client and data clean-up
   lib/send.js      Batch sending: order, pause, stop, results
   lib/query.js     Filter language: tokenizer, parser, suggestions
-  lib/macros.js    Macros in messages ({firstName}, ...): tokenizer, filling in, suggestions
+  lib/macros.js    Macros in messages ({firstName}, {tag:event}, ...): tokenizer, filling in, suggestions
   lib/store.js     Local storage
   lib/env.js       Finds the LinkedIn tab and talks to bridge.js
   lib/dom.js       DOM helpers
