@@ -13,6 +13,14 @@
     onError: (e, key) => showError(new L.LinkedInError("storage", "Firefox could not save your " + key + ". Free up disk space, then make the change again.", String((e && e.message) || e))),
   });
   const D = store.data;
+  // Encryption: the lock screen, the key and locking again (lib/lock.js).
+  const lock = LIM.lock.createLock({
+    area: env.storageArea,
+    session: env.sessionArea,
+    onSessionChanged: env.onSessionChanged,
+    background: env.background,
+    reload: env.reload,
+  }, store);
   const client = L.createClient(env.transport, {
     // Called when LinkedIn rejects a query as out of date.
     refreshQueryIds: async () => {
@@ -255,16 +263,129 @@
     els.help = buildHelp();
     els.sendDlg = buildSendDialog();
     els.delDlg = h("dialog", { class: "help confirm", "aria-labelledby": "del-title", "aria-describedby": "del-text" });
+    els.passDlg = h("dialog", { class: "help confirm pass-dlg", "aria-labelledby": "pass-title" });
 
     root.appendChild(h("div", { class: "app" }, els.side, els.top, els.list, els.detail, els.status));
     root.appendChild(els.help);
     root.appendChild(els.sendDlg);
     root.appendChild(els.delDlg);
+    root.appendChild(els.passDlg);
+  }
+
+  // ---------- encryption: the passphrase ----------
+
+  // The Encryption part of the More menu. It changes when a passphrase is turned on or off.
+  function renderEncMenu() {
+    const box = els.encMenu, item = els.encItem;
+    clear(box);
+    box.append(h("div", { class: "menu-sep" }), h("div", { class: "menu-head", text: "Encryption" }));
+    if (!lock.hasPassphrase()) {
+      box.append(item("Set a passphrase", "Your data is encrypted, but its key is stored on this computer too. With a passphrase, nobody can read it without you.", () => openPassDialog("set")));
+      return;
+    }
+    const sel = h("select", { class: "menu-select-input", "aria-label": "Lock the Inbox Manager" },
+      LIM.lock.LOCK_CHOICES.map((c) => h("option", { value: String(c.min) }, c.label)));
+    sel.value = String(lock.lockAfter());
+    sel.addEventListener("change", async () => {
+      const choice = LIM.lock.LOCK_CHOICES.find((c) => String(c.min) === sel.value);
+      try {
+        await lock.setLockAfter(choice.min);
+        showNotice("The Inbox Manager now locks " + choice.label.charAt(0).toLowerCase() + choice.label.slice(1) + ".");
+      } catch (e) {
+        sel.value = String(lock.lockAfter());
+        showError(new L.LinkedInError("storage", "Firefox could not save that setting.", String((e && e.message) || e)));
+      }
+    });
+    box.append(
+      item("Lock now", "Saves your changes, then locks. Your passphrase opens it again.", () => lock.lockNow()),
+      item("Change passphrase", "Asks for your current passphrase first. Your recovery key stays the same.", () => openPassDialog("change")),
+      item("Turn off passphrase", "Your data stays encrypted, but its key is stored on this computer again, so it opens without asking.", () => openPassDialog("off")),
+      h("label", { class: "menu-select" }, h("span", { text: "Lock" }), sel));
+  }
+
+  // kind: "set" turns a passphrase on (then shows the recovery key), "change" changes it,
+  // "off" turns it off. Each asks again for what it needs.
+  function openPassDialog(kind) {
+    const dlg = els.passDlg;
+    clear(dlg);
+    const F = (label, id) => lock.field(label, { id });
+    const cur = kind !== "set" ? F("Current passphrase", "pass-current") : null;
+    const next = kind !== "off" ? F(kind === "set" ? "Passphrase" : "New passphrase", "pass-new") : null;
+    const again = kind !== "off" ? F("Type it again", "pass-again") : null;
+    const boxes = [cur, next, again].filter(Boolean);
+    const err = lock.errorLine();
+    const label = { set: "Next", change: "Change passphrase", off: "Turn off passphrase" }[kind];
+    const go = h("button", { class: "btn btn-primary", type: "submit" }, label);
+    const cancel = h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Cancel");
+    const busy = (text) => { go.disabled = true; go.textContent = text; err.textContent = ""; };
+    const ready = (e) => {
+      err.textContent = e && e.code === "wrong-passphrase" && cur ? "Your current passphrase is not right." : (e && e.message) || String(e);
+      go.disabled = false;
+      go.textContent = label;
+    };
+    const intro = {
+      set: "Your data is already encrypted, but its key is stored on this computer, so someone who copies your Firefox profile could read it. With a passphrase, the key is stored only in encrypted form. You enter the passphrase when Firefox starts, and again after 30 minutes without using the Inbox Manager.",
+      change: "Your recovery key stays the same.",
+      off: "Your data stays encrypted, but its key is stored on this computer again. The Inbox Manager then opens without asking, and your recovery key is no longer needed.",
+    }[kind];
+    const form = h("form", { class: "lock-form", onsubmit: async (ev) => {
+      ev.preventDefault();
+      err.textContent = "";
+      const problem = cur && !cur.input.value ? "Enter your current passphrase." : next ? lock.newPassphraseProblem(next.input.value, again.input.value) : "";
+      if (problem) { err.textContent = problem; return; }
+      if (kind === "set") {
+        busy("Making your key");
+        let made;
+        try { made = await lock.preparePassphrase(next.input.value); } catch (e) { ready(e); return; }
+        showRecovery(made);
+        return;
+      }
+      busy(kind === "off" ? "Turning off" : "Changing");
+      try {
+        if (kind === "off") await lock.removePassphrase(cur.input.value);
+        else await lock.changePassphrase(cur.input.value, next.input.value);
+      } catch (e) { ready(e); return; }
+      dlg.close();
+      renderEncMenu();
+      showNotice(kind === "off" ? "The passphrase is off. Your data is still encrypted, with its key stored on this computer." : "Your passphrase was changed. Use the new one from now on.");
+    } },
+      boxes.map((f) => f.el),
+      lock.showToggle(boxes.map((f) => f.input), boxes.length > 1 ? "Show passphrases" : "Show passphrase"),
+      err,
+      h("div", { class: "confirm-actions" }, cancel, go));
+    const title = { set: "Set a passphrase", change: "Change your passphrase", off: "Turn off your passphrase" }[kind];
+    dlg.append(h("h2", { id: "pass-title", text: title }), h("p", { text: intro }), form);
+
+    // Step 2 of "set": nothing is stored until the recovery key is saved.
+    function showRecovery(made) {
+      clear(dlg);
+      const err2 = lock.errorLine();
+      const on = h("button", { class: "btn btn-primary", type: "button", disabled: true }, "Turn on passphrase");
+      on.addEventListener("click", async () => {
+        on.disabled = true; on.textContent = "Encrypting"; err2.textContent = "";
+        try { await lock.commitPassphrase(made); } catch (e) {
+          err2.textContent = "The passphrase could not be turned on, so nothing was changed. " + ((e && e.message) || e);
+          on.disabled = false; on.textContent = "Turn on passphrase";
+          return;
+        }
+        dlg.close();
+        renderEncMenu();
+        showNotice("Your passphrase is on. You'll enter it when Firefox starts and after 30 minutes without use (change that under More).");
+      });
+      dlg.append(h("h2", { id: "pass-title", text: "Save your recovery key" }),
+        ...lock.recoveryBlock(made.recovery, (saved) => { on.disabled = !saved; }),
+        err2,
+        h("div", { class: "confirm-actions" }, h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Cancel"), on));
+      on.focus();
+    }
+
+    dlg.showModal();
+    boxes[0].input.focus();
   }
 
   function buildSyncMenu() {
     const details = h("details", { class: "menu" });
-    const summary = h("summary", { class: "btn btn-quiet", "aria-label": "More sync options" }, "More");
+    const summary = h("summary", { class: "btn btn-quiet", "aria-label": "More options" }, "More");
     const panel = h("div", { class: "menu-panel" });
     const item = (label, desc, fn) => h("button", { class: "menu-item", type: "button", onclick: () => { details.open = false; fn(); } },
       h("span", { class: "menu-label", text: label }), h("span", { class: "menu-desc", text: desc }));
@@ -284,6 +405,10 @@
       });
       panel.append(h("label", { class: "menu-check" }, cb, f.label));
     }
+    els.encMenu = h("div", { class: "menu-enc" });
+    els.encItem = item;
+    panel.append(els.encMenu);
+    renderEncMenu();
     details.append(summary, panel);
     // Close the menu when the click lands anywhere else.
     document.addEventListener("click", (ev) => { if (details.open && !details.contains(ev.target)) details.open = false; });
@@ -2773,7 +2898,7 @@
   function onKey(ev) {
     // Leave browser shortcuts (Ctrl+K, Ctrl+J, ...) and open dialogs alone.
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (els.help.open || els.sendDlg.open || els.delDlg.open) return;
+    if (els.help.open || els.sendDlg.open || els.delDlg.open || els.passDlg.open) return;
     const t = ev.target;
     const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     if (ev.key === "/" && !typing) { ev.preventDefault(); els.qinput.focus(); els.qinput.select(); return; }
@@ -2827,7 +2952,8 @@
         h("button", { class: "btn btn-primary", type: "button", onclick: () => env.focusTab(other) }, "Go to that tab")));
       return;
     }
-    await store.load();
+    // Shows the lock (or, the first time, sets up encryption) and loads what is stored.
+    await lock.gate(root);
     client.setQueryIds(D.queryIds);
     if (D.me) client.setMe(D.me.urn);
     buildShell(root);
@@ -2855,11 +2981,19 @@
       renderStatus();
       if (!S.busy && Date.now() - S.lastListRender > 5 * 60000) refresh({ keepFocus: true });
     }, 60000);
+    // Locks after the time you chose without use, but never in the middle of a sync or a send.
+    lock.watch(() => !!S.busy || !!(S.batch && S.batch.running));
     renderQueryHighlight();
     refresh();
+    if (lock.created && !lock.hasPassphrase()) {
+      showNotice("Your inbox is now stored encrypted on this computer. Set a passphrase so nobody who copies your Firefox profile can read it.", "Set a passphrase", () => openPassDialog("set"));
+    }
+    if (store.unreadable.length) {
+      showError(new L.LinkedInError("storage", "Some stored data could not be decrypted and was left out: " + store.unreadable.join(", ") + "."));
+    }
     await checkConnection();
     if (!D.sync.lastSyncAt && S.conn.state === "ok") sync("new");
   }
 
-  LIM.app = { start, sync, loadThread, _state: S, _data: D, _client: client, _store: store };
+  LIM.app = { start, sync, loadThread, _state: S, _data: D, _client: client, _store: store, _lock: lock };
 })(window.LIM = window.LIM || {});

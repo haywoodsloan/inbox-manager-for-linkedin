@@ -10,8 +10,10 @@ How to install and use it: [src/README.md](src/README.md). That file ships insid
 src/                The extension. Its contents are the package uploaded to Mozilla.
   manifest.json     Manifest V2, Firefox 142 or later
   background.js     Toolbar button: opens or focuses the Inbox Manager tab
+  writer.js         Background page: finishes encrypted saves, forgets an idle key
   bridge.js         Content script on linkedin.com that relays API requests
-  app/              The Inbox Manager page (app.js) and its modules (lib/)
+  app/              The Inbox Manager page (app.js) and its modules (lib/); stored data is
+                    encrypted (lib/vault.js, lib/lock.js; Argon2id from hash-wasm in lib/vendor/)
 docs/               Update feed for Firefox, served by GitHub Pages (see Release)
   updates.json      Every published version, with the link and hash of its signed .xpi
 scripts/
@@ -21,7 +23,7 @@ scripts/
   release.yml       On each push to main: sign a new version, publish it, deploy docs/ to Pages
 test/
   query.test.js     Filter-language tests
-  unit.test.js      Client, sending, batch, storage, tab-finding, DOM-helper and bridge tests (Node, no browser)
+  unit.test.js      Client, sending, batch, storage, encryption, tab-finding, DOM-helper and bridge tests (Node, no browser)
   publish-update.test.js  Tests for scripts/publish-update.js
   amo-sign.test.js  Tests for scripts/amo-sign.js against a fake addons.mozilla.org
   zip.js            Small zip writer used by those two
@@ -45,7 +47,7 @@ npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `resend`, `attach`, `connections`, `macros`, `tagmacros`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `encryption`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
 
 ## Release
 

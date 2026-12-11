@@ -6,6 +6,10 @@ const BASE = require("path").join(__dirname, "..", "src") + "/";
 global.window = {};
 for (const f of ["query", "macros", "linkedin", "send", "store"]) require(BASE + "app/lib/" + f + ".js");
 const { query: Q, macros: M, linkedin: L, send: SEND, store: STORE } = window.LIM;
+window.hashwasm = require(BASE + "app/lib/vendor/argon2.umd.min.js");
+require(BASE + "app/lib/vault.js");
+require(BASE + "writer.js");
+const { vault: V, writer: W } = window.LIM;
 
 const tests = [];
 const t = (name, fn) => tests.push([name, fn]);
@@ -1854,6 +1858,285 @@ t("macros: random text never throws, covers every character once and stays fast"
   M.fill(long, ana);
   M.suggest(long, long.length);
   assert.ok(Date.now() - t0 < 200, "long message took " + (Date.now() - t0) + "ms");
+});
+
+// ---------------------------------------------------------------- encryption
+const CHEAP = { kdf: { name: "argon2id", t: 1, p: 1, m: 64 } };
+const codeOfVault = async (p) => { try { await p; return "ok"; } catch (e) { return e.code || "threw:" + e.message; } };
+const b64 = (u8) => V.toB64(u8);
+
+t("vault: the passphrase and the recovery key both open it; nothing else does", async () => {
+  const made = await V.create("correct horse battery", CHEAP);
+  assert.ok(V.isVault(made.meta));
+  assert.match(made.recovery, /^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+  assert.strictEqual(made.raw.length, 32);
+  assert.strictEqual(b64(await V.unlock(made.meta, "correct horse battery")), b64(made.raw));
+  assert.strictEqual(await codeOfVault(V.unlock(made.meta, "correct horse batterY")), "wrong-passphrase");
+  // the recovery key can be typed in lower case, with spaces, or with 0/1/8 for O/I/B
+  const sloppy = made.recovery.toLowerCase().replace(/-/g, " ").replace(/o/g, "0").replace(/i/g, "1").replace(/b/g, "8");
+  assert.strictEqual(b64(await V.unlockWithRecovery(made.meta, sloppy)), b64(made.raw));
+  const wrong = made.recovery.replace(/^./, (c) => (c === "A" ? "B" : "A"));
+  assert.strictEqual(await codeOfVault(V.unlockWithRecovery(made.meta, wrong)), "wrong-recovery");
+  assert.strictEqual(await codeOfVault(V.unlockWithRecovery(made.meta, "ABCD-EFGH")), "wrong-recovery");
+  assert.strictEqual(await codeOfVault(V.create("too short", CHEAP)), "short-passphrase");
+  // nothing in the record gives the data key away
+  const text = JSON.stringify(made.meta);
+  assert.ok(!text.includes(b64(made.raw)) && !text.includes(made.recovery) && !text.includes("correct horse"));
+  // a damaged record is recognised as such
+  for (const bad of [null, {}, Object.assign({}, made.meta, { v: 2 }), Object.assign({}, made.meta, { check: undefined })]) {
+    assert.strictEqual(V.isVault(bad), false);
+    assert.strictEqual(await codeOfVault(V.unlock(bad, "correct horse battery")), "bad-vault");
+  }
+  assert.strictEqual(await codeOfVault(V.unlock(Object.assign({}, made.meta, { kdf: Object.assign({}, made.meta.kdf, { name: "pbkdf2" }) }), "correct horse battery")), "bad-vault");
+});
+
+t("vault: Argon2id with RFC 9106's settings by default, matching the reference implementation", async () => {
+  assert.deepStrictEqual(V.KDF, { name: "argon2id", t: 3, p: 4, m: 65536 });
+  const made = await V.create("a long enough passphrase");
+  assert.deepStrictEqual([made.meta.kdf.t, made.meta.kdf.p, made.meta.kdf.m, V.fromB64(made.meta.kdf.salt).length], [3, 4, 65536, 16]);
+  assert.strictEqual(made.meta.lockAfterMin, 30);
+  // hash-wasm against argon2-cffi (the C reference code): password, salt 00..0f, t=3, m=64 MiB, p=1
+  const out = await window.hashwasm.argon2id({ password: "correct horse battery staple", salt: new Uint8Array(16).map((_, i) => i), parallelism: 1, iterations: 3, memorySize: 65536, hashLength: 32, outputType: "hex" });
+  assert.strictEqual(out, "0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e");
+});
+
+t("vault: a new passphrase keeps the data key and the recovery key; the old one stops working", async () => {
+  const made = await V.create("first passphrase here", CHEAP);
+  const next = await V.rewrap(made.meta, made.raw, "second passphrase here");
+  assert.notStrictEqual(next.kdf.salt, made.meta.kdf.salt);
+  assert.deepStrictEqual([next.kdf.t, next.kdf.p, next.kdf.m], [3, 4, 65536], "weak settings are raised to the current ones");
+  assert.strictEqual(b64(await V.unlock(next, "second passphrase here")), b64(made.raw));
+  assert.strictEqual(await codeOfVault(V.unlock(next, "first passphrase here")), "wrong-passphrase");
+  assert.strictEqual(b64(await V.unlockWithRecovery(next, made.recovery)), b64(made.raw));
+  assert.strictEqual(await codeOfVault(V.rewrap(made.meta, made.raw, "short")), "short-passphrase");
+  assert.strictEqual(await V.matches(next, made.raw), true);
+  assert.strictEqual(await V.matches(next, new Uint8Array(32)), false);
+  assert.strictEqual(await V.matches(next, "not bytes"), false);
+});
+
+t("vault: stored values are encrypted, tied to their name and checked", async () => {
+  const c = await V.cipher(new Uint8Array(32).fill(7));
+  const value = { "urn:li:fsd_profile:A1": { name: "Ana Ruiz", note: "Ask about the style guide ✓" } };
+  const a = await c.encrypt("notes", value), b = await c.encrypt("notes", value);
+  assert.ok(V.isSealed(a) && a !== b, "a new IV each time");
+  assert.ok(!a.includes("Ana") && !Buffer.from(a.slice(5), "base64").toString("latin1").includes("Ana"));
+  same(await c.decrypt("notes", a), value);
+  same(await c.decrypt("notes", await c.encryptText("notes", JSON.stringify(value))), value);
+  assert.notStrictEqual(await codeOfVault(c.decrypt("tags", a)), "ok", "moved to another key");
+  const bytes = Buffer.from(a.slice(5), "base64");
+  bytes[20] ^= 1;
+  assert.notStrictEqual(await codeOfVault(c.decrypt("notes", "lim1:" + bytes.toString("base64"))), "ok", "changed on disk");
+  assert.strictEqual(await codeOfVault(c.decrypt("notes", JSON.stringify(value))), "not-sealed");
+  const other = await V.cipher(new Uint8Array(32).fill(8));
+  assert.notStrictEqual(await codeOfVault(other.decrypt("notes", a)), "ok", "another key");
+  same(await c.decrypt("me", await c.encrypt("me", undefined)), null);
+});
+
+t("store: data stored unencrypted by an older version is encrypted in one write", async () => {
+  const old = {
+    me: { urn: ME, first: "Sloan", last: "Haywood" },
+    conversations: { c1: { urn: "c1", title: "Ana Ruiz" } },
+    notes: { c1: "Ask about the style guide" },
+    tags: { c1: ["weekly"] },
+    sendLog: [{ at: 1, to: "Ana" }],
+    prefs: { query: "is:unread" },
+    queryIds: { messages: "messengerMessages.abc" },
+  };
+  const area = STORE.memoryArea(JSON.parse(JSON.stringify(old)));
+  const sets = [];
+  const realSet = area.set;
+  area.set = async (o) => { sets.push(Object.keys(o).sort()); return realSet(o); };
+  const made = await V.create("migrate me please", CHEAP);
+  const s = STORE.createStore(area);
+  s.setCipher(await V.cipher(made.raw));
+  const d = await s.load({ vault: made.meta });
+  same([d.me, d.conversations, d.notes, d.tags, d.sendLog, d.prefs.query], [old.me, old.conversations, old.notes, old.tags, old.sendLog, "is:unread"]);
+  assert.deepStrictEqual(sets, [["conversations", "me", "notes", "prefs", "sendLog", "tags", "vault"]], "one write with the vault record");
+  const mem = area._mem;
+  for (const k of ["me", "conversations", "notes", "tags", "sendLog", "prefs"]) assert.ok(V.isSealed(mem[k]), k);
+  same(mem.queryIds, old.queryIds, "LinkedIn's query versions stay as they are (bridge.js writes them)");
+  assert.ok(!JSON.stringify(mem).includes("Ana Ruiz") && !JSON.stringify(mem).includes("style guide"));
+  // loading again reads the encrypted values and writes nothing
+  const s2 = STORE.createStore(area);
+  s2.setCipher(await V.cipher(made.raw));
+  same((await s2.load()).notes, old.notes);
+  assert.strictEqual(sets.length, 1);
+  // later saves are encrypted too
+  s2.data.notes.c2 = "new note";
+  await s2.save("notes");
+  assert.ok(V.isSealed(mem.notes));
+  same(await (await V.cipher(made.raw)).decrypt("notes", mem.notes), { c1: "Ask about the style guide", c2: "new note" });
+  // a fresh install has nothing to encrypt: only the vault record is written
+  const empty = STORE.memoryArea({});
+  const s3 = STORE.createStore(empty);
+  s3.setCipher(await V.cipher(made.raw));
+  await s3.load({ vault: made.meta });
+  assert.deepStrictEqual(Object.keys(empty._mem), ["vault"]);
+});
+
+t("store: if encrypting fails, the old data is left exactly as it was", async () => {
+  const old = { notes: { c1: "keep me" }, tags: { c1: ["x"] } };
+  const area = STORE.memoryArea(JSON.parse(JSON.stringify(old)));
+  area.set = async () => { throw new Error("QuotaExceededError"); };
+  const made = await V.create("migrate me please", CHEAP);
+  const s = STORE.createStore(area);
+  s.setCipher(await V.cipher(made.raw));
+  assert.strictEqual(await codeOfVault(s.load({ vault: made.meta })), "threw:QuotaExceededError");
+  same(area._mem, old);
+  // a cipher whose copies don't decrypt back is caught before anything is written
+  const area2 = STORE.memoryArea(JSON.parse(JSON.stringify(old)));
+  const good = await V.cipher(made.raw);
+  const s2 = STORE.createStore(area2);
+  s2.setCipher({ isSealed: V.isSealed, encrypt: good.encrypt.bind(good), encryptText: good.encryptText, decrypt: async () => ({ different: true }) });
+  assert.match(await codeOfVault(s2.load({ vault: made.meta })), /did not check out/);
+  same(area2._mem, old);
+});
+
+t("store: a value that can't be decrypted is left out and reported", async () => {
+  const made = await V.create("migrate me please", CHEAP);
+  const c = await V.cipher(made.raw);
+  const area = STORE.memoryArea({ notes: await c.encrypt("notes", { c1: "fine" }), tags: await c.encrypt("notes", { c1: ["moved"] }), vault: made.meta });
+  const s = STORE.createStore(area, { cipher: c });
+  const d = await s.load();
+  same([d.notes, d.tags, s.unreadable], [{ c1: "fine" }, {}, ["tags"]]);
+  // without the key, encrypted values are not mistaken for data
+  const d2 = await STORE.createStore(STORE.memoryArea({ notes: await c.encrypt("notes", { c1: "x" }) })).load();
+  same(d2.notes, {});
+});
+
+t("store: with a writer, values are handed over at once, in order, even as the page closes", async () => {
+  const made = await V.create("migrate me please", CHEAP);
+  const c = await V.cipher(made.raw);
+  const handed = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const area = STORE.memoryArea({});
+  const s = STORE.createStore(area, { cipher: c, writer: (key, json) => { handed.push([key, json]); return gate; } });
+  await s.load();
+  s.data.notes.c1 = "one";
+  s.save("notes", 60000);
+  s.data.notes.c1 = "two";
+  s.data.queryIds = { messages: "q" };
+  const flushed = s.flush();
+  s.save("queryIds");
+  assert.deepStrictEqual(handed, [["notes", JSON.stringify({ c1: "two" })]], "handed over synchronously, with the latest value");
+  let done = false;
+  flushed.then(() => { done = true; });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(done, false, "flush waits for the writer");
+  release();
+  await flushed;
+  same((await area.get("queryIds")).queryIds, { messages: "q" }, "unencrypted keys are written here");
+  // a writer that fails is reported like a failed write
+  let reported = null;
+  const s2 = STORE.createStore(STORE.memoryArea({}), { cipher: c, writer: () => { throw new Error("dead object"); }, onError: (e, k) => { reported = k + ": " + e.message; } });
+  await s2.load();
+  await s2.save("tags");
+  assert.strictEqual(reported, "tags: dead object");
+});
+
+t("store: writes of one key land in the order they were made", async () => {
+  const made = await V.create("migrate me please", CHEAP);
+  const c = await V.cipher(made.raw);
+  const area = STORE.memoryArea({});
+  // the first encryption is slow, the second fast
+  let first = true;
+  const slow = { isSealed: V.isSealed, decrypt: c.decrypt, encrypt: async (k, v) => { if (first) { first = false; await new Promise((r) => setTimeout(r, 30)); } return c.encrypt(k, v); } };
+  const s = STORE.createStore(area, { cipher: slow });
+  await s.load();
+  s.data.notes = { c1: "old" };
+  const a = s.save("notes");
+  s.data.notes = { c1: "new" };
+  const b = s.save("notes");
+  await Promise.all([a, b]);
+  same(await c.decrypt("notes", area._mem.notes), { c1: "new" });
+});
+
+t("vault: without a passphrase the key is stored with the data; turning one off keeps the key", async () => {
+  const dev = await V.createDevice();
+  assert.ok(V.isVault(dev.meta) && !V.hasPassphrase(dev.meta) && dev.meta.mode === "device");
+  assert.strictEqual(b64(await V.deviceKey(dev.meta)), b64(dev.raw));
+  assert.strictEqual(await codeOfVault(V.deviceKey(Object.assign({}, dev.meta, { key: b64(new Uint8Array(32)) }))), "bad-vault", "a key that doesn't match the check");
+  assert.strictEqual(await codeOfVault(V.deviceKey(Object.assign({}, dev.meta, { key: undefined }))), "bad-vault");
+  assert.strictEqual(await codeOfVault(V.unlock(dev.meta, "any passphrase at all")), "bad-vault");
+  assert.strictEqual(await codeOfVault(V.unlockWithRecovery(dev.meta, "IMHC-VWTK-26UI-XXUG-SGEQ-DPYH-FVL7-X7RV")), "bad-vault");
+  assert.strictEqual(await codeOfVault(V.rewrap(dev.meta, dev.raw, "a new passphrase here")), "bad-vault");
+  const made = await V.create("correct horse battery", CHEAP);
+  assert.ok(V.hasPassphrase(made.meta));
+  const off = await V.toDevice(made.meta, made.raw);
+  assert.deepStrictEqual([off.mode, off.createdAt, off.kdf, off.pass, off.rec], ["device", made.meta.createdAt, undefined, undefined, undefined]);
+  assert.strictEqual(b64(await V.deviceKey(off)), b64(made.raw));
+});
+
+t("store: turning a passphrase on encrypts everything again under a new key, in one write", async () => {
+  const dev = await V.createDevice();
+  const oldC = await V.cipher(dev.raw);
+  const area = STORE.memoryArea({ vault: dev.meta, notes: await oldC.encrypt("notes", { c1: "n" }), tags: await oldC.encrypt("tags", { c1: ["t"] }), queryIds: { messages: "q" } });
+  const s = STORE.createStore(area, { cipher: oldC });
+  await s.load();
+  const made = await V.create("a new passphrase here", CHEAP);
+  const newC = await V.cipher(made.raw);
+  const sets = [];
+  const realSet = area.set;
+  let during = null;
+  area.set = async (o) => {
+    sets.push(Object.keys(o).sort().join(","));
+    // a change made while the new copies are being written is held, then written under the new key
+    if (!during) { during = true; s.data.notes.c2 = "typed meanwhile"; s.save("notes"); }
+    return realSet(o);
+  };
+  await s.rekey(newC, null, { vault: made.meta });
+  await s.flush();
+  assert.strictEqual(sets[0], STORE.KEYS.filter((k) => k !== "queryIds").concat("vault").sort().join(","), "every key and the vault record in one write");
+  assert.deepStrictEqual(sets.slice(1), ["notes"], "the held change is written after");
+  same(await newC.decrypt("notes", area._mem.notes), { c1: "n", c2: "typed meanwhile" });
+  same(await newC.decrypt("tags", area._mem.tags), { c1: ["t"] });
+  assert.notStrictEqual(await codeOfVault(oldC.decrypt("tags", area._mem.tags)), "ok", "the old key no longer opens anything");
+  same(area._mem.queryIds, { messages: "q" });
+  assert.strictEqual(area._mem.vault.mode, "passphrase");
+  // if the write fails, the old key stays in use, and changes made meanwhile are still saved
+  const area2 = STORE.memoryArea({ vault: dev.meta, notes: await oldC.encrypt("notes", { c1: "n" }) });
+  const s2 = STORE.createStore(area2, { cipher: oldC });
+  await s2.load();
+  const set2 = area2.set;
+  area2.set = async (o) => { if (o.vault) { s2.data.notes.c3 = "kept"; s2.save("notes"); throw new Error("QuotaExceededError"); } return set2(o); };
+  assert.strictEqual(await codeOfVault(s2.rekey(newC, null, { vault: made.meta })), "threw:QuotaExceededError");
+  await s2.flush();
+  same(await oldC.decrypt("notes", area2._mem.notes), { c1: "n", c3: "kept" });
+  assert.strictEqual(area2._mem.vault.mode, "device");
+});
+
+t("writer: encrypts in the background page, in order; forgets a key left unused", async () => {
+  const made = await V.create("migrate me please", CHEAP);
+  const local = STORE.memoryArea({ vault: Object.assign({}, made.meta, { lockAfterMin: 30 }) });
+  const session = STORE.memoryArea({});
+  global.browser = { storage: { local, session } };
+  try {
+    const key = b64(made.raw);
+    await Promise.all([W.save("notes", JSON.stringify({ c1: "a" }), key), W.save("notes", JSON.stringify({ c1: "b" }), key)]);
+    same(await (await V.cipher(made.raw)).decrypt("notes", local._mem.notes), { c1: "b" });
+    const now = Date.now();
+    await session.set({ vaultKey: key, vaultSeen: now - 30 * 60000 });
+    assert.strictEqual(await W.forgetIdleKey(now), false, "a minute's grace for the open page");
+    await session.set({ vaultSeen: now - 32 * 60000 });
+    assert.strictEqual(await W.forgetIdleKey(now), true);
+    assert.deepStrictEqual(Object.keys(session._mem), []);
+    assert.strictEqual(await W.forgetIdleKey(now), false, "nothing to forget");
+    // "when Firefox closes" keeps it; "when this tab closes" or no vault never keeps it
+    await session.set({ vaultKey: key, vaultSeen: 0 });
+    await local.set({ vault: Object.assign({}, made.meta, { lockAfterMin: 0 }) });
+    assert.strictEqual(await W.forgetIdleKey(now), false);
+    await local.set({ vault: Object.assign({}, made.meta, { lockAfterMin: -1 }) });
+    assert.strictEqual(await W.forgetIdleKey(now), true);
+    await session.set({ vaultKey: key, vaultSeen: now });
+    await local.remove("vault");
+    assert.strictEqual(await W.forgetIdleKey(now), true);
+    await session.set({ vaultKey: key, vaultSeen: now });
+    await local.set({ vault: await V.toDevice(made.meta, made.raw) });
+    assert.strictEqual(await W.forgetIdleKey(now), true, "without a passphrase nothing is kept in memory");
+  } finally {
+    delete global.browser;
+  }
 });
 
 (async () => {

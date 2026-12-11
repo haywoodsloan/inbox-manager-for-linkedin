@@ -312,6 +312,8 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .menu-sep { height: 1px; background: var(--rule); margin: 6px 4px; }
 .menu-head { font-size: var(--small); font-weight: 620; color: var(--faint); padding: 4px 10px; }
 .menu-check { display: flex; gap: 8px; align-items: center; padding: 4px 10px; cursor: pointer; }
+.menu-select { display: flex; gap: 8px; align-items: center; padding: 6px 10px 4px; }
+.menu-select-input { flex: 1; height: 30px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--panel); color: var(--ink); font: inherit; padding: 0 6px; }
 
 /* ---------- list ---------- */
 
@@ -774,6 +776,37 @@ textarea.subject-input { display: block; height: auto; min-height: 36px; margin-
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 .fatal { margin: 40px; color: var(--alert); font-weight: 600; }
+
+/* ---------- the lock: setting up encryption, unlocking ---------- */
+
+.lock { min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 72px 24px; }
+.lock-card { width: min(460px, 100%); padding: 28px 28px 24px; border: 1px solid var(--rule); border-radius: 12px; background: var(--panel); box-shadow: 0 10px 28px rgba(16, 24, 40, 0.08); }
+.lock-mark { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; background: var(--teal-wash); color: var(--teal-ink); margin-bottom: 14px; }
+.lock-mark svg { width: 22px; height: 22px; fill: currentColor; }
+.lock-card h1 { font-size: 20px; font-weight: 720; margin-bottom: 10px; }
+.lock-card h2 { font-size: 14px; font-weight: 680; margin-bottom: 6px; }
+.lock-card p, .pass-dlg p { color: var(--graphite); margin-bottom: 12px; }
+.lock-form { display: flex; flex-direction: column; gap: 12px; margin-top: 6px; }
+.lock-field { display: flex; flex-direction: column; gap: 4px; }
+.lock-label { font-size: var(--small); font-weight: 620; color: var(--graphite); }
+.lock-input { height: 36px; padding: 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--panel); color: var(--ink); font: inherit; }
+.lock-input:focus-visible { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-wash); }
+.lock-mono, .lock-key-text { font-variation-settings: "MONO" 1; letter-spacing: 0.02em; }
+.lock-check { display: flex; gap: 8px; align-items: center; font-size: var(--small); color: var(--graphite); cursor: pointer; margin: 2px 0 6px; }
+.lock-error, .pass-dlg .lock-error { color: var(--alert); font-weight: 560; margin: 0 !important; min-height: 0; }
+.lock-error:empty { display: none; }
+.lock-go { align-self: flex-start; }
+.lock-key { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 4px 0 12px; padding: 10px 12px; border: 1px dashed var(--rule-strong); border-radius: 8px; background: var(--paper); }
+.lock-key-text { font-family: var(--sans); font-size: 14px; font-weight: 600; letter-spacing: 0; color: var(--ink); white-space: nowrap; user-select: all; }
+.lock-key ~ .lock-check { margin-bottom: 12px; }
+.lock-alt { margin: 14px 0 0 !important; }
+.lock-alt .linklike { margin-left: 0; }
+.lock-erase { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.lock-warn { color: var(--alert) !important; font-weight: 560; }
+.lock-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.pass-dlg .lock-form { margin-top: 12px; }
+.pass-dlg h2 { margin-bottom: 8px; }
+.pass-dlg .lock-key-text { color: var(--ink); font-size: 14px; }
 
 /* ---------- smaller windows ---------- */
 

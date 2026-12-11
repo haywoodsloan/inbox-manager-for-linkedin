@@ -533,10 +533,82 @@
     store.sync = { lastSyncAt: NOW - 60000, folders: {} };
   }
 
+  // Encryption (src/app/lib/vault.js). By default the stored data is encrypted with no passphrase
+  // (the key is stored with it). The passphrase vault uses cheap Argon2 settings so tests stay fast.
+  //   vault=none      encryption was never set up (what an update from 0.11.0 or older finds)
+  //   vault=locked    a passphrase is set, and Firefox was restarted, so it asks for it
+  //   vault=unlocked  a passphrase is set, and it was entered earlier in this Firefox session
+  //   persist         storage survives a reload of the page (kept in this tab's sessionStorage)
+  const TEST_VAULT = {
+    v: 1,
+    mode: "passphrase",
+    kdf: { name: "argon2id", t: 1, p: 1, m: 64, salt: "VXjW8BX0fK+d0kOiaRxR4Q==" },
+    recSalt: "QOAZ2Ll3J85RSJ3Qnj73Eg==",
+    createdAt: 1797024529581,
+    lockAfterMin: 30,
+    pass: "LLyuR9X+sp2v7FQyEmSHUhkuSGt6iMyXfObozXqzeTSPcgzPNQkNpKsDd9cYgeTcNrpARh9CjGOkQTta",
+    rec: "TONBUhzHrKUNH6W+wx/iYWEVEbDTOu1FQHzq9bTJ6Rq7lMl3HQ3FgpgeedL+1LWECOrNATpcVmq1lam/",
+    check: "IpbR8K5HX5a5fradjpm+KmjbAmD9vXTmuMhL2uiP2sB4Lpdjrg==",
+  };
+  fake.vault = { passphrase: "harness passphrase 1", recovery: "IMHC-VWTK-26UI-XXUG-SGEQ-DPYH-FVL7-X7RV", key: "iWmmNSqMvQuwzMoE/+HGPOqdP74VCMMS7U1yXv64/h4=" };
+  const session = (fake.session = {});
+  const vaultMode = params.get("vault") || "device";
+  if (vaultMode === "device") store.vault = { v: 1, mode: "device", key: fake.vault.key, check: TEST_VAULT.check, createdAt: TEST_VAULT.createdAt };
+  if (vaultMode === "locked" || vaultMode === "unlocked") store.vault = JSON.parse(JSON.stringify(TEST_VAULT));
+  if (vaultMode === "unlocked") { session.vaultKey = fake.vault.key; session.vaultSeen = NOW; }
+  const persist = params.has("persist");
+  if (persist && sessionStorage.getItem("__fake_store")) {
+    for (const k of Object.keys(store)) delete store[k];
+    Object.assign(store, JSON.parse(sessionStorage.getItem("__fake_store")));
+    for (const k of Object.keys(session)) delete session[k];
+    Object.assign(session, JSON.parse(sessionStorage.getItem("__fake_session")));
+  }
+  // The last data key the page kept in session storage, so tests can read what is stored after it locks.
+  fake.lastKey = (persist && sessionStorage.getItem("__fake_lastKey")) || null;
+  const keep = () => {
+    if (!persist) return;
+    sessionStorage.setItem("__fake_store", JSON.stringify(store));
+    sessionStorage.setItem("__fake_session", JSON.stringify(session));
+    if (fake.lastKey) sessionStorage.setItem("__fake_lastKey", fake.lastKey);
+  };
+  // A decrypted copy of what is stored, read with the test vault's key.
+  fake.open = async () => {
+    const V = window.LIM.vault;
+    const device = store.vault && store.vault.mode === "device" ? store.vault.key : null;
+    const c = await V.cipher(V.fromB64(device || session.vaultKey || fake.lastKey || fake.vault.key));
+    const out = {};
+    for (const k of Object.keys(store)) out[k] = V.isSealed(store[k]) ? await c.decrypt(k, store[k]) : JSON.parse(JSON.stringify(store[k]));
+    return out;
+  };
+  // Whether any stored value outside the vault record and LinkedIn's query versions is unencrypted.
+  fake.plainKeys = () => Object.keys(store).filter((k) => k !== "vault" && k !== "queryIds" && !window.LIM.vault.isSealed(store[k]));
+  // An area of extension storage: `local` or `session`.
+  function area(mem, name) {
+    return {
+      get: async (keys) => { const out = {}; (keys == null ? Object.keys(mem) : Array.isArray(keys) ? keys : [keys]).forEach((k) => { if (k in mem) out[k] = JSON.parse(JSON.stringify(mem[k])); }); return out; },
+      set: async (obj) => {
+        if (name === "local" && fake.storageFull) throw new Error("QuotaExceededError");
+        const changes = {};
+        for (const k of Object.keys(obj)) { changes[k] = { oldValue: mem[k], newValue: obj[k] }; mem[k] = JSON.parse(JSON.stringify(obj[k])); }
+        if (name === "session" && obj.vaultKey) fake.lastKey = obj.vaultKey;
+        keep();
+        storageListeners.forEach((fn) => fn(changes, name));
+      },
+      remove: async (keys) => {
+        const changes = {};
+        for (const k of Array.isArray(keys) ? keys : [keys]) if (k in mem) { changes[k] = { oldValue: mem[k] }; delete mem[k]; }
+        keep();
+        if (Object.keys(changes).length) storageListeners.forEach((fn) => fn(changes, name));
+      },
+    };
+  }
+
   window.browser = {
     runtime: {
       id: "linkedin-inbox-manager@local",
       getURL: (p) => "moz-extension://fake-id/" + p,
+      // The background page; here the writer (src/writer.js) is loaded into this page instead.
+      getBackgroundPage: async () => (params.has("nobg") ? null : window),
       onMessage: { addListener: (fn) => fake.bridgeListeners.push(fn) },
     },
     tabs: {
@@ -567,15 +639,8 @@
     },
     windows: { update: async () => ({}) },
     storage: {
-      local: {
-        get: async (keys) => { const out = {}; (Array.isArray(keys) ? keys : [keys]).forEach((k) => { if (k in store) out[k] = JSON.parse(JSON.stringify(store[k])); }); return out; },
-        set: async (obj) => {
-          if (fake.storageFull) throw new Error("QuotaExceededError");
-          const changes = {};
-          for (const k of Object.keys(obj)) { changes[k] = { newValue: obj[k] }; store[k] = JSON.parse(JSON.stringify(obj[k])); }
-          storageListeners.forEach((fn) => fn(changes, "local"));
-        },
-      },
+      local: area(store, "local"),
+      session: area(session, "session"),
       onChanged: { addListener: (fn) => storageListeners.push(fn) },
     },
   };

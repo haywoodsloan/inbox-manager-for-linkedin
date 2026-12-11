@@ -13,3 +13,5 @@ async function openApp() {
 }
 
 browser.browserAction.onClicked.addListener(() => { openApp().catch((e) => console.error("Inbox Manager could not open:", e)); });
+
+setInterval(() => { LIM.writer.forgetIdleKey().catch(() => {}); }, 30000);

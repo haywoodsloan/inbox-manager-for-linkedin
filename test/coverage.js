@@ -20,6 +20,6 @@ if (!process.argv.includes("--node")) ok &= run(process.env.PYTHON || "python3",
 
 const report = Object.assign({}, process.env);
 delete report.NODE_V8_COVERAGE;
-run(process.execPath, [require.resolve("c8/bin/c8.js"), "report", "--temp-directory", raw, "--src", "src", "--include", "src/**",
+run(process.execPath, [require.resolve("c8/bin/c8.js"), "report", "--temp-directory", raw, "--src", "src", "--include", "src/**", "--exclude", "src/app/lib/vendor/**",
   "--reporter", "text", "--reporter", "html", "--report-dir", out], report);
 process.exit(ok ? 0 : 1);

@@ -13,6 +13,11 @@ CHROMIUM = os.environ.get("LIM_CHROMIUM") or None  # a Chromium to use instead o
 COVERAGE = os.environ.get("LIM_COVERAGE")  # a folder for V8 coverage of src/ (see test/coverage.js)
 results = []
 
+# Evaluates `expr` in the page with S = everything in the fake extension storage, decrypted the
+# way the Inbox Manager would (values on disk are encrypted). `arg` is passed in as arg.
+def stored(pg, expr, arg=None):
+    return pg.evaluate("async ([expr, arg]) => { const S = await __fake.open(); return new Function('S', 'arg', 'return (' + expr + ')')(S, arg); }", [expr, arg])
+
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
     print(("ok   " if ok else "FAIL ") + name + ((" -- " + str(detail)) if (detail != "" and not ok) else ""))
@@ -49,7 +54,7 @@ def save_coverage(pg):
 def run(pw):
     b = pw.chromium.launch(executable_path=CHROMIUM)
 
-    def page(params="", gap=400, wait_sync=True, w=1440, h=900):
+    def page(params="", gap=400, wait_sync=True, w=1440, h=900, locked=False):
         ctx = b.new_context(viewport={"width": w, "height": h})
         pg = ctx.new_page()
         pg.errs = []
@@ -57,6 +62,9 @@ def run(pw):
         pg.on("pageerror", lambda e: pg.errs.append("pageerror: " + str(e)))
         if COVERAGE: start_coverage(pg)
         pg.goto(URL + params)
+        if locked:
+            pg.wait_for_selector(".lock-card", timeout=20000)
+            return pg
         pg.wait_for_function("window.LIM && LIM.app && (document.querySelector('.status') || document.querySelector('.empty'))", timeout=20000)
         if wait_sync:
             pg.wait_for_function(SYNCED, timeout=60000)
@@ -153,7 +161,7 @@ def run(pw):
         check("a note typed during a sync keeps its text and focus", pg.input_value(".note") == "Ask about the style guide" and pg.evaluate("document.activeElement === document.querySelector('.note')"), [pg.input_value(".note"), mid])
         check("the sync was running while typing", mid)
         time.sleep(0.6)
-        check("the note is saved", pg.evaluate("Object.values(__fake.store.notes || {}).includes('Ask about the style guide')"))
+        check("the note is saved", stored(pg, "Object.values(S.notes || {}).includes('Ask about the style guide')"))
         # tag from the details pane
         pg.fill(".d-tags .tag-input", "weekly sync"); pg.press(".d-tags .tag-input", "Enter"); time.sleep(0.3)
         check("tag added from details shows in the sidebar", "weekly sync" in pg.inner_text(".side") and pg.evaluate("document.activeElement === document.querySelector('.d-tags .tag-input')"))
@@ -172,7 +180,7 @@ def run(pw):
         # pending writes are flushed when the tab is hidden or closed
         pg.click(".note"); pg.keyboard.type(" soon")
         pg.evaluate("window.dispatchEvent(new Event('pagehide'))"); time.sleep(0.1)
-        check("unsaved typing is written when the tab closes", pg.evaluate("Object.values(__fake.store.notes || {}).some(n => n.endsWith(' soon'))"))
+        check("unsaved typing is written when the tab closes", stored(pg, "Object.values(S.notes || {}).some(n => n.endsWith(' soon'))"))
         # layouts
         pg.set_viewport_size({"width": 1024, "height": 768}); time.sleep(0.4)
         pg.screenshot(path=OUT + "/04-narrow.png")
@@ -199,7 +207,7 @@ def run(pw):
         check("Ctrl+Enter sends exactly one request", len(p) == 1, len(p))
         check("the request is what the LinkedIn website would send", pg.evaluate("__li.sendProblems") == [] and p[0]["body"]["message"]["body"]["text"] == "Hello from the tool\nSecond line" and p[0]["body"]["message"]["conversationUrn"] == urn and p[0]["body"]["dedupeByClientGeneratedToken"] is False, pg.evaluate("__li.sendProblems"))
         check("sent message shows in the thread and the list", pg.locator(".msgs .msg").count() == before + 1 and "Hello from the tool" in pg.inner_text(".msgs .msg-me >> nth=-1") and "You: Hello from the tool" in pg.inner_text("tr.row") and "Waiting on them" in pg.inner_text("tr.row"))
-        check("the box is cleared and the draft removed", pg.input_value(".composer .composer-input") == "" and pg.evaluate("u => !(__fake.store.drafts || {})[u]", urn))
+        check("the box is cleared and the draft removed", pg.input_value(".composer .composer-input") == "" and stored(pg, "!(S.drafts || {})[arg]", urn))
         check("the cursor stays in the reply box after sending", pg.evaluate("document.activeElement === document.querySelector('.composer .composer-input')"))
         check("newest message is scrolled into view", pg.evaluate("(() => { const s = document.querySelector('.d-scroll'); return s.scrollTop + s.clientHeight >= s.scrollHeight - 4; })()"))
         # double trigger
@@ -217,7 +225,7 @@ def run(pw):
         empty_other = pg.input_value(".composer .composer-input")
         setq(pg, "name:\"Bo Chen\"")
         pg.locator("tr.row").first.click(); time.sleep(0.6)
-        check("a draft stays with its conversation", empty_other == "" and pg.input_value(".composer .composer-input") == "half-written" and pg.evaluate("u => (__fake.store.drafts || {})[u]", urn) == "half-written", [empty_other, pg.input_value(".composer .composer-input")])
+        check("a draft stays with its conversation", empty_other == "" and pg.input_value(".composer .composer-input") == "half-written" and stored(pg, "(S.drafts || {})[arg]", urn) == "half-written", [empty_other, pg.input_value(".composer .composer-input")])
         pg.fill(".composer .composer-input", ""); pg.locator(".composer .composer-input").dispatch_event("input")
         # refusals keep the text
         pg.evaluate("u => { __li.convs.find(c => __li.urnOf(c.id) === u).refuse = true; }", urn)
@@ -288,7 +296,7 @@ def run(pw):
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
         check("sent conversations leave the selection", pg.evaluate("LIM.app._state.selected.size") == 0 and not pg.evaluate("document.querySelector('.send-dlg').open"))
         check("the list shows the new message", pg.inner_text(".list-body").count("You: Weekly check-in: anything you need") >= 4)
-        check("sends are counted", pg.evaluate("(__fake.store.sendLog || []).length") == 4)
+        check("sends are counted", stored(pg, "(S.sendLog || []).length") == 4)
 
         # rate limit on the second message
         pg.evaluate("LIM.send.GAP_MS = 300")
@@ -481,7 +489,7 @@ def run(pw):
         check("a different LinkedIn account is noticed before anything is mixed", "signed in as Jordan Blake" in banner(pg) and "belong to Sloan Haywood" in banner(pg) and rows(pg) == total, banner(pg))
         pg.screenshot(path=OUT + "/13-account.png")
         pg.click("text=Switch to Jordan Blake"); time.sleep(0.5); idle(pg)
-        check("switching starts over with the new account and keeps tags", rows(pg) == 1 and "Jordan Blake" in pg.inner_text(".status") and pg.evaluate("Object.keys(LIM.app._data.tags).length") == tags_before and pg.evaluate("__fake.store.me.urn") == "urn:li:fsd_profile:OTHER9", [rows(pg), pg.inner_text(".status")])
+        check("switching starts over with the new account and keeps tags", rows(pg) == 1 and "Jordan Blake" in pg.inner_text(".status") and pg.evaluate("Object.keys(LIM.app._data.tags).length") == tags_before and stored(pg, "S.me.urn") == "urn:li:fsd_profile:OTHER9", [rows(pg), pg.inner_text(".status")])
         check("no console errors (problems)", not pg.errs, pg.errs[:5])
         done(pg)
         # a second copy of the page
@@ -966,7 +974,7 @@ def run(pw):
         bo = pg.evaluate("LIM.app._state.active")
         pg.fill(".d-tags .tag-input", "solo"); pg.press(".d-tags .tag-input", "Enter"); time.sleep(0.3)
         pg.click(".chip-x[aria-label='Remove tag solo']"); time.sleep(0.3)
-        check("removing the last tag removes it everywhere", "solo" not in pg.inner_text(".side") and pg.evaluate("u => LIM.app._data.tags[u] === undefined && (__fake.store.tags || {})[u] === undefined", bo))
+        check("removing the last tag removes it everywhere", "solo" not in pg.inner_text(".side") and stored(pg, "LIM.app._data.tags[arg] === undefined && (S.tags || {})[arg] === undefined", bo))
         check("no console errors (keyboard)", not pg.errs, pg.errs[:5])
         done(pg)
 
@@ -986,7 +994,7 @@ def run(pw):
         pg.click(".d-archive"); idle(pg)
         check("Archive sends the website's request, once", changes() == [{"action": "addCategory", "ids": ["2-T1"]}] and pg.evaluate("__li.sendProblems") == [], [changes(), pg.evaluate("__li.sendProblems")])
         check("archived on LinkedIn and here, with LinkedIn's categories", srv("2-T1") == "ARCHIVE" and conv("2-T1") == ["archived", ["ARCHIVE"]], [srv("2-T1"), conv("2-T1")])
-        check("the change is saved", pg.evaluate("u => __fake.store.conversations[u].folder", pg.evaluate("__li.urnOf('2-T1')")) == "archived")
+        check("the change is saved", stored(pg, "S.conversations[arg].folder", pg.evaluate("__li.urnOf('2-T1')")) == "archived")
         check("the details say Archived and offer Move to inbox", "Archived" in pg.inner_text(".d-meta") and pg.locator(".d-unarchive").is_visible() and pg.locator(".d-archive").count() == 0)
         check("the row is marked Archived", "Archived" in pg.inner_text("tr.row >> nth=0"), pg.inner_text("tr.row >> nth=0"))
         check("a note says so, with Undo", "Archived the conversation with Bo Chen." in banner(pg) and pg.locator(".banner.is-notice").count() == 1, banner(pg))
@@ -1048,7 +1056,7 @@ def run(pw):
         pg.click(".d-delete"); time.sleep(0.2)
         pg.click(".confirm .btn-danger-solid"); idle(pg)
         check("Delete sends one request, the website's", changes()[-1] == {"action": "delete", "ids": ["2-T10"]} and pg.evaluate("__li.sendProblems") == [] and srv("2-T10") is None, [changes()[-1], pg.evaluate("__li.sendProblems")])
-        gone = pg.evaluate("u => { const D = LIM.app._data, F = __fake.store; return [D.conversations[u], D.threads[u], D.tags[u], D.notes[u], (F.conversations || {})[u], (F.tags || {})[u], (F.notes || {})[u], (F.threads || {})[u]].every(x => x === undefined); }", mei)
+        gone = stored(pg, "[LIM.app._data.conversations[arg], LIM.app._data.threads[arg], LIM.app._data.tags[arg], LIM.app._data.notes[arg], (S.conversations || {})[arg], (S.tags || {})[arg], (S.notes || {})[arg], (S.threads || {})[arg]].every(x => x === undefined)", mei)
         check("it is gone here too, with its tags, notes and thread", gone and rows(pg) == 0 and pg.evaluate("LIM.app._state.active") is None and "gone-soon" not in pg.inner_text(".side"))
         check("a note says so", "Deleted the conversation with Mei Takahashi." in banner(pg), banner(pg))
         sync_now(pg)
@@ -1225,7 +1233,7 @@ def run(pw):
         pg.click(".menu > summary"); time.sleep(0.15)
         pg.click(".menu-check:has-text('Archived') input"); time.sleep(0.2)
         pg.evaluate("document.querySelector('.menu').open = false")
-        check("unticking a folder is saved", pg.evaluate("__fake.store.prefs.syncFolders") == ["focused", "other", "requests"], pg.evaluate("__fake.store.prefs.syncFolders"))
+        check("unticking a folder is saved", stored(pg, "S.prefs.syncFolders") == ["focused", "other", "requests"], stored(pg, "S.prefs.syncFolders"))
         archived = pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => c.folder === 'archived').length")
         pg.evaluate("__li.log.length = 0")
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
@@ -1233,7 +1241,7 @@ def run(pw):
         pg.click(".menu > summary"); time.sleep(0.15)
         pg.click(".menu-check:has-text('Archived') input"); time.sleep(0.2)
         pg.evaluate("document.querySelector('.menu').open = false")
-        check("ticking it again restores LinkedIn's order", pg.evaluate("__fake.store.prefs.syncFolders") == ["focused", "other", "archived", "requests"])
+        check("ticking it again restores LinkedIn's order", stored(pg, "S.prefs.syncFolders") == ["focused", "other", "archived", "requests"])
         check("no console errors (resend)", not pg.errs, pg.errs[:5])
         done(pg)
 
@@ -1936,8 +1944,142 @@ def run(pw):
         check("no console errors (preview)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ encryption
+    def encryption():
+        LOCKED = ".lock-card"
+        OPEN = "document.querySelector('.status') && !document.querySelector('.lock-card')"
+        def card(pg): return pg.inner_text(".lock-card")
+        def err(pg, scope=""): return pg.inner_text(scope + " .lock-error") if pg.locator(scope + " .lock-error").count() else ""
+        def plain(pg): return sorted(pg.evaluate("__fake.plainKeys()"))
+        def raw(pg): return pg.evaluate("JSON.stringify(__fake.store)")
+        def vault(pg, field): return pg.evaluate("f => (__fake.store.vault || {})[f]", field)
+        def menu_items(pg): return pg.evaluate("[...document.querySelectorAll('.menu-enc .menu-label')].map(e => e.textContent)")
+        def submit(pg): pg.click(".pass-dlg .btn-primary")
+        def dlg_error(pg): pg.wait_for_function("document.querySelector('.pass-dlg .lock-error').textContent !== ''", timeout=20000); return err(pg, ".pass-dlg")
+
+        # An update from 0.11.0: what was stored is encrypted at once, with no passphrase.
+        pg = page("?vault=none&seed=40&persist", wait_sync=False)
+        pg.wait_for_function(OPEN, timeout=30000); time.sleep(0.3)
+        check("enc: after the update it opens without asking", rows(pg) == 40 and pg.locator(LOCKED).count() == 0, rows(pg))
+        check("enc: everything stored is encrypted right away", plain(pg) == [] and vault(pg, "mode") == "device", plain(pg))
+        check("enc: no stored name or message can be read as text", not any(x in raw(pg) for x in ["Ana", "Ruiz", "Sloan", "PRIMARY_INBOX"]))
+        check("enc: decrypted, it is what was stored", stored(pg, "Object.keys(S.conversations).length") == 40 and stored(pg, "S.me.publicId") == "sloan")
+        check("enc: nothing is kept in session storage without a passphrase", not pg.evaluate("__fake.session.vaultKey"))
+        check("enc: a note says so and offers a passphrase", "now stored encrypted" in banner(pg) and "Set a passphrase" in banner(pg), banner(pg))
+        u = pg.evaluate("Object.keys(LIM.app._data.conversations)[0]")
+        pg.evaluate("u => { LIM.app._data.notes[u] = 'the secret plan'; return LIM.app._store.save('notes'); }", u)
+        check("enc: later changes are encrypted too", "secret plan" not in raw(pg) and stored(pg, "S.notes[arg]", u) == "the secret plan")
+        device_key = vault(pg, "key")
+        pg.click(".menu > summary"); time.sleep(0.15)
+        check("enc: the menu offers a passphrase", menu_items(pg) == ["Set a passphrase"] and pg.locator(".menu-select-input").count() == 0, menu_items(pg))
+        pg.screenshot(path=OUT + "/40-enc-menu.png")
+        pg.keyboard.press("Escape"); pg.click(".list-body", position={"x": 5, "y": 5})
+
+        # Set a passphrase
+        pg.click(".banner .btn:has-text('Set a passphrase')"); time.sleep(0.2)
+        pg.fill("#pass-new", "short"); pg.fill("#pass-again", "short"); submit(pg)
+        check("enc: a short passphrase is refused", "at least 12 characters" in err(pg, ".pass-dlg"), err(pg, ".pass-dlg"))
+        pg.fill("#pass-new", "a long enough passphrase"); pg.fill("#pass-again", "a long enough passphrasE"); submit(pg)
+        check("enc: the two passphrases must match", "different" in err(pg, ".pass-dlg"))
+        pg.fill("#pass-again", "a long enough passphrase")
+        pg.screenshot(path=OUT + "/41-enc-set.png")
+        submit(pg)
+        pg.wait_for_selector(".pass-dlg .lock-key-text", timeout=30000)
+        rec = pg.inner_text(".lock-key-text")
+        check("enc: a recovery key is shown", re.match(r"^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$", rec), rec)
+        check("enc: it waits until the recovery key is saved", pg.is_disabled(".pass-dlg .btn-primary") and vault(pg, "mode") == "device")
+        pg.screenshot(path=OUT + "/42-enc-recovery.png")
+        pg.check(".pass-dlg .lock-check input"); submit(pg)
+        pg.wait_for_function("!document.querySelector('.pass-dlg').open", timeout=30000); time.sleep(0.2)
+        check("enc: the passphrase is on", vault(pg, "mode") == "passphrase" and vault(pg, "key") is None and "passphrase is on" in banner(pg), banner(pg))
+        check("enc: everything is encrypted again under a new key", plain(pg) == [] and stored(pg, "S.notes[arg]", u) == "the secret plan" and stored(pg, "Object.keys(S.conversations).length") == 40)
+        check("enc: the old stored key no longer opens anything", pg.evaluate("async ([k, n]) => { const c = await LIM.vault.cipher(LIM.vault.fromB64(k)); try { await c.decrypt('notes', n); return false; } catch (e) { return true; } }", [device_key, pg.evaluate("__fake.store.notes")]))
+        check("enc: the key is kept in memory only (session storage)", pg.evaluate("!!__fake.session.vaultKey && !JSON.stringify(__fake.store).includes(__fake.session.vaultKey)"))
+        pg.click(".menu > summary"); time.sleep(0.15)
+        check("enc: the menu now offers locking and changes", menu_items(pg) == ["Lock now", "Change passphrase", "Turn off passphrase"] and pg.input_value(".menu-select-input") == "30", menu_items(pg))
+        pg.keyboard.press("Escape"); pg.click(".list-body", position={"x": 5, "y": 5})
+
+        # Reopened in the same Firefox session: no passphrase needed.
+        pg.reload(); pg.wait_for_function(OPEN, timeout=20000); time.sleep(0.3)
+        check("enc: reopened during the same Firefox session, it opens without asking", rows(pg) == 40 and pg.locator(LOCKED).count() == 0)
+
+        # Lock now
+        open_menu_item(pg, "Lock now"); pg.wait_for_selector(LOCKED, timeout=20000)
+        check("enc: Lock now locks and forgets the key", "is locked" in card(pg) and not pg.evaluate("__fake.session.vaultKey"), card(pg)[:60])
+        check("enc: a locked page holds none of the inbox", pg.evaluate("Object.keys(LIM.app._data.conversations).length + Object.keys(LIM.app._data.notes).length") == 0)
+        pg.screenshot(path=OUT + "/43-enc-unlock.png")
+        pg.fill("#lock-pass", "not my passphrase"); pg.click(".lock-go")
+        pg.wait_for_function("document.querySelector('.lock-error').textContent !== ''", timeout=20000)
+        check("enc: a wrong passphrase is refused", "not right" in err(pg) and pg.locator(LOCKED).count() == 1, err(pg))
+        pg.fill("#lock-pass", "a long enough passphrase"); pg.press("#lock-pass", "Enter")
+        pg.wait_for_function(OPEN, timeout=30000); time.sleep(0.3)
+        check("enc: the right passphrase opens it", rows(pg) == 40 and stored(pg, "S.notes[arg]", u) == "the secret plan")
+
+        # Change the passphrase
+        open_menu_item(pg, "Change passphrase"); time.sleep(0.2)
+        pg.fill("#pass-current", "not my passphrase"); pg.fill("#pass-new", "changed passphrase 2"); pg.fill("#pass-again", "changed passphrase 2"); submit(pg)
+        check("enc: changing it asks for the current passphrase", "current passphrase is not right" in dlg_error(pg))
+        pg.fill("#pass-current", "a long enough passphrase"); submit(pg)
+        pg.wait_for_function("!document.querySelector('.pass-dlg').open", timeout=30000)
+        check("enc: the passphrase is changed", "passphrase was changed" in banner(pg), banner(pg))
+
+        # Auto-lock
+        pg.click(".menu > summary"); time.sleep(0.15)
+        pg.select_option(".menu-select-input", "5"); time.sleep(0.3)
+        check("enc: the lock time can be chosen", vault(pg, "lockAfterMin") == 5 and "after 5 minutes unused" in banner(pg), banner(pg))
+        pg.keyboard.press("Escape"); pg.click(".list-body", position={"x": 5, "y": 5}); time.sleep(0.1)
+        pg.evaluate("LIM.app._lock._idle(6 * 60000)")
+        pg.wait_for_selector(LOCKED, timeout=25000)
+        check("enc: unused for that long, it locks by itself", "is locked" in card(pg) and not pg.evaluate("__fake.session.vaultKey"))
+        pg.fill("#lock-pass", "a long enough passphrase"); pg.click(".lock-go")
+        pg.wait_for_function("document.querySelector('.lock-error').textContent !== ''", timeout=20000)
+        check("enc: the old passphrase no longer works", "not right" in err(pg))
+
+        # Forgot the passphrase: the recovery key opens it and sets a new one.
+        pg.click(".lock-alt .linklike"); time.sleep(0.2)
+        pg.fill("#lock-rec", rec.lower().replace("-", " ")); pg.fill("#lock-new", "recovered passphrase 3"); pg.fill("#lock-again", "recovered passphrase 3")
+        pg.screenshot(path=OUT + "/44-enc-recover.png")
+        pg.click(".lock-go")
+        pg.wait_for_function(OPEN, timeout=30000); time.sleep(0.3)
+        check("enc: the recovery key opens it", rows(pg) == 40 and stored(pg, "S.notes[arg]", u) == "the secret plan")
+
+        # Turn the passphrase off again
+        open_menu_item(pg, "Turn off passphrase"); time.sleep(0.2)
+        pg.fill("#pass-current", "a long enough passphrase"); submit(pg)
+        check("enc: turning it off asks for the passphrase", "current passphrase is not right" in dlg_error(pg))
+        pg.fill("#pass-current", "recovered passphrase 3"); submit(pg)
+        pg.wait_for_function("!document.querySelector('.pass-dlg').open", timeout=30000); time.sleep(0.2)
+        check("enc: with the passphrase off, the data stays encrypted", vault(pg, "mode") == "device" and plain(pg) == [] and "passphrase is off" in banner(pg) and not pg.evaluate("__fake.session.vaultKey"), banner(pg))
+        pg.evaluate("sessionStorage.setItem('__fake_session', '{}')")  # Firefox restarts
+        pg.reload(); pg.wait_for_function(OPEN, timeout=20000); time.sleep(0.3)
+        check("enc: and it opens after a restart without asking", rows(pg) == 40 and stored(pg, "S.notes[arg]", u) == "the secret plan")
+        check("no console errors (encryption)", not pg.errs, pg.errs[:5])
+        done(pg)
+
+        # Firefox restarted with a passphrase set, and both it and the recovery key are lost.
+        pg = page("?vault=locked&seed=5", locked=True)
+        check("enc: after Firefox restarts it asks for the passphrase", "is locked" in card(pg))
+        pg.click(".lock-alt .linklike"); time.sleep(0.2)
+        pg.fill("#lock-rec", "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA"); pg.fill("#lock-new", "recovered passphrase 3"); pg.fill("#lock-again", "recovered passphrase 3")
+        pg.click(".lock-go")
+        pg.wait_for_function("document.querySelector('.lock-error').textContent !== ''", timeout=20000)
+        check("enc: a wrong recovery key is refused", "not right" in err(pg), err(pg))
+        pg.click(".lock-erase .btn"); time.sleep(0.1)
+        check("enc: erasing asks again first", "can't be undone" in pg.inner_text(".lock-erase") and "vault" in pg.evaluate("Object.keys(__fake.store)"))
+        pg.click(".lock-erase .btn-danger"); pg.wait_for_function(OPEN, timeout=20000); time.sleep(0.3)
+        check("enc: erasing removes everything stored and starts over, encrypted", pg.evaluate("Object.keys(__fake.store).filter(k => k !== 'queryIds' && k !== 'vault').every(k => LIM.vault.isSealed(__fake.store[k]))") and vault(pg, "mode") == "device" and stored(pg, "Object.keys(S.conversations || {}).length") == 0)
+        check("no console errors (encryption, erase)", not pg.errs, pg.errs[:5])
+        done(pg)
+
+        # The test passphrase opens the harness's locked vault, and the first sync is stored encrypted.
+        pg = page("?vault=locked", locked=True)
+        pg.fill("#lock-pass", pg.evaluate("__fake.vault.passphrase")); pg.click(".lock-go")
+        pg.wait_for_function(OPEN, timeout=20000); pg.wait_for_function(SYNCED, timeout=60000)
+        check("enc: unlocked, the first sync runs and is stored encrypted", rows(pg) == pg.evaluate("__li.convs.length") and plain(pg) == [], plain(pg))
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("encryption", encryption)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

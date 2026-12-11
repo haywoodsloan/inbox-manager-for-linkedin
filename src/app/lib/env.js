@@ -1,5 +1,5 @@
-// Connects the Inbox Manager page to an open linkedin.com tab (where bridge.js runs) and to
-// Firefox's extension storage.
+// Connects the Inbox Manager page to an open linkedin.com tab (where bridge.js runs), to
+// Firefox's extension storage and to the background page.
 (function (LIM) {
   "use strict";
 
@@ -105,6 +105,10 @@
 
   LIM.env = {
     storageArea: browser.storage.local,
+    sessionArea: browser.storage.session || null,
+    onSessionChanged: (fn) => browser.storage.onChanged.addListener((changes, area) => { if (area === "session") fn(changes); }),
+    background: () => browser.runtime.getBackgroundPage(),
+    reload: () => location.reload(),
     transport,
     connect,
     ping,

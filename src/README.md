@@ -47,6 +47,21 @@ Message previews come with the sync. A full thread loads when you open a convers
 - **More → Full resync** reads every conversation, and your whole list of connections, again. Use it now and then to pick up older conversations you archived or deleted on LinkedIn, and to drop people you are no longer connected with.
 - Tags and notes are never removed by a sync.
 
+## Encryption
+
+Everything the Inbox Manager stores (conversations, connections, downloaded messages, tags, notes, drafts, the log of sent messages and your settings) is encrypted on disk. Nothing it keeps can be read as plain text from your Firefox profile.
+
+- **Without a passphrase (the default).** The key is stored on this computer next to the data, so the Inbox Manager opens without asking. This keeps your data from being read as plain text, but someone who copies your whole Firefox profile also gets the key. What older versions stored is encrypted the first time you open 0.12.0 or later, in one step: if anything goes wrong, nothing is changed.
+- **With a passphrase.** Select **More → Set a passphrase** and choose one of at least 12 characters (a few random words work well). You then get a recovery key such as `ABCD-EFGH-…`: keep it somewhere safe away from this computer, such as a password manager or on paper. It is the only other way in if you forget your passphrase. Turning a passphrase on encrypts everything again under a new key, so the key that was stored on disk no longer opens anything.
+- **Unlocking.** With a passphrase, you enter it once after Firefox starts. The Inbox Manager locks again after 30 minutes without use (never in the middle of a sync or a send). Change that under **More → Lock**: 5 minutes to 4 hours, when Firefox closes, or when the tab closes. **More → Lock now** locks right away.
+- **Changing or turning off the passphrase.** **More → Change passphrase** and **More → Turn off passphrase** ask for the current one first. Changing it keeps the same recovery key. Turning it off keeps your data encrypted, with its key stored on this computer again.
+- **Forgot the passphrase?** On the lock screen, select **Forgot your passphrase?**, enter your recovery key and choose a new passphrase.
+- **Lost both?** The same screen can erase what the Inbox Manager stored and start over. Conversations and connections come back with the next sync. Tags, notes, drafts and the log of sent messages can't be recovered.
+
+How it works: a random 256-bit key encrypts each stored value with AES-GCM (Firefox's own Web Crypto). With a passphrase, that key is saved only in encrypted form: once under a key made from your passphrase with Argon2id (64 MiB of memory, 3 passes, 4 lanes, the settings RFC 9106 recommends), and once under your recovery key. While the Inbox Manager is unlocked, the key is held in memory only (`storage.session`, which Firefox never writes to disk and clears when it closes). Firefox has no built-in way for an extension to keep a key secret, which is why only a passphrase protects against someone with a copy of your profile.
+
+What it doesn't protect against: someone using your computer while the Inbox Manager is open or unlocked, or software that can read Firefox's memory. When an older version's unencrypted data is first encrypted, Firefox's storage log can hold the old copy until Firefox tidies it up (at the latest when Firefox closes), and like any deleted file, its old contents can stay on the disk until they are overwritten.
+
 ## Filter syntax
 
 Type words to search names, headlines, message text, tags and notes. Accents and case are ignored. Add filters anywhere in the box:
@@ -202,7 +217,7 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 - Permissions: `storage`, `unlimitedStorage`, `tabs`, and access to `www.linkedin.com` only.
 - Data collection declared to Firefox: **personal communications**, because messages you write here, and files you attach to them, are sent to LinkedIn. Nothing is sent to anyone else, and there is no analytics.
 - Attached files are read only when a message is sent, and are uploaded only to the place LinkedIn gives for them, on LinkedIn's own site. They are not stored by the extension.
-- Conversations, your list of connections (name, headline and profile link), downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`. Removing the extension deletes them.
+- Conversations, your list of connections (name, headline and profile link), downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`, encrypted (see [Encryption](#encryption)). Removing the extension deletes them. The only values stored unencrypted are the encryption settings (which hold the key itself only when no passphrase is set) and the version numbers of LinkedIn's internal queries.
 - The extension uses LinkedIn's internal web API, the same one linkedin.com uses. It is not an official API, and LinkedIn can change it at any time.
 - Text and links from LinkedIn are always inserted as plain text. Only `https` links and pictures on LinkedIn's own hosts are used.
 
@@ -211,6 +226,8 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 ```
 manifest.json      Extension manifest (Manifest V2, Firefox 142 or later)
 background.js      Opens the Inbox Manager tab from the toolbar button
+writer.js          In the background page: finishes encrypted saves when the tab closes, and forgets
+                   the unlocked key after the time you chose
 bridge.js          Content script on linkedin.com; relays API requests with your session.
                    Reads are allowed for LinkedIn API paths only; the only writes are sending a message,
                    uploading a file that a message carries, archiving or unarchiving conversations,
@@ -221,7 +238,10 @@ app/               The Inbox Manager page
   lib/send.js      Batch sending: order, pause, stop, results
   lib/query.js     Filter language: tokenizer, parser, suggestions
   lib/macros.js    Macros in messages ({firstName}, {tag:event}, ...): tokenizer, filling in, suggestions
-  lib/store.js     Local storage
+  lib/store.js     Local storage; encrypts every value it writes
+  lib/vault.js     Encryption: the key (stored, or under a passphrase and recovery key), AES-GCM for stored values
+  lib/lock.js      Encryption in the page: first-time setup, the lock screen, turning a passphrase on and off
+  lib/vendor/      Argon2id from hash-wasm 4.13.0 (MIT), unmodified
   lib/env.js       Finds the LinkedIn tab and talks to bridge.js
   lib/dom.js       DOM helpers
   fonts/           Recursive variable font (SIL Open Font License)

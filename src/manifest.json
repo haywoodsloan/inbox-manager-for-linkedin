@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Inbox Manager for LinkedIn",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Search, sort, filter and reply to your LinkedIn conversations in one place. Runs locally in Firefox and uses the LinkedIn session you are already signed in to. Not affiliated with LinkedIn.",
   "browser_specific_settings": {
     "gecko": {
@@ -27,9 +27,12 @@
   ],
   "background": {
     "scripts": [
+      "app/lib/vault.js",
+      "writer.js",
       "background.js"
     ]
   },
+  "content_security_policy": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
   "browser_action": {
     "default_title": "Open Inbox Manager",
     "default_icon": "icons/icon.svg"
