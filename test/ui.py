@@ -1243,8 +1243,179 @@ def run(pw):
         check("no console errors (files and groups)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ macros: each person's own name
+    def macros():
+        pg = page("?connections=60", gap=300)
+        def paste(text):
+            pg.evaluate("t => { const el = document.querySelector('.add-input'); el.focus(); const dt = new DataTransfer(); dt.setData('text/plain', t); el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }", text)
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.querySelector('.rcpt-tag') ? ' [' + li.querySelector('.rcpt-tag').textContent + ']' : ''))")
+        def settled(timeout=30000):
+            pg.wait_for_function("!document.querySelector('.rcpt.is-pending') && !(LIM.app._state.batch && LIM.app._state.batch.creditsBusy)", timeout=timeout); time.sleep(0.15)
+        link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
+        go = ".dlg-foot .btn-primary"
+        def add_by_name(name):
+            pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
+        def new_dialog():
+            pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        def close_dialog():
+            pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
+        def write(text):
+            pg.fill(".dlg-text", text); time.sleep(0.15)
+        def diag(): return pg.inner_text(".mx-diag")
+        def warn(): return pg.evaluate("(() => { const d = document.querySelector('.mx-warn'); return d.hidden ? '' : d.innerText; })()")
+        def marks(): return pg.evaluate("[...document.querySelectorAll('.mx-hl .mx')].map(s => s.textContent + (s.classList.contains('mx-error') ? ' !' : ''))")
+        def sugg(): return pg.evaluate("(() => { const u = document.querySelector('.mx-suggest'); return u.hidden ? [] : [...u.querySelectorAll('.q-option-label')].map(e => e.textContent); })()")
+        def value(): return pg.input_value(".dlg-text")
+        # What each person got: their profile or conversation -> (text, subject)
+        def got(p): return {(x["body"].get("hostRecipientUrns") or [x["body"]["message"].get("conversationUrn")])[0]: (x["body"]["message"]["body"]["text"], x["body"]["message"].get("subject")) for x in p}
+        ANA = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-T0)"
+        BO = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-T1)"
+        ORG = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-X2)"
+        EVIL = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-X1)"
+        DANA, ROSA, VIC, XAV = "urn:li:fsd_profile:ACoAADANA01", "urn:li:fsd_profile:ACoAAROSA-5", "urn:li:fsd_profile:ACoAAVICT_4", "urn:li:fsd_profile:ACoAAXAVI9"
+
+        # every kind of recipient in one batch: a stored conversation, a company page, a new
+        # connection, a message request, InMail and free InMail
+        new_dialog()
+        add_by_name("ana")
+        paste(" ".join(link(x) for x in ["dana-whitfield", "rosa-lind", "victor-hale", "xavier-ng"])); settled()
+        add_by_name("contoso")
+        check("macros: six people of every kind are in the To box", chips() == ["Ana Ruiz", "Dana Whitfield [new]", "Rosa Lind [request]", "Victor Hale [InMail]", "Xavier Ng [free InMail]", "Contoso Careers"], chips())
+        check("macros: with several people and no macros, the box says how to use them", "Type { to put in each person's own name" in diag(), diag())
+        pg.click(".dlg-text"); pg.keyboard.type("Hi {"); time.sleep(0.15)
+        check("macros: typing { lists every macro", sugg() == ["{firstName}", "{lastName}", "{fullName}"], sugg())
+        check("macros: each suggestion shows what it becomes for the first person", "like Ana" in pg.inner_text(".mx-suggest") and "like Ruiz" in pg.inner_text(".mx-suggest"), pg.inner_text(".mx-suggest"))
+        geo = pg.evaluate("(() => { const u = document.querySelector('.mx-suggest').getBoundingClientRect(); const t = document.querySelector('.dlg-text').getBoundingClientRect(); return [u.top > t.top, u.top < t.top + 60, u.left > t.left + 10]; })()")
+        check("macros: suggestions open under the line being typed, at the {", all(geo), geo)
+        pg.keyboard.type("fi"); time.sleep(0.1)
+        check("macros: typing narrows the suggestions", sugg() == ["{firstName}"], sugg())
+        pg.keyboard.press("Tab"); time.sleep(0.15)
+        check("macros: Tab puts the macro in", value() == "Hi {firstName}" and sugg() == [] and marks() == ["{firstName}"], [value(), marks()])
+        check("macros: the line under the box says what the macro at the cursor is", "{firstName}: their first name. For Ana Ruiz: Ana" in diag(), diag())
+        pg.keyboard.type(", this is for {fullNme}."); time.sleep(0.15)
+        check("macros: a misspelled macro is marked and explained", marks() == ["{firstName}", "{fullNme} !"] and "Did you mean {fullName}?" in diag(), [marks(), diag()])
+        check("macros: and nothing can be sent until it is fixed", pg.locator(go).is_disabled())
+        write("Hi {firstName},\nA note for {fullName} ({lastName}) about the style guide.")
+        check("macros: fixed, the message can go out", not pg.locator(go).is_disabled() and marks() == ["{firstName}", "{fullName}", "{lastName}"], marks())
+        pg.locator(".dlg-text").evaluate("e => e.blur()"); time.sleep(0.2)
+        check("macros: away from the box, the line shows how the first person gets it", diag() == "Ana Ruiz gets: Hi Ana, A note for Ana Ruiz (Ruiz) about the style guide.", diag())
+        check("macros: a missing last name is pointed out, without stopping the send", "LinkedIn has no last name for Contoso Careers, so {lastName} will be blank" in warn() and not pg.locator(go).is_disabled(), warn())
+        pg.fill(".subject-input", "For {first}: the style guide")
+        pg.screenshot(path=OUT + "/30-macros.png")
+        # hovering over a macro explains it
+        box = pg.locator(".mx-hl .mx").nth(1).bounding_box()
+        pg.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2); time.sleep(0.1)
+        check("macros: hovering over a macro shows what it is", "their first and last name" in (pg.get_attribute(".dlg-text", "title") or ""), pg.get_attribute(".dlg-text", "title"))
+        pg.mouse.move(5, 5); time.sleep(0.1)
+        check("macros: and the tip goes away off the macro", pg.get_attribute(".dlg-text", "title") is None)
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        p = got(posts(pg)[n0:])
+        want = {
+            ANA: ("Hi Ana,\nA note for Ana Ruiz (Ruiz) about the style guide.", None),
+            DANA: ("Hi Dana,\nA note for Dana Whitfield (Whitfield) about the style guide.", None),
+            ROSA: ("Hi Rosa,\nA note for Rosa Lind (Lind) about the style guide.", None),
+            VIC: ("Hi Victor,\nA note for Victor Hale (Hale) about the style guide.", "For Victor: the style guide"),
+            XAV: ("Hi Xavier,\nA note for Xavier Ng (Ng) about the style guide.", "For Xavier: the style guide"),
+            ORG: ("Hi Contoso Careers,\nA note for Contoso Careers () about the style guide.", None),
+        }
+        for k, v in want.items():
+            check("macros: %s gets their own name" % k.split(",")[-1].split(":")[-1].strip(")"), p.get(k) == v, p.get(k))
+        check("macros: every kind went out the way LinkedIn takes it", len(p) == 6 and pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.requestsSent") == 1 and pg.evaluate("__li.inmailsSent") == 2 and states(pg) == ["sent"] * 6, [pg.evaluate("__li.sendProblems"), states(pg)])
+        check("macros: no macro reached LinkedIn as typed", not any("{" in t or "{" in (subj or "") for t, subj in p.values()))
+        check("macros: the progress shows the message with its macros", pg.evaluate("[...document.querySelectorAll('.send-quote .mx')].map(e => e.textContent)") == ["{firstName}", "{fullName}", "{lastName}"] and pg.inner_text(".send-subject") == "InMail subject: For {first}: the style guide")
+        close_dialog(); idle(pg)
+        txt = pg.inner_text(".list-body")
+        check("macros: the list shows what each person got", "You: Hi Ana, A note for Ana Ruiz" in txt and "You: Hi Dana, A note for Dana Whitfield" in txt and "{" not in txt.replace("{ }", ""), txt[:300])
+
+        # from a selection: a group conversation can't take a name; a name made of markup stays text
+        setq(pg, "is:group")
+        pg.locator("tr.row td.c-sel input").first.click(); time.sleep(0.15)
+        setq(pg, "onerror")
+        pg.locator("tr.row td.c-sel input").first.click(); time.sleep(0.15)
+        setq(pg, "")
+        open_dialog(pg)
+        add_by_name("bo chen")
+        group_name = pg.evaluate("[...document.querySelectorAll('.rcpt-name')].map(e => e.textContent)")
+        write("Hello {firstName}, see you {Name}")
+        w = warn()
+        check("macros: a group conversation has no one name, so it can't be sent with macros", "can't be filled in for the group conversation Docs writers weekly" in w and pg.locator(go).is_disabled(), [w, group_name])
+        pg.click(".mx-warn .linklike"); time.sleep(0.2)
+        check("macros: one click takes the group conversation out", "Docs writers weekly" not in " ".join(chips()) and len(chips()) == 2 and not pg.locator(go).is_disabled() and warn() == "", [chips(), warn()])
+        check("macros: a name made of markup shows as text in the preview", pg.evaluate("window.__xss === undefined && !document.querySelector('.mx-diag *, .mx-hl img, .mx-hl script, .mx-hl svg')"))
+        # LinkedIn stops the batch after the first; the rest still get their own names later
+        pg.evaluate("(() => { let n = 0; __li.hook = e => e.method === 'POST' && /createMessage/.test(e.path) && n++ === 1 ? {status: 429} : null; })()")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        first_try = states(pg)
+        pg.evaluate("(() => { __li.hook = null; })()")
+        pg.click(go); finished(pg)
+        p = got(posts(pg)[n0:])
+        check("macros: after a stop, sending the rest still fills in each name", first_try == ["sent", "failed"] and states(pg) == ["sent", "sent"] and p.get(EVIL) == ('Hello <img src=x onerror="window.__xss=1">, see you <img src=x onerror="window.__xss=1"> <script>window.__xss=2</script>', None) and p.get(BO) == ("Hello Bo, see you Bo Chen", None), [first_try, states(pg), p])
+        check("macros: and nothing in a name ran", pg.evaluate("window.__xss === undefined"))
+        close_dialog(); idle(pg)
+
+        # one group conversation: everyone sees the same text, so macros are not allowed
+        new_dialog()
+        add_by_name("ana"); add_by_name("bo chen")
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        write("Hi {firstName}")
+        check("macros: a new group conversation can't have macros", "Everyone in a group conversation sees the same message" in warn() and pg.locator(go).is_disabled(), warn())
+        check("macros: and the box does not show one person's version", "gets:" not in diag(), diag())
+        pg.click(".mx-warn .linklike"); time.sleep(0.2)
+        check("macros: switching to separate messages makes it sendable", pg.is_checked(".send-mode input[value=separate]") and warn() == "" and not pg.locator(go).is_disabled())
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        write("Hi both")
+        check("macros: a group message without macros is fine", warn() == "" and not pg.locator(go).is_disabled())
+        close_dialog()
+
+        # keyboard: arrows pick, Enter takes it, a } already there is not doubled, Esc closes only the list
+        new_dialog()
+        add_by_name("ana")
+        pg.click(".dlg-text"); pg.keyboard.type("Dear {la}"); pg.keyboard.press("ArrowLeft"); time.sleep(0.15)
+        check("macros: moving back into a macro offers to finish it", sugg() == ["{lastName}"], sugg())
+        pg.keyboard.press("Enter"); time.sleep(0.15)
+        check("macros: Enter finishes it without a second }", value() == "Dear {lastName}" and sugg() == [], value())
+        pg.keyboard.press("End"); pg.keyboard.type(" and {"); pg.keyboard.press("ArrowDown"); pg.keyboard.press("ArrowDown"); time.sleep(0.1)
+        check("macros: arrows move through the suggestions", pg.evaluate("document.querySelector('.mx-suggest .is-active .q-option-label').textContent") == "{fullName}")
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        check("macros: Esc closes the suggestions but not the dialog", sugg() == [] and pg.evaluate("document.querySelector('.send-dlg').open"), sugg())
+        check("macros: an unfinished { on its own is just text", marks() == ["{lastName}"] and not pg.locator(go).is_disabled(), marks())
+        pg.keyboard.type("first,"); time.sleep(0.15)
+        check("macros: a macro left open is caught", marks() == ["{lastName}", "{first !"] and "Close the macro with }" in diag() and pg.locator(go).is_disabled(), [marks(), diag()])
+        write("Hi {{firstName}} and { not a macro } :-{)")
+        check("macros: {{firstName}} works too, and other braces are left alone", marks() == ["{{firstName}}"] and not pg.locator(go).is_disabled(), marks())
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        check("macros: Esc then closes the dialog", not pg.evaluate("document.querySelector('.send-dlg').open"))
+
+        # the length limit counts the longest message anyone gets
+        new_dialog()
+        add_by_name("ana")
+        write("x" * 7992 + "{fullName}")
+        check("macros: the box can be over the limit when the names are shorter", not pg.locator(go).is_disabled() and pg.inner_text(".dlg-under .composer-count") == "8,000 / 8,000 with names", pg.inner_text(".dlg-under .composer-count"))
+        paste(link("victor-hale")); settled()
+        check("macros: a longer name that goes over stops the send", pg.locator(go).is_disabled() and pg.inner_text(".dlg-under .composer-count") == "8,003 / 8,000 with names", pg.inner_text(".dlg-under .composer-count"))
+        close_dialog()
+
+        # a connection picked from the To box suggestions, with a conversation next to it
+        new_dialog()
+        pg.click(".add-input"); pg.keyboard.type("moreau"); time.sleep(0.2); pg.keyboard.press("Enter"); settled()
+        add_by_name("ana")
+        check("macros: a connection picked in the To box is added", chips() == ["Anaïs Moreau [new]", "Ana Ruiz"], chips())
+        anais = pg.evaluate("LIM.app._state.batch.items[0].recipientUrn")
+        write("Bonjour {firstName} {lastName}, {fullName}")
+        pg.locator(".dlg-text").evaluate("e => e.blur()"); time.sleep(0.2)
+        check("macros: the preview uses the picked connection's name", diag() == "Anaïs Moreau gets: Bonjour Anaïs Moreau, Anaïs Moreau", diag())
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        p = got(posts(pg)[n0:])
+        check("macros: a picked connection and a conversation each get their own name", p.get(anais) == ("Bonjour Anaïs Moreau, Anaïs Moreau", None) and p.get(ANA) == ("Bonjour Ana Ruiz, Ana Ruiz", None) and pg.evaluate("__li.sendProblems") == [], p)
+        close_dialog(); idle(pg)
+        check("no console errors (macros)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach)]
+                 ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

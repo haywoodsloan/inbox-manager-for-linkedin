@@ -105,6 +105,26 @@ Who can be added from a profile link:
 - Someone else LinkedIn offers InMail for: marked **InMail**. Each of them gets the message as a separate InMail, which uses one of your InMail credits. The dialog shows how many credits you have, checks again just before sending, and sends nothing if there are not enough. LinkedIn gives the credit back when the person responds within 90 days. Someone with an Open Profile is marked **free InMail** and uses no credit. InMail can go in the same batch as anyone else.
 - Anyone else is left out, with the reason and a link to their profile, for example when LinkedIn only lets you reach them with InMail and your account does not include it. Send those from LinkedIn.
 
+### Macros: each person's own name
+
+Put a macro in the message and each person gets it with their own name in its place:
+
+| Macro | Becomes | For Ana Ruiz |
+| --- | --- | --- |
+| `{firstName}` | their first name | Ana |
+| `{lastName}` | their last name | Ruiz |
+| `{fullName}` | their first and last name | Ana Ruiz |
+
+For example, `Hi {firstName}, ...` reaches Ana Ruiz as `Hi Ana, ...` and Bo Chen as `Hi Bo, ...`.
+
+- Type `{` in the message box to pick a macro from a list (arrows and `Tab` or `Enter`; `Esc` closes the list). Other ways of writing them work too: `{first}`, `{first_name}`, `{last}`, `{name}`, `{{firstName}}`, in any case.
+- Macros are colored in the message box. Hover over one, or put the cursor in it, to see what it becomes for the first person in the **To** box. With the cursor elsewhere, the line under the box shows the whole message as that person gets it.
+- Macros work for everyone you can send separate messages to: your conversations, connections, message requests and InMail, in any mix. InMail subjects can have macros too.
+- A misspelled or unfinished macro, such as `{frstName}` or `{first`, is underlined in red with what it probably should be, and nothing is sent until it is fixed. Braces that don't look like a macro name, like `{ }` or `:-{)`, are sent as typed.
+- Macros can't go in a new group conversation, where everyone sees the same message, or into a group conversation you already have, which has no one name to use. The dialog says so and offers to send separate messages or to take those conversations out.
+- When LinkedIn has no name for someone (a company page has no last name, for example), the dialog names them and their macro is left blank. The message can still be sent.
+- The 8,000-character limit counts the longest message anyone gets, with the names filled in.
+
 ### Group conversations
 
 Choose **One group conversation** to start a new group conversation with everyone in the **To** box, in one message, as when you add several names in LinkedIn.
@@ -170,6 +190,7 @@ app/               The Inbox Manager page
   lib/linkedin.js  LinkedIn messaging client and data clean-up
   lib/send.js      Batch sending: order, pause, stop, results
   lib/query.js     Filter language: tokenizer, parser, suggestions
+  lib/macros.js    Macros in messages ({firstName}, ...): tokenizer, filling in, suggestions
   lib/store.js     Local storage
   lib/env.js       Finds the LinkedIn tab and talks to bridge.js
   lib/dom.js       DOM helpers

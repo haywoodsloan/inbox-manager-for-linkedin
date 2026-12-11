@@ -4,8 +4,8 @@ const vm = require("vm");
 const fs = require("fs");
 const BASE = require("path").join(__dirname, "..", "src") + "/";
 global.window = {};
-for (const f of ["query", "linkedin", "send", "store"]) require(BASE + "app/lib/" + f + ".js");
-const { query: Q, linkedin: L, send: SEND, store: STORE } = window.LIM;
+for (const f of ["query", "macros", "linkedin", "send", "store"]) require(BASE + "app/lib/" + f + ".js");
+const { query: Q, macros: M, linkedin: L, send: SEND, store: STORE } = window.LIM;
 
 const tests = [];
 const t = (name, fn) => tests.push([name, fn]);
@@ -1500,6 +1500,117 @@ t("bridge upload: reached through the extension's messages", async () => {
   // an upload is not a way to post anything else through the API handler
   const viaApi = await x.log.listeners[0]({ kind: "li-api", path: "/voyager/api/voyagerVideoDashMediaUploadMetadata?action=upload", method: "POST", body: "{}" }, { id: "ext@id" });
   assert.deepStrictEqual([viaApi.status, viaApi.sent], [0, false]);
+});
+
+// ---------------------------------------------------------------- macros: each person's own name
+const marks = (text) => M.parse(text).macros.map((m) => [m.raw, m.id, m.diag ? m.diag.message : null]);
+t("macros: the three names, however they are written", () => {
+  same(M.parse("Hi {firstName} {lastName} ({fullName})").used, ["firstName", "lastName", "fullName"]);
+  for (const [raw, id] of [["{first}", "firstName"], ["{FIRST_NAME}", "firstName"], ["{first name}", "firstName"], ["{ firstName }", "firstName"], ["{first-name}", "firstName"],
+    ["{last}", "lastName"], ["{surname}", "lastName"], ["{LastName}", "lastName"], ["{full}", "fullName"], ["{name}", "fullName"], ["{Full Name}", "fullName"], ["{{firstName}}", "firstName"]]) {
+    same(marks("a " + raw + " b"), [[raw, id, null]], raw);
+  }
+  same(M.parse("{firstName}{firstName} {first}").used, ["firstName"], "each macro listed once");
+});
+t("macros: mistakes are caught, other braces are text", () => {
+  same(marks("{frstName}"), [["{frstName}", null, "Unknown macro {frstName}. Did you mean {firstName}?"]]);
+  same(marks("{lastNme}"), [["{lastNme}", null, "Unknown macro {lastNme}. Did you mean {lastName}?"]]);
+  same(marks("{company}"), [["{company}", null, "Unknown macro {company}. Use {firstName}, {lastName} or {fullName}."]]);
+  same(marks("Hi {first, ok"), [["{first", null, "Close the macro with }: {firstName}"]]);
+  same(marks("Hi {f"), [["{f", null, "Finish the macro: {firstName} or {fullName}"]]);
+  same(marks("{first {last}"), [["{first", null, "Close the macro with }: {firstName}"], ["{last}", "lastName", null]]);
+  for (const plain of ["{ }", "{}", "{:-)}", "{ return x }", "price {50}", "{x", "a { b", "}{", "{see the attached file please}", "{firstNameX more", "{\\nfirst}"]) same(marks(plain), [], plain);
+  // names that objects already have are not macros
+  for (const odd of ["{constructor}", "{__proto__}", "{toString}", "{hasOwnProperty}", "{valueOf"]) {
+    const m = M.parse(odd).macros;
+    assert.ok(m.every((x) => x.id === null), odd);
+  }
+  assert.strictEqual(M.parse("{__proto__}").used.length, 0);
+});
+t("macros: the name parts of every kind of recipient", () => {
+  const conv = L.normParticipant({ hostIdentityUrn: "urn:li:fsd_profile:P0", participantType: { member: { firstName: { text: "Ana" }, lastName: { text: "Ruiz" } } } });
+  const org = L.normParticipant({ hostIdentityUrn: "urn:li:fsd_company:1", participantType: { organization: { name: { text: "Contoso Careers" } } } });
+  const nobody = L.normParticipant({ hostIdentityUrn: "u", participantType: {} });
+  same(M.namesOf(conv), { firstName: "Ana", lastName: "Ruiz", fullName: "Ana Ruiz" });
+  same(M.namesOf(org), { firstName: "Contoso Careers", lastName: "", fullName: "Contoso Careers" });
+  same(M.namesOf(nobody), { firstName: "", lastName: "", fullName: "" }, "LinkedIn member is a stand-in, not a name");
+  // a person looked up from a profile link, with odd spacing; a person with only a name; nothing
+  same(M.namesOf({ urn: "x", first: "  Mary  Ann ", last: "de la Cruz ", name: "Mary Ann de la Cruz" }), { firstName: "Mary Ann", lastName: "de la Cruz", fullName: "Mary Ann de la Cruz" });
+  same(M.namesOf({ name: "Tomás  Ibáñez" }), { firstName: "Tomás", lastName: "Ibáñez", fullName: "Tomás Ibáñez" });
+  same(M.namesOf({ first: "Cher", last: "" }), { firstName: "Cher", lastName: "", fullName: "Cher" });
+  same(M.namesOf(null), { firstName: "", lastName: "", fullName: "" });
+  same(M.namesOf({ first: 5, last: {}, name: null }), { firstName: "", lastName: "", fullName: "" });
+});
+t("macros: filling in, and what is missing", () => {
+  const ana = { first: "Ana", last: "Ruiz", name: "Ana Ruiz" };
+  assert.strictEqual(M.fill("Hi {firstName},\\n{fullName} ({last}) {{first}}", ana), "Hi Ana,\\nAna Ruiz (Ruiz) Ana");
+  assert.strictEqual(M.fill("No macros { here }", ana), "No macros { here }");
+  assert.strictEqual(M.fill("Hi {frstName}", ana), "Hi {frstName}", "a mistake is left as typed; the dialog does not send it");
+  assert.strictEqual(M.fill("Hi {firstName}", { first: '<img src=x onerror="1">', last: "$& $1 $$" }), 'Hi <img src=x onerror="1">', "names are text, never patterns or markup");
+  assert.strictEqual(M.fill("{lastName}", { first: "a", last: "$& $` $'" }), "$& $` $'");
+  assert.strictEqual(M.fill("Hi {lastName}!", { first: "Cher", last: "" }), "Hi !");
+  same(M.missing("Hi {firstName} {lastName}", { first: "Cher", last: "" }), ["lastName"]);
+  same(M.missing("Hi {firstName}", null), ["firstName"]);
+  same(M.missing("Hi there", null), []);
+  assert.strictEqual(M.fill(null, ana), "");
+});
+t("macros: suggestions while typing", () => {
+  const ids = (s) => (s ? s.items.map((i) => i.id) : null);
+  same(ids(M.suggest("Hi {", 4)), ["firstName", "lastName", "fullName"]);
+  same(ids(M.suggest("Hi {fi there", 5)), ["firstName"], "the caret in the middle of the word");
+  same([M.suggest("Hi {", 4).from, M.suggest("Hi {", 4).to], [3, 4]);
+  same(ids(M.suggest("Hi {fi", 6)), ["firstName"]);
+  same(ids(M.suggest("Hi {LA", 6)), ["lastName"]);
+  same(ids(M.suggest("Hi {n", 5)), ["fullName"]);
+  assert.strictEqual(M.suggest("Hi {zz", 6), null);
+  assert.strictEqual(M.suggest("Hi {firstName}", 14), null, "after the }");
+  assert.strictEqual(M.suggest("Hi {firstName}", 13), null, "a finished macro");
+  assert.strictEqual(M.suggest("Hi there", 8), null);
+  assert.strictEqual(M.suggest("Hi { x", 6), null);
+  // inside an unfinished macro, the part to replace runs to its end and takes a } already there
+  const s = M.suggest("Dear {la}, hi", 7);
+  same([ids(s), s.from, s.to], [["lastName"], 5, 9]);
+  const s2 = M.suggest("Dear {lasting more", 7);
+  same([ids(s2), s2 && s2.to], [null, null]);
+  same(ids(M.suggest("{", 1)), ["firstName", "lastName", "fullName"]);
+  assert.strictEqual(M.suggest("{", 99).from, 0, "a caret past the end counts as the end");
+});
+t("macros: what the macro at the caret does", () => {
+  const ana = { first: "Ana", last: "Ruiz", name: "Ana Ruiz" };
+  same(M.describe("Hi {firstName}", 5, ana), { level: "info", text: "{firstName}: their first name. For Ana Ruiz: Ana" });
+  same(M.describe("Hi {firstName}", 14, ana), { level: "info", text: "{firstName}: their first name. For Ana Ruiz: Ana" }, "right after the }");
+  same(M.describe("Hi {lastName}", 5, { first: "Cher", last: "" }), { level: "info", text: "{lastName}: their last name. Cher has none on LinkedIn." });
+  same(M.describe("Hi {fullName}", 5), { level: "info", text: "{fullName}: their first and last name." });
+  same(M.describe("Hi {frstName}", 5, ana).level, "error");
+  assert.strictEqual(M.describe("Hi {firstName}", 3, ana), null, "before the {");
+  assert.strictEqual(M.describe("Hi there", 2, ana), null);
+});
+t("macros: random text never throws, covers every character once and stays fast", () => {
+  const alphabet = ["{", "}", "{{", "}}", "first", "Name", "last", "full", " ", "\\n", "x", "_", "-", "é", "😀", "constructor", "__proto__", ":", "$&"];
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const ana = { first: "Ana", last: "Ruiz", name: "Ana Ruiz" };
+  for (let i = 0; i < 4000; i++) {
+    let s = "";
+    const n = Math.floor(rnd() * 14);
+    for (let k = 0; k < n; k++) s += alphabet[Math.floor(rnd() * alphabet.length)];
+    const caret = Math.floor(rnd() * (s.length + 1));
+    const p = M.parse(s);
+    assert.strictEqual(p.tokens.map((x) => x.raw).join(""), s, JSON.stringify(s));
+    let at = 0;
+    for (const tk of p.tokens) { assert.strictEqual(tk.start, at, JSON.stringify(s)); at = tk.end; }
+    // every macro that has a name is replaced, and nothing else changes
+    const filled = M.fill(s, ana);
+    assert.strictEqual(filled, p.tokens.map((x) => (x.id ? { firstName: "Ana", lastName: "Ruiz", fullName: "Ana Ruiz" }[x.id] : x.raw)).join(""), JSON.stringify(s));
+    M.suggest(s, caret);
+    M.describe(s, caret, ana);
+    M.missing(s, ana);
+  }
+  const long = ("Hi {firstName}, about {lastName} {x} { y } {first\\n").repeat(200);
+  const t0 = Date.now();
+  M.fill(long, ana);
+  M.suggest(long, long.length);
+  assert.ok(Date.now() - t0 < 200, "long message took " + (Date.now() - t0) + "ms");
 });
 
 (async () => {

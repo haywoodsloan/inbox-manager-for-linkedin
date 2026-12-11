@@ -6,6 +6,7 @@
   const Q = LIM.query;
   const L = LIM.linkedin;
   const SEND = LIM.send;
+  const M = LIM.macros;
   const env = LIM.env;
 
   const store = LIM.store.createStore(env.storageArea, {
@@ -1041,7 +1042,7 @@
       sentFiles: h("p", { class: "send-files" }),
       leftOut: h("div", { class: "dlg-note left-out" }),
       over: h("p", { class: "dlg-warn", role: "alert" }),
-      text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
+      text: h("textarea", { class: "composer-input dlg-text mx-input", rows: "7", "aria-label": "Message", placeholder: "Write your message", "aria-autocomplete": "list", "aria-controls": "mx-suggest", "aria-describedby": "mx-diag" }),
       howNote: h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }),
       count: h("span", { class: "composer-count" }),
       progress: h("div", { class: "dlg-part", hidden: true }),
@@ -1072,12 +1073,13 @@
       changed: (note) => { if (S.batch) { S.batch.fileNote = note; renderSendDialog(); } },
       busy: () => !S.batch || S.batch.phase !== "compose",
     });
+    buildMacroBox(sd);
     sd.compose.append(
       h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList),
       sd.mode, sd.groupWarn,
       sd.reqNote, sd.inNote, sd.addNote, sd.over, sd.credits, sd.leftOut,
       sd.subjectHead, sd.subject,
-      h("h3", { text: "Message" }), sd.text, sd.picker.list, sd.picker.input, sd.fileNote,
+      h("h3", { text: "Message" }), sd.mx.field, sd.mx.diag, sd.mx.warn, sd.picker.list, sd.picker.input, sd.fileNote,
       h("div", { class: "dlg-under" }, sd.picker.btn, sd.howNote, sd.count));
     sd.picker.dropZone(sd.compose, sd.text);
     sd.progress.append(sd.sentSubject, sd.quote, sd.sentFiles, sd.list, sd.summary);
@@ -1085,7 +1087,7 @@
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
       h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
-    sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
+    sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } sd.mx.index = 0; renderMacroBox(); openMacroSuggest(); });
     sd.subject.addEventListener("input", () => { if (S.batch) { S.batch.subject = sd.subject.value; renderSendDialog(); } });
     sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
     sd.add.addEventListener("keydown", onAddKey);
@@ -1110,8 +1112,12 @@
       if (b.phase === "compose") startBatch();
       else if (b.phase === "done") { if (SEND.requeue(b.items)) startBatch(); }
     });
-    // Esc must not close the dialog while messages are going out.
-    dlg.addEventListener("cancel", (ev) => { if (S.batch && S.batch.running) ev.preventDefault(); });
+    // Esc must not close the dialog while messages are going out. With macro suggestions open,
+    // it closes those instead.
+    dlg.addEventListener("cancel", (ev) => {
+      if (!sd.mx.suggest.hidden || sd.mx.escaped) { ev.preventDefault(); closeMacroSuggest(); return; }
+      if (S.batch && S.batch.running) ev.preventDefault();
+    });
     dlg.addEventListener("close", () => finishSendDialog());
     return dlg;
   }
@@ -1383,12 +1389,281 @@
     if (!b || b.running) return;
     if (b.phase === "done") for (const it of b.items) if (it.state === "sent") { S.selected.delete(it.urn); it.covers.forEach((u) => S.selected.delete(u)); }
     S.batch = null;
+    closeMacroSuggest();
     refresh();
   }
 
   // Why the send button is waiting, when a sync or a download is running.
   function waitingFor() {
     return S.busy === "sync" ? "Wait for the sync to finish" : S.busy === "threads" ? "Wait for the download to finish" : "";
+  }
+
+  // ---- macros in the message: {firstName}, {lastName} and {fullName} ----
+
+  // The message box draws its text a second time underneath, with each macro colored, the same
+  // way the search bar does. The box's own text is transparent; the caret and selection are its own.
+  function buildMacroBox(sd) {
+    const mx = {
+      hl: h("div", { class: "mx-hl", "aria-hidden": "true" }),
+      suggest: h("ul", { class: "q-suggest mx-suggest", id: "mx-suggest", role: "listbox", hidden: true }),
+      diag: h("p", { class: "mx-diag", id: "mx-diag", "aria-live": "polite" }),
+      warn: h("div", { class: "dlg-warn mx-warn", role: "alert", hidden: true }),
+      open: null,     // the suggestions on show: { from, to, items }
+      index: 0,
+      drawn: null,    // the text the copy underneath shows
+      escaped: false, // Esc just closed the suggestions, so it must not close the dialog too
+    };
+    mx.field = h("div", { class: "mx-field" }, mx.hl, sd.text, mx.suggest);
+    sd.mx = mx;
+    const ta = sd.text;
+    ta.addEventListener("scroll", syncMacroScroll);
+    ta.addEventListener("keydown", onMacroKey);
+    ta.addEventListener("keyup", (ev) => { if (/^(Arrow|Home|End|Page)/.test(ev.key)) { renderMacroDiag(); openMacroSuggest(); } });
+    ta.addEventListener("click", () => { renderMacroDiag(); openMacroSuggest(); });
+    ta.addEventListener("focus", () => renderMacroDiag());
+    ta.addEventListener("blur", () => { setTimeout(closeMacroSuggest, 120); renderMacroDiag(); });
+    // Hovering over a macro says what it is, or what is wrong with it.
+    ta.addEventListener("mousemove", (ev) => {
+      const tip = macroTipAt(ev.clientX, ev.clientY);
+      if (tip) { if (ta.title !== tip) ta.title = tip; } else if (ta.hasAttribute("title")) ta.removeAttribute("title");
+    });
+    ta.addEventListener("mouseleave", () => ta.removeAttribute("title"));
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => syncMacroScroll()).observe(ta);
+  }
+
+  // The one person whose name fills in the macros for an entry: the other person in a
+  // one-to-one conversation, or the person added from a profile link (a connection, a message
+  // request or InMail). Group conversations, and a new group, have no one person: null.
+  function macroPerson(it) {
+    if (!it || it.isGroup) return null;
+    const conv = it.urn ? D.conversations[it.urn] : null;
+    if (conv && conv.group) return null;
+    if (it.person) return it.person;
+    const ps = conv && Array.isArray(conv.participants) ? conv.participants : [];
+    return ps.length === 1 ? ps[0] : null;
+  }
+
+  // The first person in the To box, to show what a macro becomes.
+  function macroSample(b) {
+    for (const it of (b && b.items) || []) { const p = macroPerson(it); if (p) return p; }
+    return null;
+  }
+
+  const MACRO_WORD = { firstName: "first name", lastName: "last name", fullName: "name" };
+
+  // What the macros in the draft need before it can go out:
+  // used: macro ids in the message or, for InMail, the subject. errors / subjectErrors: macros
+  // that are unknown or unfinished. groupMode: macros in a message for a new group, where
+  // everyone sees the same text. noPerson: entries with no one person to take the name from.
+  // blank: entries whose name LinkedIn does not have, with the macros left blank for them.
+  // longest: the longest message anyone gets, with names filled in. blocked: can't be sent.
+  function macroCheck(b) {
+    const text = M.parse(b.text);
+    const inmail = b.items.some((it) => it.isInmail);
+    const subject = M.parse(inmail ? b.subject : "");
+    const res = { used: text.used.concat(subject.used.filter((id) => !text.used.includes(id))), errors: text.errors, subjectErrors: subject.errors, groupMode: false, noPerson: [], blank: [], longest: b.text.trim().length, blocked: false };
+    if (b.mode === "group" && b.items.length > 1 && b.phase === "compose") res.groupMode = text.used.length > 0;
+    else if (res.used.length) {
+      let longest = -1;
+      for (const it of b.items) {
+        const ids = text.used.concat(it.isInmail ? subject.used.filter((id) => !text.used.includes(id)) : []);
+        if (!ids.length) continue;
+        const p = macroPerson(it);
+        if (!p) { res.noPerson.push(it); continue; }
+        const names = M.namesOf(p);
+        const empty = ids.filter((id) => !names[id]);
+        if (empty.length) res.blank.push({ it, ids: empty });
+        longest = Math.max(longest, M.fill(b.text, p).trim().length);
+      }
+      if (longest >= 0) res.longest = longest;
+    }
+    res.blocked = res.errors.length > 0 || res.subjectErrors.length > 0 || res.groupMode || res.noPerson.length > 0;
+    return res;
+  }
+
+  // Problems with the macros that the dialog shows above the message box.
+  function renderMacroWarn(b, mc) {
+    const sd = els.sd;
+    const names = (its) => its.map((it) => it.name).join("\u0001");
+    const sig = [mc.groupMode, mc.used.join(","), names(mc.noPerson), mc.blank.map((x) => x.it.name + x.ids.join(",")).join("\u0001"), mc.subjectErrors.map((t) => t.diag.message).join("\u0001")].join("\u0002");
+    const show = mc.groupMode || mc.noPerson.length || mc.blank.length || mc.subjectErrors.length;
+    sd.mx.warn.hidden = !show;
+    paint(sd.mx.warn, sig, (el) => {
+      if (!show) return;
+      const first = M.label(mc.used[0] || "firstName");
+      if (mc.groupMode) {
+        el.append(h("p", { text: "Everyone in a group conversation sees the same message, so " + first + " can't be filled in for each person. Take the macros out, or send separate messages." }),
+          h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead"));
+      }
+      if (mc.noPerson.length) {
+        const out = mc.noPerson;
+        el.append(h("p", { text: "Macros need one person to take the name from, so " + first + " can't be filled in for " + (out.length === 1 ? "the group conversation " + out[0].name + "." : "these group conversations: " + nameList(out.map((it) => it.name)) + ".") }),
+          h("button", { class: "linklike", type: "button", onclick: () => { const gone = new Set(out); b.items = b.items.filter((x) => !gone.has(x)); renderSendDialog(); } }, out.length === 1 ? "Remove " + out[0].name : "Remove these " + out.length + " conversations"));
+      }
+      for (const t of mc.subjectErrors) el.append(h("p", { text: "Subject: " + t.diag.message }));
+      if (mc.blank.length) {
+        const what = (x) => nameList(x.ids.map((id) => MACRO_WORD[id]));
+        if (mc.blank.length === 1) {
+          const x = mc.blank[0];
+          el.append(h("p", { text: "LinkedIn has no " + what(x) + " for " + x.it.name + ", so " + nameList(x.ids.map(M.label)) + " will be blank in their message." }));
+        } else {
+          const list = h("ul", {});
+          mc.blank.forEach((x) => list.append(h("li", {}, h("strong", { text: x.it.name }), " has no " + what(x) + " on LinkedIn")));
+          el.append(h("p", { text: "These macros will be blank for some people:" }), list);
+        }
+      }
+    });
+  }
+
+  // The colored copy of the text under the message box.
+  function renderMacroBox() {
+    const sd = els.sd;
+    if (!sd) return;
+    const text = sd.text.value;
+    const parsed = M.parse(text);
+    const sample = macroSample(S.batch);
+    const hl = clear(sd.mx.hl);
+    for (const t of parsed.tokens) {
+      if (t.type === "text") { hl.append(t.raw); continue; }
+      const span = h("span", { class: "mx" + (t.diag ? " mx-error" : ""), text: t.raw });
+      const d = t.diag ? { text: t.diag.message } : M.describe(text, t.start + 1, sample);
+      span.tip = d ? d.text : "";
+      hl.append(span);
+    }
+    // A last empty line still takes up a line in the box.
+    hl.append("​");
+    sd.mx.drawn = text;
+    syncMacroScroll();
+    renderMacroDiag(parsed);
+  }
+
+  function syncMacroScroll() {
+    const sd = els.sd;
+    if (!sd) return;
+    const ta = sd.text;
+    const hl = sd.mx.hl;
+    // A scroll bar takes width from the box's text; the copy underneath leaves the same room.
+    const cs = getComputedStyle(ta);
+    const borders = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+    const bar = Math.max(0, ta.offsetWidth - ta.clientWidth - borders);
+    hl.style.paddingRight = (parseFloat(cs.paddingRight) || 0) + bar + "px";
+    hl.scrollTop = ta.scrollTop;
+  }
+
+  // The line under the message box: what the macro at the caret does, the first mistake, or how
+  // the message reads for the first person.
+  function renderMacroDiag(parsed) {
+    const sd = els.sd;
+    const b = S.batch;
+    if (!sd || !b) return;
+    const text = sd.text.value;
+    const p = parsed || M.parse(text);
+    const sample = macroSample(b);
+    let d = document.activeElement === sd.text && sd.text.selectionStart === sd.text.selectionEnd ? M.describe(text, sd.text.selectionStart || 0, sample) : null;
+    if (!d && p.errors.length) d = { level: "error", text: p.errors[0].diag.message };
+    if (!d && p.used.length && sample && !(b.mode === "group" && b.items.length > 1)) {
+      const filled = M.fill(text, sample).trim().replace(/\s+/g, " ");
+      d = { level: "preview", text: M.namesOf(sample).fullName + " gets: " + (filled.length > 160 ? filled.slice(0, 159) + "…" : filled) };
+    }
+    if (!d && !p.used.length && b.items.length > 1 && b.mode !== "group") d = { level: "hint", text: "Type { to put in each person's own name, like {firstName}." };
+    sd.mx.diag.className = "mx-diag" + (d ? " is-" + d.level : "");
+    sd.mx.diag.textContent = d ? d.text : "";
+    sd.mx.diag.title = d ? d.text : "";
+  }
+
+  // Where the character at `pos` is drawn, from the copy under the box.
+  function macroCharBox(pos) {
+    const hl = els.sd.mx.hl;
+    const walker = document.createTreeWalker(hl, NodeFilter.SHOW_TEXT);
+    let n, at = 0;
+    while ((n = walker.nextNode())) {
+      const len = n.data.length;
+      if (pos < at + len) {
+        const r = document.createRange();
+        r.setStart(n, pos - at);
+        r.setEnd(n, pos - at + 1);
+        return r.getBoundingClientRect();
+      }
+      at += len;
+    }
+    return null;
+  }
+
+  function macroTipAt(x, y) {
+    for (const span of els.sd.mx.hl.querySelectorAll(".mx")) {
+      for (const r of span.getClientRects()) if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return span.tip || "";
+    }
+    return "";
+  }
+
+  function openMacroSuggest() {
+    const sd = els.sd;
+    const mx = sd.mx;
+    const ta = sd.text;
+    const s = S.batch && S.batch.phase === "compose" && document.activeElement === ta && ta.selectionStart === ta.selectionEnd ? M.suggest(ta.value, ta.selectionStart) : null;
+    if (!s) { closeMacroSuggest(); return; }
+    mx.open = s;
+    mx.index = Math.max(0, Math.min(mx.index, s.items.length - 1));
+    const sample = macroSample(S.batch);
+    const names = sample ? M.namesOf(sample) : null;
+    clear(mx.suggest);
+    s.items.forEach((it, i) => mx.suggest.append(h("li", {
+      id: "mx-sugg-" + i,
+      role: "option",
+      class: "q-option" + (i === mx.index ? " is-active" : ""),
+      "aria-selected": i === mx.index ? "true" : "false",
+      onmousedown: (ev) => { ev.preventDefault(); acceptMacroSuggest(i); },
+    }, h("span", { class: "q-option-label", text: it.label }), h("span", { class: "q-option-detail", text: names && names[it.id] ? it.detail + ", like " + names[it.id] : it.detail }))));
+    // Under the line being typed, lined up with the {.
+    mx.suggest.hidden = false;
+    const box = macroCharBox(s.from);
+    const field = mx.field.getBoundingClientRect();
+    if (box) {
+      mx.suggest.style.left = Math.max(0, Math.min(box.left - field.left, mx.field.clientWidth - mx.suggest.offsetWidth)) + "px";
+      mx.suggest.style.top = Math.min(box.bottom - field.top, ta.offsetHeight) + 4 + "px";
+    }
+    ta.setAttribute("aria-expanded", "true");
+    ta.setAttribute("aria-activedescendant", "mx-sugg-" + mx.index);
+  }
+
+  function closeMacroSuggest() {
+    const sd = els.sd;
+    if (!sd) return;
+    sd.mx.open = null;
+    sd.mx.index = 0;
+    sd.mx.suggest.hidden = true;
+    sd.text.setAttribute("aria-expanded", "false");
+    sd.text.removeAttribute("aria-activedescendant");
+  }
+
+  function acceptMacroSuggest(i) {
+    const sd = els.sd;
+    const s = sd.mx.open;
+    if (!s || !s.items[i]) return;
+    const ta = sd.text;
+    const next = ta.value.slice(0, s.from) + s.items[i].insert + ta.value.slice(s.to);
+    const caret = s.from + s.items[i].insert.length;
+    ta.value = next;
+    ta.setSelectionRange(caret, caret);
+    closeMacroSuggest();
+    if (S.batch) { S.batch.text = next; renderSendDialog(); }
+    renderMacroBox();
+  }
+
+  function onMacroKey(ev) {
+    const mx = els.sd.mx;
+    if (!mx.open || mx.suggest.hidden) return;
+    const n = mx.open.items.length;
+    const move = (k) => { ev.preventDefault(); mx.index = (mx.index + k + n) % n; openMacroSuggest(); };
+    if (ev.key === "ArrowDown") return move(1);
+    if (ev.key === "ArrowUp") return move(-1);
+    if ((ev.key === "Tab" || ev.key === "Enter") && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { ev.preventDefault(); acceptMacroSuggest(mx.index); return; }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeMacroSuggest();
+      mx.escaped = true;
+      setTimeout(() => { mx.escaped = false; }, 0);
+    }
   }
 
   function renderSendDialog() {
@@ -1487,15 +1762,20 @@
           x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", text: "Open in LinkedIn" }) : null)));
         el.append(list);
       });
+      // Macros: names filled in per person. The longest message anyone gets counts for the limit.
+      const mc = macroCheck(b);
+      renderMacroWarn(b, mc);
+      if (sd.mx.drawn !== sd.text.value) renderMacroBox(); else renderMacroDiag();
       const len = b.text.trim().length;
-      const over = len > L.MAX_MESSAGE_LENGTH;
-      sd.count.textContent = len > L.MAX_MESSAGE_LENGTH - 500 ? len.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
+      const longest = mc.longest;
+      const over = longest > L.MAX_MESSAGE_LENGTH;
+      sd.count.textContent = longest > L.MAX_MESSAGE_LENGTH - 500 ? longest.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() + (mc.used.length && n ? " with names" : "") : "";
       sd.count.classList.toggle("is-over", over);
       sd.cancel.textContent = "Cancel";
       sd.cancel.disabled = false;
       sd.go.hidden = false;
       sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : group ? "Start group conversation" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
-      sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || !!S.busy || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0;
+      sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || !!S.busy || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0 || mc.blocked;
       return;
     }
     // sending or done
@@ -1505,7 +1785,7 @@
     const subj = b.items.some((it) => it.isInmail) ? L.cleanSubject(b.subject) : "";
     sd.sentSubject.hidden = !subj;
     sd.sentSubject.textContent = subj ? "InMail subject: " + subj : "";
-    sd.quote.textContent = b.text.trim();
+    paint(sd.quote, b.text.trim(), (el) => M.parse(b.text.trim()).tokens.forEach((t) => el.append(t.type === "macro" ? h("span", { class: "mx" + (t.diag ? " mx-error" : ""), text: t.raw }) : t.raw)));
     sd.quote.hidden = !b.text.trim();
     sd.sentFiles.hidden = !b.files.length;
     sd.sentFiles.textContent = b.files.length ? "Attached: " + b.files.map((f) => f.name + " (" + L.formatBytes(f.size) + ")").join(", ") : "";
@@ -1548,7 +1828,8 @@
     if (!b || b.running || S.busy) return;
     const text = b.text.trim();
     const files = b.files.slice();
-    if ((!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH || !b.items.length || b.items.length > SEND.MAX_BATCH) return;
+    const mc = macroCheck(b);
+    if ((!text && !files.length) || mc.longest > L.MAX_MESSAGE_LENGTH || mc.blocked || !b.items.length || b.items.length > SEND.MAX_BATCH) return;
     // One group conversation: the people in the list become one entry, sent as one message.
     if (b.phase === "compose" && b.mode === "group" && b.items.length > 1) {
       const members = b.items.map((it) => SEND.groupMember(it, it.urn ? D.conversations[it.urn] : null));
@@ -1586,13 +1867,19 @@
       await SEND.runBatch(b.items, text, {
         send: async (it, t, o) => {
           let sent;
+          // Each person gets the text, and an InMail subject, with their own name in the macros.
+          const person = macroPerson(it);
+          const needs = M.parse(t).used.length > 0 || (it.isInmail && M.parse(b.subject).used.length > 0);
+          if (needs && !person) throw new L.LinkedInError("no-name", "There was no one name to fill in the macros with, so nothing was sent here.");
+          const subject = it.isInmail && needs ? M.fill(b.subject, person) : b.subject;
+          if (needs) t = M.fill(t, person);
           // Every message carries its own copy of the attached files.
           const so = files.length ? Object.assign({}, o, { files }) : o;
           try {
             sent = it.isGroup
               ? await client.sendToGroup(it.recipientUrns, t, so)
               : it.isInmail
-                ? await client.sendToMember(it.recipientUrn, t, Object.assign({}, so, { inmail: true, subject: b.subject }))
+                ? await client.sendToMember(it.recipientUrn, t, Object.assign({}, so, { inmail: true, subject }))
                 : it.isNew
                   ? await client.sendToMember(it.recipientUrn, t, it.requestContextUrn ? Object.assign({}, so, { requestContextUrn: it.requestContextUrn }) : so)
                   : await client.sendMessage(it.urn, t, so);
