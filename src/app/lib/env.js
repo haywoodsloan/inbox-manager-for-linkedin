@@ -48,9 +48,10 @@
 
   async function transport(req) {
     const msg = Object.assign({ kind: "li-api" }, req);
-    if (req.method === "POST") {
-      // Make sure a tab is listening first. After that the request is handed over exactly once:
-      // if the hand-over fails, nobody knows whether LinkedIn received it, so it is not repeated.
+    if (req.method && req.method !== "GET") {
+      // A request that changes something (a message, archiving, deleting): make sure a tab is
+      // listening first. After that the request is handed over exactly once: if the hand-over
+      // fails, nobody knows whether LinkedIn received it, so it is not repeated.
       const link = await connect().catch(() => null);
       if (!link) { const e = new Error("No LinkedIn tab answered."); e.notDelivered = true; throw e; }
       return browser.tabs.sendMessage(link.tab.id, msg);

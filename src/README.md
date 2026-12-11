@@ -1,8 +1,8 @@
 # Inbox Manager for LinkedIn (Firefox extension)
 
-A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
+A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, send one message to several conversations, and archive or delete them. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.8.1. Not affiliated with LinkedIn.
+Version 0.9.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.8.1.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.9.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -66,6 +66,16 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 - Use quotes for phrases: `"style guide"`.
 - Every part has to match. Unknown filters are underlined in red with a suggestion, and are ignored until fixed.
 - **Shift-click** a view, folder or tag in the sidebar to add it to the current filter instead of replacing it.
+
+## Archive and delete conversations
+
+- **Archive** moves a conversation to LinkedIn's Archived folder, the same as **Archive** on LinkedIn. It stays here, marked **Archived** in the list, and `folder:archived` finds it. **Move to inbox** puts it back.
+- **Delete** removes a conversation from your LinkedIn inbox, the same as **Delete conversation** on LinkedIn. The other people in it keep their copy. LinkedIn can't bring a deleted conversation back, so the Inbox Manager asks first and offers to archive instead. What is kept here for it (downloaded messages, draft, tags and notes) is deleted too.
+- Where to find them: in a conversation's details, in the toolbar when conversations are selected, or with the keys `e` (archive, or move back to the inbox) and `#` or `Delete` (delete). The keys act on the selected conversations, or on the current row when nothing is selected.
+- Conversations in Focused and Other can be archived. Message requests and Spam can be deleted, not archived.
+- After archiving or moving back to the inbox, a note at the top of the list offers **Undo**.
+- Several at once: up to 25 conversations are archived per request, a second apart. Deleting takes one request per conversation, a second apart. **Stop** in the status bar stops before the next one. If LinkedIn refuses one conversation, the others go ahead and the refused one stays selected. If LinkedIn limits your account or signs you out, the rest are left as they are.
+- Nothing is archived or deleted while a sync, a download or a batch of messages is running.
 
 ## Sending messages
 
@@ -166,6 +176,8 @@ LinkedIn's User Agreement does not allow third-party tools that automate activit
 | `x` | Select or clear the current row |
 | `Shift+x` | Select every row from the one you picked last |
 | `n` | New message |
+| `e` | Archive the selected conversations, or the current one; on archived ones, move them back to the inbox |
+| `#` or `Delete` | Delete the selected conversations, or the current one (asks first) |
 | `Ctrl+Enter` | Send the message you are writing |
 | `Esc` | Close suggestions or leave the filter; in the list, clear the selection, then close the details |
 
@@ -194,8 +206,9 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 manifest.json      Extension manifest (Manifest V2, Firefox 142 or later)
 background.js      Opens the Inbox Manager tab from the toolbar button
 bridge.js          Content script on linkedin.com; relays API requests with your session.
-                   Reads are allowed for LinkedIn API paths only; the only writes are sending a message
-                   and uploading a file that a message carries.
+                   Reads are allowed for LinkedIn API paths only; the only writes are sending a message,
+                   uploading a file that a message carries, archiving or unarchiving conversations,
+                   and deleting a conversation.
 app/               The Inbox Manager page
   app.js           Interface: list, details, reply box, send dialog, sync
   lib/linkedin.js  LinkedIn messaging client and data clean-up

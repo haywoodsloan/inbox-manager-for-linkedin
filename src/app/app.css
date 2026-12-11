@@ -138,6 +138,11 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 @media (prefers-color-scheme: dark) { .btn-primary { color: #06201e; } }
 .btn-quiet { border-color: transparent; background: transparent; color: var(--graphite); }
 .btn-quiet:hover { background: var(--hover); color: var(--ink); }
+.btn-danger { color: var(--alert); }
+.btn-danger:hover { background: var(--alert-wash); color: var(--alert); }
+.btn-danger-solid { background: var(--alert); border-color: var(--alert); color: #fff; }
+.btn-danger-solid:hover { background: var(--alert); filter: brightness(0.92); }
+@media (prefers-color-scheme: dark) { .btn-danger-solid { color: #2a0b07; } }
 .linklike { border: 0; background: none; padding: 0; margin-left: 10px; color: var(--teal); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------- sidebar ---------- */
@@ -323,6 +328,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   font-weight: 540;
 }
 .banner[hidden] { display: none; }
+.banner.is-notice { background: var(--teal-wash); color: var(--teal-ink); }
 .banner-text { flex: 1; }
 .toolbar {
   display: flex;
@@ -396,6 +402,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .who-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .is-unread .who-name { font-weight: 780; }
 .who-headline { display: block; color: var(--graphite); font-size: var(--small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-folder { flex: none; padding: 0 5px; border: 1px solid var(--rule-strong); border-radius: 4px; font-size: var(--tiny); font-weight: 600; line-height: 16px; color: var(--faint); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--teal); flex: none; }
 
 .preview {
@@ -466,6 +473,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .d-headline { color: var(--graphite); margin-top: 2px; }
 .d-meta { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--small); color: var(--faint); }
 .d-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--rule); }
+.d-actions-end { display: flex; gap: 6px; margin-left: auto; }
 .d-scroll { flex: 1; overflow-y: auto; min-height: 96px; }
 .d-sec { padding: 14px 20px; border-bottom: 1px solid var(--rule); }
 .d-sec h3 { font-size: var(--small); font-weight: 620; color: var(--faint); margin-bottom: 8px; }
@@ -732,6 +740,12 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 }
 .help kbd { padding: 1px 6px; border: 1px solid var(--rule-strong); border-radius: 4px; color: var(--ink); }
 .help-example code { color: var(--plum); }
+
+/* ---------- asking before a delete ---------- */
+
+.confirm { width: min(480px, calc(100vw - 32px)); }
+.confirm h2 { margin-bottom: 10px; overflow-wrap: anywhere; }
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 .fatal { margin: 40px; color: var(--alert); font-weight: 600; }
 

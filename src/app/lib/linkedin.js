@@ -20,6 +20,9 @@
   const GRAPHQL_PATH = "/voyager/api/voyagerMessagingGraphQL/graphql";
   const SEND_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage";
   const CREDITS_PATH = "/voyager/api/voyagerMessagingDashCredits";
+  // Archiving, moving back to the inbox and deleting conversations.
+  const CONVERSATIONS_PATH = "/voyager/api/voyagerMessagingDashMessengerConversations";
+  const MAX_ARCHIVE_BATCH = 25; // conversations per archive request (the bridge takes no more)
   const MAX_MESSAGE_LENGTH = 8000; // LinkedIn's limit for messages and for InMail
   const MAX_SUBJECT_LENGTH = 200;  // InMail subject
   const MAX_FILE_BYTES = 20 * 1024 * 1024; // LinkedIn's limit for a file in a message (20 MB)
@@ -51,6 +54,8 @@
   const PROFILE_DECORATION = "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93";
   const PROFILE_URN = /^urn:li:fsd_profile:[A-Za-z0-9_-]+$/;
   const CONVERSATION_URN = /^urn:li:msg_conversation:\(/;
+  // A conversation in full: (the mailbox it is in, its ID).
+  const FULL_CONVERSATION_URN = /^urn:li:msg_conversation:\((urn:li:fsd_profile:[A-Za-z0-9_-]+),[A-Za-z0-9_=+\/-]+\)$/;
   // What a message request is allowed by: a company or group you share with the person.
   const CONTEXT_URN = /^urn:li:fsd_[A-Za-z]+:[A-Za-z0-9_-]+$/;
   const MAX_PAGES = 600; // 12,000 conversations per folder; stops a paging loop that never ends
@@ -165,6 +170,18 @@
     if (cats.includes("MESSAGE_REQUEST_PENDING")) return "requests";
     if (cats.includes("SECONDARY_INBOX")) return "other";
     return "focused";
+  }
+
+  const INBOX_CATEGORIES = ["INBOX", "PRIMARY_INBOX", "SECONDARY_INBOX"];
+
+  // A conversation's categories after it is archived (archived: true) or moved back to the
+  // inbox, as LinkedIn changes them: archiving drops the inbox categories and adds ARCHIVE;
+  // moving it back gives the inbox categories back. `from` is the folder it was archived from
+  // ("other" puts it back in Other); LinkedIn puts it in Focused otherwise.
+  function archivedCategories(cats, archived, from) {
+    const list = (Array.isArray(cats) ? cats : []).filter((c) => typeof c === "string" && c !== "ARCHIVE" && !INBOX_CATEGORIES.includes(c));
+    if (archived) return ["ARCHIVE"].concat(list);
+    return ["INBOX", from === "other" ? "SECONDARY_INBOX" : "PRIMARY_INBOX"].concat(list);
   }
 
   // Returns null for an element without an ID, so one odd entry cannot break a sync.
@@ -616,6 +633,75 @@
       return post({ recipientUrns: urns.slice() }, text, o);
     }
 
+    // ---------- archiving and deleting ----------
+
+    // Asks LinkedIn for a change other than a message (archiving, deleting) and turns its answer
+    // into a result or a LinkedInError. `words` says what is being changed, for the messages.
+    async function change(req, words) {
+      let res;
+      try {
+        res = await transport(req);
+      } catch (e) {
+        const detail = String((e && e.message) || e);
+        if (e && e.notDelivered) throw new LinkedInError("no-tab", MSG.noTab, detail);
+        throw new LinkedInError("unconfirmed", words.unknown, detail);
+      }
+      if (!res || typeof res.status !== "number") throw new LinkedInError("unconfirmed", words.unknown, "No answer from the LinkedIn tab.");
+      if (res.status === 0) {
+        if (res.sent === "unknown") throw new LinkedInError("unconfirmed", words.unknown, res.error || null);
+        throw new LinkedInError("network", "The request to LinkedIn did not go through. Check your connection, then try again.", res.error || null);
+      }
+      if (res.redirected || res.status === 401) throw new LinkedInError("signed-out", MSG.signedOut);
+      if (res.status === 429 || res.status === 999) throw new LinkedInError("rate-limited", MSG.rateLimited, { status: res.status });
+      if (res.status === 403) throw new LinkedInError("refused", words.refused, { status: 403 });
+      if (res.status === 404) throw new LinkedInError("not-found", words.notFound, { status: 404 });
+      if (res.status >= 500) throw new LinkedInError("http", "LinkedIn returned an error (" + res.status + "). Try again in a few minutes.", { status: res.status });
+      if (res.status >= 400) throw new LinkedInError("rejected", words.failed + " (error " + res.status + ").", { status: res.status });
+      return true;
+    }
+
+    // One of your own conversations, written out in full.
+    const ownConversation = (urn) => {
+      const m = typeof urn === "string" ? urn.match(FULL_CONVERSATION_URN) : null;
+      return !!m && m[1] === meUrn;
+    };
+
+    // Moves conversations to the Archived folder (archived: true) or back to the inbox (false),
+    // the way the LinkedIn website's Archive and Move to inbox do. Up to MAX_ARCHIVE_BATCH of
+    // your conversations in one request.
+    function setArchived(urns, archived) {
+      if (!meUrn) return Promise.reject(new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet."));
+      const list = Array.isArray(urns) ? urns : [];
+      if (!list.length || list.length > MAX_ARCHIVE_BATCH || new Set(list).size !== list.length || !list.every(ownConversation)) {
+        return Promise.reject(new LinkedInError("rejected", "These conversations cannot be " + (archived ? "archived" : "moved to the inbox") + " from the Inbox Manager."));
+      }
+      const one = list.length === 1;
+      const them = one ? "this conversation" : "these conversations";
+      const words = archived
+        ? { refused: "LinkedIn refused to archive " + them + ".", notFound: "LinkedIn could not find " + them + ". Sync to bring the list up to date.", failed: "LinkedIn did not archive " + them, unknown: "LinkedIn did not confirm the archiving. Sync to see whether it went through." }
+        : { refused: "LinkedIn refused to move " + them + " to your inbox.", notFound: "LinkedIn could not find " + them + ". Sync to bring the list up to date.", failed: "LinkedIn did not move " + them + " to your inbox", unknown: "LinkedIn did not confirm the move to your inbox. Sync to see whether it went through." };
+      return change({
+        method: "POST",
+        path: CONVERSATIONS_PATH + "?action=" + (archived ? "addCategory" : "removeCategory"),
+        accept: "application/json",
+        contentType: "text/plain;charset=UTF-8",
+        body: JSON.stringify({ conversationUrns: list.slice(), category: "ARCHIVE" }),
+      }, words);
+    }
+
+    // Deletes one conversation from your inbox, the way the LinkedIn website's Delete
+    // conversation does. The other people keep their copy; LinkedIn cannot bring it back.
+    function deleteConversation(urn) {
+      if (!meUrn) return Promise.reject(new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet."));
+      if (!ownConversation(urn)) return Promise.reject(new LinkedInError("rejected", "This conversation cannot be deleted from the Inbox Manager."));
+      return change({ method: "DELETE", path: CONVERSATIONS_PATH + "/" + encodeURIComponent(urn), accept: "application/graphql" }, {
+        refused: "LinkedIn refused to delete this conversation.",
+        notFound: "LinkedIn could not find this conversation. It may already be deleted: sync to check.",
+        failed: "LinkedIn did not delete this conversation",
+        unknown: "LinkedIn did not confirm the delete. Sync to see whether the conversation is gone.",
+      });
+    }
+
     // How many InMail credits the account has, as the LinkedIn website shows it next to its
     // InMail form. null when LinkedIn does not say.
     async function getInMailCredits() {
@@ -743,12 +829,12 @@
       return { pages, total, ended, stopped };
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {
     createClient, normConversation, normMessage, normParticipant, normConnection, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
-    checkFile, formatBytes,
-    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, CONNECTIONS_PATH, CONNECTIONS_PAGE, PROFILE_URN, LinkedInError,
+    checkFile, formatBytes, folderFromCategories, archivedCategories,
+    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, CONNECTIONS_PATH, CONNECTIONS_PAGE, CONVERSATIONS_PATH, MAX_ARCHIVE_BATCH, PROFILE_URN, LinkedInError,
   };
 })(window.LIM = window.LIM || {});

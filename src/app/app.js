@@ -28,6 +28,9 @@
   const SEND_LOG_MAX = 500;
   // Problems that affect every request: a run of reads stops instead of repeating them.
   const STOPS_READING = ["rate-limited", "signed-out", "no-tab", "api-changed", "network", "account-changed"];
+  // Problems that affect every change: archiving or deleting stops instead of repeating them.
+  const STOPS_CHANGING = STOPS_READING.concat(["unconfirmed", "http", "no-me"]);
+  const DELETE_GAP_MS = 1000;                // pause between two deletes (one request each)
   const ACCEPT = Object.keys(L.FILE_TYPES).map((e) => "." + e).join(",");
 
   const FOLDER_LABEL = Object.fromEntries(L.FOLDERS.map((f) => [f.id, f.label]));
@@ -200,6 +203,8 @@
       menu: "M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z",
       send: "M3 20.5 21.5 12 3 3.5v6.6l11 1.9-11 1.9v6.6Z",
       attach: "M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z",
+      archive: "M3 4h18v5h-1v11H4V9H3V4Zm2 2v1h14V6H5Zm1 3v9h12V9H6Zm3 2h6v2H9v-2Z",
+      trash: "M9 3h6v1h5v2H4V4h5V3Zm-3 5h12l-1 13H7L6 8Zm2 2 .8 9h6.4l.8-9H8Z",
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -249,10 +254,12 @@
     els.status = h("footer", { class: "status" });
     els.help = buildHelp();
     els.sendDlg = buildSendDialog();
+    els.delDlg = h("dialog", { class: "help confirm", "aria-labelledby": "del-title", "aria-describedby": "del-text" });
 
     root.appendChild(h("div", { class: "app" }, els.side, els.top, els.list, els.detail, els.status));
     root.appendChild(els.help);
     root.appendChild(els.sendDlg);
+    root.appendChild(els.delDlg);
   }
 
   function buildSyncMenu() {
@@ -301,6 +308,8 @@
       ["x", "Select or unselect"],
       ["Shift+x", "Select every row from the one picked last"],
       ["n", "New message"],
+      ["e", "Archive the selected conversations, or else the current one (again: move back to the inbox)"],
+      ["# or Delete", "Delete the selected conversations, or else the current one (asks first)"],
       ["Ctrl+Enter", "Send the message you are writing"],
       ["Esc", "Close suggestions or leave the filter. In the list: clear the selection, then close the details"],
     ].map(([k, d]) => h("tr", {}, h("td", {}, h("kbd", { text: k })), h("td", { text: d })));
@@ -516,10 +525,16 @@
     };
     els.selTag.addEventListener("keydown", (ev) => { if (ev.key === "Enter") apply(true); });
     els.selAll = h("button", { class: "btn btn-quiet", type: "button", onclick: () => { S.filtered.forEach((c) => S.selected.add(c.urn)); refresh(); } });
+    els.selArchive = h("button", { class: "btn sel-archive", type: "button", onclick: () => archive(Array.from(S.selected), true) }, icon("archive"), h("span", { text: "Archive" }));
+    els.selUnarchive = h("button", { class: "btn sel-unarchive", type: "button", onclick: () => archive(Array.from(S.selected), false) }, icon("archive"), h("span", { text: "Move to inbox" }));
+    els.selDelete = h("button", { class: "btn btn-danger sel-delete", type: "button", onclick: () => confirmDelete(Array.from(S.selected)) }, icon("trash"), h("span", { text: "Delete" }));
     els.tbSel = h("div", { class: "tb-group", hidden: true },
       h("button", { class: "btn btn-quiet sel-clear", type: "button", title: "Clear selection (Esc)", "aria-label": "Clear selection", onclick: () => { S.selected.clear(); refresh(); } }, icon("close")),
       els.selCount,
       els.selMsg,
+      els.selArchive,
+      els.selUnarchive,
+      els.selDelete,
       els.selTag,
       els.selTagList,
       h("button", { class: "btn", type: "button", onclick: () => apply(true) }, "Add tag"),
@@ -535,6 +550,15 @@
     els.tbSel.hidden = sel === 0;
     if (sel) {
       els.selCount.textContent = sel + " selected";
+      const convs = Array.from(S.selected, (u) => D.conversations[u]);
+      const arch = convs.filter(canArchive).length, unarch = convs.filter(canUnarchive).length;
+      const blocked = changeBlocked();
+      els.selArchive.hidden = !arch;
+      els.selUnarchive.hidden = !unarch;
+      for (const [b, what] of [[els.selArchive, arch < sel ? "Archive the " + arch + " in your inbox" : "Archive (e)"], [els.selUnarchive, unarch < sel ? "Move the " + unarch + " archived back to the inbox" : "Move to inbox (e)"], [els.selDelete, "Delete (#)"]]) {
+        b.disabled = !!blocked;
+        b.title = blocked || what;
+      }
       els.selAll.hidden = sel >= S.filtered.length;
       els.selAll.textContent = "Select all " + S.filtered.length;
       paint(els.selTagList, allTags().map((t) => t.name).join("\u0001"), (el) => allTags().forEach((t) => el.append(h("option", { value: t.name }))));
@@ -649,7 +673,8 @@
     },
       h("td", { class: "c-sel" }, cb),
       h("td", { class: "c-who" }, h("div", { class: "who" }, avatar(conv.group || !v.primary ? { name: v.displayName } : v.primary, 34),
-        h("div", { class: "who-text" }, h("div", { class: "who-line" }, unread ? h("span", { class: "dot", title: "Unread" }) : null, name), headline))),
+        h("div", { class: "who-text" }, h("div", { class: "who-line" }, unread ? h("span", { class: "dot", title: "Unread" }) : null, name,
+          conv.folder === "archived" && !/(^|\s)folder:archived(\s|$)/.test(D.prefs.query || "") ? h("span", { class: "row-folder", text: "Archived" }) : null), headline))),
       h("td", { class: "c-msg" }, preview, tagsEl),
       h("td", { class: "c-state" }, pill),
       h("td", { class: "c-when" }, h("time", { title: fullTime(conv.lastActivityAt), text: relTime(conv.lastActivityAt, now) })));
@@ -685,6 +710,180 @@
     else delete D.tags[urn];
     invalidate(urn);
     store.save("tags");
+  }
+
+  // ---------- archiving and deleting ----------
+
+  // LinkedIn's Archive is for the inbox: message requests and Spam are left as they are.
+  const canArchive = (c) => !!c && (c.folder === "focused" || c.folder === "other");
+  const canUnarchive = (c) => !!c && c.folder === "archived";
+
+  // Why archiving or deleting has to wait, or "" when it can go ahead.
+  function changeBlocked() {
+    if (S.busy) return waitingFor() || "Wait for the current task to finish";
+    if (S.batch && S.batch.running) return "Wait for the batch to finish";
+    return "";
+  }
+
+  // What the e and # keys act on: the selected conversations, or else the current row, or else
+  // the open conversation.
+  function keyTargets() {
+    if (S.selected.size) return Array.from(S.selected);
+    const row = S.focus >= 0 ? S.filtered[S.focus] : null;
+    if (row) return [row.urn];
+    return S.active ? [S.active] : [];
+  }
+
+  // The same problem, with what was done before it.
+  function withDone(e, prefix) {
+    if (!prefix) return e;
+    const out = new L.LinkedInError(e.code || "error", prefix + (e.message || String(e)), e.detail);
+    if (e.me) out.me = e.me;
+    return out;
+  }
+
+  const convName = (urn) => (D.conversations[urn] ? view(D.conversations[urn]).displayName : "LinkedIn member");
+
+  // Moves the conversation here the way LinkedIn just moved it: to Archived, or back to the inbox.
+  function moveFolder(urn, archived) {
+    const c = D.conversations[urn];
+    if (!c) return;
+    const from = c.folder;
+    c.categories = L.archivedCategories(c.categories, archived, c.archivedFrom);
+    c.folder = L.folderFromCategories(c.categories);
+    if (archived) c.archivedFrom = from; else delete c.archivedFrom;
+    // LinkedIn's lists can take a moment to show the move: the next sync leaves it alone for a while.
+    c.local = Date.now();
+    invalidate(urn);
+  }
+
+  // Archives conversations on LinkedIn (archived: true) or moves them back to the inbox
+  // (false), then does the same here. The ones already there, message requests and Spam are
+  // left out. Up to 25 go in one request, a second apart.
+  async function archive(urns, archived) {
+    if (changeBlocked()) return;
+    const todo = Array.from(new Set(urns)).filter((u) => (archived ? canArchive : canUnarchive)(D.conversations[u]));
+    if (!todo.length) return;
+    const verb = archived ? "Archiving" : "Moving to the inbox";
+    const done = [];
+    S.busy = archived ? "archive" : "unarchive";
+    S.stopRequested = false;
+    S.progress = verb;
+    hideError();
+    refresh({ keepFocus: true });
+    try {
+      // Checks which account LinkedIn is signed in to, so nothing changes in another one.
+      await ensureReady({ verify: true });
+      for (let i = 0; i < todo.length; i += L.MAX_ARCHIVE_BATCH) {
+        if (i) await sleep(1000);
+        if (S.stopRequested) break;
+        const part = todo.slice(i, i + L.MAX_ARCHIVE_BATCH);
+        if (todo.length > L.MAX_ARCHIVE_BATCH) { S.progress = verb + ": " + (i + part.length) + " of " + todo.length; renderStatus(); }
+        await client.setArchived(part, archived);
+        for (const urn of part) { moveFolder(urn, archived); S.selected.delete(urn); done.push(urn); }
+        store.save("conversations");
+        refresh({ keepFocus: true });
+      }
+      if (done.length) {
+        const what = done.length === 1 ? "the conversation with " + convName(done[0]) : plural(done.length, "conversation");
+        const text = archived ? "Archived " + what + "." : "Moved " + what + " to your inbox.";
+        showNotice(done.length < todo.length ? text + " Stopped before the other " + (todo.length - done.length) + "." : text, "Undo", () => archive(done, !archived));
+      }
+    } catch (e) {
+      showError(withDone(e, done.length ? (archived ? "Archived " : "Moved ") + done.length + " of " + todo.length + " conversations" + (archived ? "" : " to your inbox") + ". " : ""));
+    } finally {
+      await store.save("conversations");
+      S.busy = null;
+      S.progress = "";
+      refresh({ keepFocus: true });
+      if (S.batch) renderSendDialog();
+    }
+  }
+
+  // Removes everything kept here about a conversation that was deleted on LinkedIn.
+  function forget(urn) {
+    for (const k of ["conversations", "threads", "drafts", "tags", "notes"]) delete D[k][urn];
+    delete S.files[urn];
+    delete S.sendState[urn];
+    delete S.threadState[urn];
+    S.selected.delete(urn);
+    if (S.active === urn) S.active = null;
+    if (S.anchor === urn) S.anchor = null;
+    invalidate(urn);
+  }
+
+  // Asks before deleting: LinkedIn cannot bring a deleted conversation back.
+  function confirmDelete(urns) {
+    if (changeBlocked() || els.delDlg.open) return;
+    const list = Array.from(new Set(urns)).filter((u) => D.conversations[u]);
+    if (!list.length) return;
+    const one = list.length === 1;
+    const it = one ? "it" : "them";
+    const kept = list.some((u) => (D.tags[u] && D.tags[u].length) || (D.notes[u] || "").trim());
+    const archivable = list.filter((u) => canArchive(D.conversations[u]));
+    const dlg = els.delDlg;
+    const close = () => dlg.close();
+    const cancel = h("button", { class: "btn", type: "button", onclick: close }, "Cancel");
+    clear(dlg).append(
+      h("h2", { id: "del-title", text: one ? "Delete the conversation with " + convName(list[0]) + "?" : "Delete " + list.length + " conversations?" }),
+      h("div", { id: "del-text" },
+        h("p", { text: "LinkedIn removes " + it + " from your inbox only: everyone else in " + it + " keeps their copy. " + (one ? "A deleted conversation" : "Deleted conversations") + " can't be brought back." }),
+        kept ? h("p", { text: "Your tags and notes on " + it + " are deleted here too." }) : null,
+        archivable.length ? h("p", { text: "To keep " + it + " but out of your inbox, archive " + (archivable.length < list.length ? "the " + archivable.length + " in your inbox" : it) + " instead." }) : null),
+      h("div", { class: "confirm-actions" },
+        cancel,
+        archivable.length ? h("button", { class: "btn", type: "button", onclick: () => { close(); archive(archivable, true); } }, icon("archive"), h("span", { text: "Archive instead" })) : null,
+        h("button", { class: "btn btn-danger-solid", type: "button", onclick: () => { close(); deleteConversations(list); } }, icon("trash"), h("span", { text: one ? "Delete" : "Delete " + list.length }))));
+    dlg.showModal();
+    cancel.focus();
+  }
+
+  // Deletes conversations on LinkedIn one at a time, a second apart, and removes each one here
+  // once LinkedIn has deleted it. A conversation LinkedIn refuses is noted and skipped; a problem
+  // that affects every request stops the rest.
+  async function deleteConversations(urns) {
+    if (changeBlocked()) return;
+    const todo = Array.from(new Set(urns)).filter((u) => D.conversations[u]);
+    if (!todo.length) return;
+    const one = todo.length === 1;
+    const firstName = convName(todo[0]);
+    const failed = [];
+    let deleted = 0;
+    S.busy = "delete";
+    S.stopRequested = false;
+    S.progress = "Deleting";
+    hideError();
+    refresh({ keepFocus: true });
+    try {
+      await ensureReady({ verify: true });
+      for (let i = 0; i < todo.length; i++) {
+        if (i) await sleep(DELETE_GAP_MS);
+        if (S.stopRequested) break;
+        if (!one) { S.progress = "Deleting " + (i + 1) + " of " + todo.length; renderStatus(); }
+        try {
+          await client.deleteConversation(todo[i]);
+          forget(todo[i]);
+          deleted++;
+        } catch (e) {
+          if (STOPS_CHANGING.includes(e.code)) throw e;
+          failed.push(e);
+        }
+        for (const k of ["conversations", "threads", "drafts", "tags", "notes"]) store.save(k, 500);
+        refresh({ keepFocus: true });
+      }
+      const before = deleted ? "Deleted " + deleted + " of " + todo.length + " conversations. " : "";
+      if (failed.length) showError(withDone(failed[0], one ? "" : before + (failed.length === 1 ? "One" : failed.length) + " could not be deleted: "));
+      else if (deleted < todo.length) showNotice(before + "Stopped before the rest.");
+      else showNotice(one ? "Deleted the conversation with " + firstName + "." : "Deleted " + plural(deleted, "conversation") + ".");
+    } catch (e) {
+      showError(withDone(e, deleted ? "Deleted " + deleted + " of " + todo.length + " conversations. " : ""));
+    } finally {
+      await Promise.all(["conversations", "threads", "drafts", "tags", "notes"].map((k) => store.save(k)));
+      S.busy = null;
+      S.progress = "";
+      refresh({ keepFocus: true });
+      if (S.batch) renderSendDialog();
+    }
   }
 
   // ---------- detail ----------
@@ -758,10 +957,15 @@
         headline ? h("p", { class: "d-headline", text: headline }) : null,
         h("ul", { class: "d-meta" }, meta.map((m) => h("li", { text: m }))))));
 
-    paint(d.actions, [conv.url, !conv.group && p && p.profileUrl, st.loading ? 1 : 0].join("\u0001"), (el) => el.append(
+    const blocked = changeBlocked();
+    paint(d.actions, [conv.url, !conv.group && p && p.profileUrl, st.loading ? 1 : 0, conv.folder, blocked].join("\u0001"), (el) => el.append(
       conv.url ? h("a", { class: "btn", href: conv.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), h("span", { text: "Open in LinkedIn" })) : null,
       !conv.group && p && p.profileUrl ? h("a", { class: "btn btn-quiet", href: p.profileUrl, target: "_blank", rel: "noopener noreferrer" }, "View profile") : null,
-      h("button", { class: "btn btn-quiet", type: "button", disabled: st.loading || null, onclick: () => loadThread(conv.urn, { force: true }) }, st.loading ? "Loading messages" : "Reload messages")));
+      h("button", { class: "btn btn-quiet", type: "button", disabled: st.loading || null, onclick: () => loadThread(conv.urn, { force: true }) }, st.loading ? "Loading messages" : "Reload messages"),
+      h("span", { class: "d-actions-end" },
+        canArchive(conv) ? h("button", { class: "btn btn-quiet d-archive", type: "button", disabled: blocked ? true : null, title: blocked || "Archive (e)", onclick: () => archive([conv.urn], true) }, icon("archive"), h("span", { text: "Archive" })) : null,
+        canUnarchive(conv) ? h("button", { class: "btn btn-quiet d-unarchive", type: "button", disabled: blocked ? true : null, title: blocked || "Move to inbox (e)", onclick: () => archive([conv.urn], false) }, icon("archive"), h("span", { text: "Move to inbox" })) : null,
+        h("button", { class: "btn btn-quiet btn-danger d-delete", type: "button", disabled: blocked ? true : null, title: blocked || "Delete (#)", onclick: () => confirmDelete([conv.urn]) }, icon("trash"), h("span", { text: "Delete" })))));
 
     paint(d.chips, v.tags.join("\u0001"), (el) => v.tags.forEach((t) => el.append(h("span", { class: "chip chip-edit" }, t,
       h("button", { type: "button", class: "chip-x", "aria-label": "Remove tag " + t, onclick: () => { setTag(conv.urn, t, false); refresh(); } }, icon("close"))))));
@@ -1405,7 +1609,13 @@
 
   // Why the send button is waiting, when a sync or a download is running.
   function waitingFor() {
-    return S.busy === "sync" ? "Wait for the sync to finish" : S.busy === "threads" ? "Wait for the download to finish" : "";
+    return {
+      sync: "Wait for the sync to finish",
+      threads: "Wait for the download to finish",
+      archive: "Wait for the archiving to finish",
+      unarchive: "Wait for the move to the inbox to finish",
+      delete: "Wait for the deleting to finish",
+    }[S.busy] || "";
   }
 
   // ---- macros in the message: {firstName}, {lastName}, {fullName} and {tag:...} ----
@@ -2157,7 +2367,7 @@
     const gone = [];
     for (const c of local) {
       if (seen.has(c.urn)) continue;
-      if (c.local && Date.now() - c.local < 10 * 60000) continue; // started here moments ago; LinkedIn's list may lag
+      if (c.local && Date.now() - c.local < 10 * 60000) continue; // started, archived or moved here moments ago; LinkedIn's list may lag
       const w = walked[c.folder];
       if (!w) continue;
       // An empty answer for a folder that had several conversations is more likely a hiccup than the truth.
@@ -2246,10 +2456,24 @@
     sync("new");
   }
 
+  // A note that something went as asked, with an optional button (Undo).
+  function showNotice(text, label, fn) {
+    S.error = null;
+    clear(els.banner);
+    els.banner.hidden = false;
+    els.banner.classList.add("is-notice");
+    els.banner.setAttribute("role", "status");
+    els.banner.append(h("span", { class: "banner-text", text }));
+    if (label && fn) els.banner.append(h("button", { class: "btn", type: "button", onclick: () => { hideError(); fn(); } }, label));
+    els.banner.append(h("button", { class: "btn btn-quiet", type: "button", "aria-label": "Dismiss", onclick: hideError }, icon("close")));
+  }
+
   function showError(e) {
     S.error = e;
     clear(els.banner);
     els.banner.hidden = false;
+    els.banner.classList.remove("is-notice");
+    els.banner.setAttribute("role", "alert");
     const detail = typeof e.detail === "string" && e.detail && e.detail.length < 160 && ["network", "no-tab", "storage"].includes(e.code) ? " (" + e.detail + ")" : "";
     els.banner.append(h("span", { class: "banner-text", text: (e.message || String(e)) + detail }));
     if (e.code === "no-tab") {
@@ -2315,7 +2539,7 @@
   function onKey(ev) {
     // Leave browser shortcuts (Ctrl+K, Ctrl+J, ...) and open dialogs alone.
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (els.help.open || els.sendDlg.open) return;
+    if (els.help.open || els.sendDlg.open || els.delDlg.open) return;
     const t = ev.target;
     const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     if (ev.key === "/" && !typing) { ev.preventDefault(); els.qinput.focus(); els.qinput.select(); return; }
@@ -2337,6 +2561,15 @@
       toggleSelect(urn, S.focus, ev.shiftKey, !S.selected.has(urn));
       return;
     }
+    if (ev.key === "e") {
+      ev.preventDefault();
+      const urns = keyTargets();
+      const convs = urns.map((u) => D.conversations[u]);
+      if (convs.some(canArchive)) archive(urns, true);
+      else if (convs.some(canUnarchive)) archive(urns, false);
+      return;
+    }
+    if (ev.key === "#" || ev.key === "Delete") { ev.preventDefault(); confirmDelete(keyTargets()); return; }
     if (ev.key === "Escape") {
       if (S.selected.size) { S.selected.clear(); refresh(); return; }
       if (S.active) { S.active = null; refresh(); return; }

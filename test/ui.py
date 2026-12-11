@@ -963,6 +963,140 @@ def run(pw):
         check("no console errors (keyboard)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ archiving and deleting
+    def archiving():
+        pg = page()
+        conv = lambda cid: pg.evaluate("id => { const c = LIM.app._data.conversations[__li.urnOf(id)]; return c ? [c.folder, c.categories] : null; }", cid)
+        srv = lambda cid: pg.evaluate("id => { const c = __li.find(id); return c ? c.cat : null; }", cid)
+        changes = lambda: pg.evaluate("__li.changes")
+        cid = lambda urn: urn.split(",")[-1].rstrip(")")
+        dlg_open = lambda: pg.evaluate("document.querySelector('.confirm').open")
+
+        # one conversation, from its details
+        setq(pg, 'name:"Bo Chen"')
+        pg.locator("tr.row").first.click(); time.sleep(0.6)
+        check("details offer Archive and Delete", pg.locator(".d-archive").is_visible() and pg.locator(".d-delete").is_visible() and pg.locator(".d-unarchive").count() == 0)
+        pg.click(".d-archive"); idle(pg)
+        check("Archive sends the website's request, once", changes() == [{"action": "addCategory", "ids": ["2-T1"]}] and pg.evaluate("__li.sendProblems") == [], [changes(), pg.evaluate("__li.sendProblems")])
+        check("archived on LinkedIn and here, with LinkedIn's categories", srv("2-T1") == "ARCHIVE" and conv("2-T1") == ["archived", ["ARCHIVE"]], [srv("2-T1"), conv("2-T1")])
+        check("the change is saved", pg.evaluate("u => __fake.store.conversations[u].folder", pg.evaluate("__li.urnOf('2-T1')")) == "archived")
+        check("the details say Archived and offer Move to inbox", "Archived" in pg.inner_text(".d-meta") and pg.locator(".d-unarchive").is_visible() and pg.locator(".d-archive").count() == 0)
+        check("the row is marked Archived", "Archived" in pg.inner_text("tr.row >> nth=0"), pg.inner_text("tr.row >> nth=0"))
+        check("a note says so, with Undo", "Archived the conversation with Bo Chen." in banner(pg) and pg.locator(".banner.is-notice").count() == 1, banner(pg))
+        pg.screenshot(path=OUT + "/16-archived.png")
+        pg.click(".banner button:has-text('Undo')"); idle(pg)
+        check("Undo moves it back to the inbox", changes()[-1] == {"action": "removeCategory", "ids": ["2-T1"]} and srv("2-T1") == "PRIMARY_INBOX" and conv("2-T1") == ["focused", ["INBOX", "PRIMARY_INBOX"]], [changes()[-1], conv("2-T1")])
+        check("and says so", "Moved the conversation with Bo Chen to your inbox." in banner(pg), banner(pg))
+
+        # several at once, from the selection
+        setq(pg, "folder:focused -is:group")
+        n0 = rows(pg)
+        select_first(pg, 3)
+        sel = selected(pg)
+        check("the toolbar offers Archive and Delete", pg.locator(".sel-archive").is_visible() and pg.locator(".sel-delete").is_visible() and not pg.locator(".sel-unarchive").is_visible())
+        pg.click(".sel-archive"); idle(pg)
+        check("one request archives all three", len(changes()) == 3 and sorted(changes()[-1]["ids"]) == sorted(map(cid, sel)) and changes()[-1]["action"] == "addCategory", changes()[-1])
+        check("they leave the folder view and the selection", rows(pg) == n0 - 3 and selected(pg) == [], [rows(pg), n0, selected(pg)])
+        check("a note counts them", "Archived 3 conversations." in banner(pg), banner(pg))
+        sync_now(pg)
+        check("a sync afterwards keeps them archived", all(conv(cid(u))[0] == "archived" for u in sel) and rows(pg) == n0 - 3, [conv(cid(u)) for u in sel])
+
+        # e on the current row: archived ones go back to the inbox, others are archived
+        setq(pg, "folder:archived")
+        check("rows in the Archived folder are not marked again", "Archived" not in pg.inner_text(".list-body"))
+        first = filtered(pg)[0]
+        pg.evaluate("document.activeElement && document.activeElement.blur(); LIM.app._state.focus = 0")
+        pg.keyboard.press("e"); idle(pg)
+        check("e moves an archived row back to the inbox", changes()[-1] == {"action": "removeCategory", "ids": [cid(first)]} and conv(cid(first))[0] != "archived", [changes()[-1], conv(cid(first))])
+        setq(pg, "folder:other")
+        other = filtered(pg)[0]
+        pg.evaluate("document.activeElement && document.activeElement.blur(); LIM.app._state.focus = 0")
+        pg.keyboard.press("e"); idle(pg)
+        check("e archives a row in Other", changes()[-1] == {"action": "addCategory", "ids": [cid(other)]} and conv(cid(other))[0] == "archived", changes()[-1])
+        pg.click(".banner button:has-text('Undo')"); idle(pg)
+        check("Undo puts it back in Other", conv(cid(other))[0] == "other" and srv(cid(other)) == "SECONDARY_INBOX", [conv(cid(other)), srv(cid(other))])
+
+        # message requests are not archived; they can be deleted
+        setq(pg, "folder:requests")
+        n_changes = len(changes())
+        pg.locator("tr.row td.c-sel input").first.click(); time.sleep(0.2)
+        check("a message request offers Delete but not Archive", not pg.locator(".sel-archive").is_visible() and pg.locator(".sel-delete").is_visible())
+        pg.keyboard.press("e"); time.sleep(0.4)
+        check("e does nothing to a message request", len(changes()) == n_changes)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+
+        # deleting one conversation, with tags and notes
+        setq(pg, 'name:"Mei Takahashi"')
+        pg.locator("tr.row").first.click(); time.sleep(0.6)
+        mei = pg.evaluate("LIM.app._state.active")
+        pg.fill(".d-tags .tag-input", "gone-soon"); pg.press(".d-tags .tag-input", "Enter"); time.sleep(0.2)
+        pg.fill(".note", "a private note"); time.sleep(0.7)
+        pg.click(".d-delete"); time.sleep(0.3)
+        text = pg.inner_text(".confirm")
+        check("Delete asks first, and says what is lost", dlg_open() and "Delete the conversation with Mei Takahashi?" in text and "can't be brought back" in text and "tags and notes" in text and "archive it instead" in text, text)
+        check("Cancel has the focus", pg.evaluate("document.activeElement && document.activeElement.textContent") == "Cancel")
+        pg.screenshot(path=OUT + "/17-delete-confirm.png")
+        pg.keyboard.press("Escape"); time.sleep(0.3)
+        check("Esc closes it without deleting", not dlg_open() and not any(c["action"] == "delete" for c in changes()) and pg.evaluate("u => !!LIM.app._data.conversations[u]", mei))
+        pg.click(".d-delete"); time.sleep(0.2)
+        pg.click(".confirm .btn-danger-solid"); idle(pg)
+        check("Delete sends one request, the website's", changes()[-1] == {"action": "delete", "ids": ["2-T10"]} and pg.evaluate("__li.sendProblems") == [] and srv("2-T10") is None, [changes()[-1], pg.evaluate("__li.sendProblems")])
+        gone = pg.evaluate("u => { const D = LIM.app._data, F = __fake.store; return [D.conversations[u], D.threads[u], D.tags[u], D.notes[u], (F.conversations || {})[u], (F.tags || {})[u], (F.notes || {})[u], (F.threads || {})[u]].every(x => x === undefined); }", mei)
+        check("it is gone here too, with its tags, notes and thread", gone and rows(pg) == 0 and pg.evaluate("LIM.app._state.active") is None and "gone-soon" not in pg.inner_text(".side"))
+        check("a note says so", "Deleted the conversation with Mei Takahashi." in banner(pg), banner(pg))
+        sync_now(pg)
+        check("it stays gone after a sync", not pg.evaluate("u => !!LIM.app._data.conversations[u]", mei))
+
+        # Archive instead, from the question
+        setq(pg, 'name:"Hannah Weiss"')
+        pg.evaluate("document.activeElement && document.activeElement.blur(); LIM.app._state.focus = 0")
+        pg.keyboard.press("#"); time.sleep(0.3)
+        check("# asks to delete the current row", dlg_open() and "Hannah Weiss" in pg.inner_text(".confirm h2"))
+        pg.click(".confirm button:has-text('Archive instead')"); idle(pg)
+        check("Archive instead archives and deletes nothing", conv("2-T12")[0] == "archived" and srv("2-T12") == "ARCHIVE" and not dlg_open())
+
+        # several at once: one refused, the rest deleted
+        setq(pg, "folder:focused -is:group")
+        select_first(pg, 3)
+        sel = selected(pg)
+        pg.evaluate("u => { __li.hook = e => e.method === 'DELETE' && decodeURIComponent(e.path).endsWith(u) ? {status: 403, json: {}} : null; }", sel[1])
+        pg.click(".sel-delete"); time.sleep(0.2)
+        check("the question counts them", "Delete 3 conversations?" in pg.inner_text(".confirm h2") and pg.locator(".confirm .btn-danger-solid").inner_text() == "Delete 3")
+        pg.click(".confirm .btn-danger-solid"); idle(pg)
+        pg.evaluate("__li.hook = null")
+        left = [u for u in sel if pg.evaluate("u => !!LIM.app._data.conversations[u]", u)]
+        dels = [c for c in changes() if c["action"] == "delete"]
+        check("the others are deleted; the refused one stays, selected", left == [sel[1]] and selected(pg) == [sel[1]] and len(dels) == 3, [left, selected(pg), dels])
+        check("the problem is shown", "Deleted 2 of 3 conversations. One could not be deleted: LinkedIn refused to delete this conversation." in banner(pg), banner(pg))
+        gaps = pg.evaluate("(() => { const t = __li.log.filter(e => e.method === 'DELETE').slice(-3).map(e => e.at); return t.slice(1).map((x, i) => x - t[i]); })()")
+        check("deletes go one at a time, a second apart", all(g >= 950 for g in gaps), gaps)
+        pg.keyboard.press("Escape")
+
+        # a problem that affects every request stops the rest
+        select_first(pg, 3)
+        sel = selected(pg)
+        pg.evaluate("(() => { __li.hook = e => e.method === 'DELETE' ? {status: 429, json: {}} : null; })()")
+        n_del = pg.evaluate("__li.log.filter(e => e.method === 'DELETE').length")
+        pg.click(".sel-delete"); time.sleep(0.2); pg.click(".confirm .btn-danger-solid"); idle(pg)
+        pg.evaluate("__li.hook = null")
+        check("rate limited: stops after the first, nothing removed here", pg.evaluate("__li.log.filter(e => e.method === 'DELETE').length") == n_del + 1 and all(pg.evaluate("u => !!LIM.app._data.conversations[u]", u) for u in sel) and "limiting requests" in banner(pg), banner(pg))
+        pg.evaluate("(() => { __li.hook = e => /action=addCategory/.test(e.path) ? {throw: true} : null; })()")
+        pg.click(".sel-archive"); idle(pg)
+        pg.evaluate("__li.hook = null")
+        check("a dropped connection while archiving is reported as unconfirmed", "did not confirm the archiving" in banner(pg) and all(conv(cid(u))[0] == "focused" for u in sel), banner(pg))
+        pg.keyboard.press("Escape")
+
+        # nothing changes while a sync is running
+        pg.locator("tr.row").first.click(); time.sleep(0.5)
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.15)
+        blocked = pg.evaluate("[...document.querySelectorAll('.d-archive, .d-delete')].map(b => b.disabled && b.title)")
+        n_changes = len(changes())
+        pg.keyboard.press("e"); time.sleep(0.2)
+        check("Archive and Delete wait for a sync", blocked == ["Wait for the sync to finish"] * 2 and len(changes()) == n_changes, blocked)
+        idle(pg)
+        check("no console errors (archive)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     # ------------------------------------------------------------------ downloading message text
     def download():
         pg = page()
@@ -1555,7 +1689,7 @@ def run(pw):
         done(pg)
 
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

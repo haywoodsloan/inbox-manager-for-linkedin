@@ -784,6 +784,77 @@ t("store: connections are kept; a bad connections sync record is dropped", async
   assert.deepStrictEqual([d2.connections, d2.sync.connections], [{}, { lastSyncAt: 4, count: 1 }]);
 });
 
+// ---------------------------------------------------------------- archiving and deleting conversations
+const CONVS_PATH = "/voyager/api/voyagerMessagingDashMessengerConversations";
+const MINE = (id) => "urn:li:msg_conversation:(" + ME + "," + id + ")";
+t("archive: categories change the way LinkedIn changes them", () => {
+  // seen on LinkedIn: archiving drops INBOX and PRIMARY_INBOX, keeps INMAIL; moving back gives the inbox ones back
+  assert.deepStrictEqual(L.archivedCategories(["INBOX", "PRIMARY_INBOX"], true), ["ARCHIVE"]);
+  assert.deepStrictEqual(L.archivedCategories(["INBOX", "SECONDARY_INBOX", "INMAIL"], true), ["ARCHIVE", "INMAIL"]);
+  assert.deepStrictEqual(L.archivedCategories(["ARCHIVE"], false), ["INBOX", "PRIMARY_INBOX"]);
+  assert.deepStrictEqual(L.archivedCategories(["ARCHIVE", "INMAIL"], false, "other"), ["INBOX", "SECONDARY_INBOX", "INMAIL"]);
+  assert.deepStrictEqual(L.archivedCategories(null, true), ["ARCHIVE"]);
+  assert.deepStrictEqual(L.archivedCategories(["ARCHIVE", 5, "ARCHIVE"], true), ["ARCHIVE"]);
+  assert.deepStrictEqual([["ARCHIVE"], ["ARCHIVE", "INMAIL"], ["INBOX", "PRIMARY_INBOX"], ["INBOX", "SECONDARY_INBOX"]].map(L.folderFromCategories), ["archived", "archived", "focused", "other"]);
+});
+t("archive: the request is the one the LinkedIn website sends", async () => {
+  const { c, calls } = clientWith(() => ({ status: 204, text: "" }));
+  assert.strictEqual(await c.setArchived([MINE("2-a=="), MINE("2-b/c+d")], true), true);
+  assert.strictEqual(await c.setArchived([MINE("2-a==")], false), true);
+  const [a, b] = calls;
+  assert.deepStrictEqual([a.method, a.path, a.accept, a.contentType], ["POST", CONVS_PATH + "?action=addCategory", "application/json", "text/plain;charset=UTF-8"]);
+  assert.deepStrictEqual(JSON.parse(a.body), { conversationUrns: [MINE("2-a=="), MINE("2-b/c+d")], category: "ARCHIVE" });
+  assert.strictEqual(Object.keys(JSON.parse(a.body)).join(","), "conversationUrns,category");
+  assert.deepStrictEqual([b.path, JSON.parse(b.body).conversationUrns], [CONVS_PATH + "?action=removeCategory", [MINE("2-a==")]]);
+  // only your own conversations, written out in full, up to 25 at a time, each once
+  const bad = [[], [MINE("2-a"), MINE("2-a")], [CONV.replace("ME000", "OTHER")], ["urn:li:msg_conversation:(" + ME + ",2-a b)"], ["urn:li:msg_conversation:(" + ME + ")"], [MINE("2-a") + "x"], [null], "not a list",
+    Array.from({ length: 26 }, (_, i) => MINE("2-n" + i))];
+  for (const urns of bad) assert.strictEqual(await codeOf(c.setArchived(urns, true)), "rejected", JSON.stringify(urns));
+  assert.strictEqual(await codeOf(c.setArchived(Array.from({ length: 25 }, (_, i) => MINE("2-n" + i)), true)), "ok");
+  assert.strictEqual(calls.length, 3, "nothing refused here reached LinkedIn");
+  assert.strictEqual(await codeOf(L.createClient(async () => ({ status: 204 })).setArchived([MINE("2-a")], true)), "no-me");
+});
+t("delete: the request is the one the LinkedIn website sends", async () => {
+  const { c, calls } = clientWith(() => ({ status: 204, text: "" }));
+  assert.strictEqual(await c.deleteConversation(MINE("2-a==")), true);
+  assert.deepStrictEqual(calls[0], { method: "DELETE", path: CONVS_PATH + "/" + encodeURIComponent(MINE("2-a==")), accept: "application/graphql" });
+  assert.strictEqual(calls[0].path, CONVS_PATH + "/urn%3Ali%3Amsg_conversation%3A(urn%3Ali%3Afsd_profile%3AME000%2C2-a%3D%3D)");
+  for (const u of [CONV.replace("ME000", "OTHER"), "urn:li:msg_conversation:(" + ME + ",2-a)/../x", "", null, ["x"], MINE("")]) assert.strictEqual(await codeOf(c.deleteConversation(u)), "rejected", String(u));
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(await codeOf(L.createClient(async () => ({ status: 204 })).deleteConversation(MINE("2-a"))), "no-me");
+});
+t("archive and delete: LinkedIn's answers map to the right problem", async () => {
+  const both = async (res) => {
+    const a = await codeOf(clientWith(() => res).c.setArchived([MINE("2-a")], true));
+    const d = await codeOf(clientWith(() => res).c.deleteConversation(MINE("2-a")));
+    assert.strictEqual(a, d, JSON.stringify(res));
+    return a;
+  };
+  assert.strictEqual(await both({ status: 204 }), "ok");
+  assert.strictEqual(await both({ status: 200, text: "{}" }), "ok");
+  assert.strictEqual(await both({ status: 401 }), "signed-out");
+  assert.strictEqual(await both({ status: 200, redirected: true }), "signed-out");
+  assert.strictEqual(await both({ status: 429 }), "rate-limited");
+  assert.strictEqual(await both({ status: 999 }), "rate-limited");
+  assert.strictEqual(await both({ status: 403 }), "refused");
+  assert.strictEqual(await both({ status: 404 }), "not-found");
+  assert.strictEqual(await both({ status: 400 }), "rejected");
+  assert.strictEqual(await both({ status: 503 }), "http");
+  assert.strictEqual(await both({ status: 0, sent: false, error: "This kind of request is not allowed." }), "network");
+  assert.strictEqual(await both({ status: 0, sent: "unknown", error: "NetworkError" }), "unconfirmed");
+  assert.strictEqual(await both(undefined), "unconfirmed");
+  const thrown = async (e) => [await codeOf(clientWith(() => { throw e; }).c.setArchived([MINE("2-a")], false)), await codeOf(clientWith(() => { throw e; }).c.deleteConversation(MINE("2-a")))];
+  const nd = new Error("No LinkedIn tab answered."); nd.notDelivered = true;
+  assert.deepStrictEqual(await thrown(nd), ["no-tab", "no-tab"]);
+  assert.deepStrictEqual(await thrown(new Error("tab closed")), ["unconfirmed", "unconfirmed"], "it may have reached LinkedIn");
+  // the messages say what was being done
+  const msg = async (p) => { try { await p; return ""; } catch (e) { return e.message; } };
+  assert.match(await msg(clientWith(() => ({ status: 403 })).c.setArchived([MINE("2-a"), MINE("2-b")], true)), /refused to archive these conversations/);
+  assert.match(await msg(clientWith(() => ({ status: 403 })).c.setArchived([MINE("2-a")], false)), /refused to move this conversation to your inbox/);
+  assert.match(await msg(clientWith(() => ({ status: 404 })).c.deleteConversation(MINE("2-a"))), /may already be deleted/);
+  assert.match(await msg(clientWith(() => ({ status: 400 })).c.deleteConversation(MINE("2-a"))), /did not delete this conversation \(error 400\)/);
+});
+
 // ---------------------------------------------------------------- the script that runs in LinkedIn tabs
 const BRIDGE = fs.readFileSync(BASE + "bridge.js", "utf8");
 const SENDP = "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage";
@@ -872,6 +943,65 @@ t("bridge: a sign-in redirect is reported, a failed send is marked unknown", asy
   assert.strictEqual(x.log.fetch[0][1].headers["content-type"], "text/plain;charset=UTF-8");
   r = await x.api.handleApi({ path: "/voyager/api/me" });
   assert.deepStrictEqual([r.status, r.sent], [0, false]);
+});
+t("bridge: archiving and deleting your conversations are let through, in the website's form", async () => {
+  const x = bridge({ fetch: () => ({ status: 204, text: "" }) });
+  const urn = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-YmVl/MjVk+MTE=)";
+  const body = (o) => JSON.stringify(Object.assign({ conversationUrns: [urn], category: "ARCHIVE" }, o));
+  let r = await x.api.handleApi({ path: CONVS_PATH + "?action=addCategory", method: "POST", accept: "application/json", body: body() });
+  assert.strictEqual(r.status, 204);
+  let [url, init] = x.log.fetch[0];
+  assert.deepStrictEqual([url, init.method, init.credentials, init.headers["csrf-token"], init.headers.accept, init.headers["content-type"], init.body], ["https://www.linkedin.com" + CONVS_PATH + "?action=addCategory", "POST", "include", "ajax:123", "application/json", "text/plain;charset=UTF-8", body()]);
+  r = await x.api.handleApi({ path: CONVS_PATH + "?action=removeCategory", method: "POST", accept: "application/json", body: JSON.stringify({ conversationUrns: Array.from({ length: 25 }, (_, i) => urn.replace("2-", "2-" + i)), category: "ARCHIVE" }) });
+  assert.strictEqual(r.status, 204);
+  const del = CONVS_PATH + "/" + encodeURIComponent(urn);
+  r = await x.api.handleApi({ path: del, method: "DELETE", accept: "application/graphql" });
+  assert.strictEqual(r.status, 204);
+  [url, init] = x.log.fetch[2];
+  assert.deepStrictEqual([url, init.method, init.headers["csrf-token"], init.headers["x-restli-protocol-version"], "content-type" in init.headers, "body" in init], ["https://www.linkedin.com" + del, "DELETE", "ajax:123", "2.0.0", false, false]);
+  // anything else that would change something is turned away
+  const other = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-other)";
+  const refused = [
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ category: "SPAM" }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ category: "STARRED" }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ extra: 1 }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: JSON.stringify({ category: "ARCHIVE", conversationUrns: [urn] }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ conversationUrns: [] }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ conversationUrns: Array.from({ length: 26 }, (_, i) => urn.replace("2-", "2-" + i)) }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ conversationUrns: ["urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-a b)"] }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: body({ conversationUrns: urn }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: "not json" },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST", body: "null" },
+    { path: CONVS_PATH + "?action=addCategory", method: "POST" },
+    { path: CONVS_PATH + "?action=addCategory&x=1", method: "POST", body: body() },
+    { path: CONVS_PATH + "?action=addCategory&action=addCategory", method: "POST", body: body() },
+    { path: CONVS_PATH + "?action=addParticipants", method: "POST", body: JSON.stringify({ conversationUrn: urn, participants: [] }) },
+    { path: CONVS_PATH + "?action=removeParticipants", method: "POST", body: body() },
+    { path: CONVS_PATH, method: "POST", body: body() },
+    { path: CONVS_PATH + "?ids=List(" + encodeURIComponent(urn) + ")", method: "POST", body: JSON.stringify({ entities: {} }) },
+    { path: CONVS_PATH + "/" + encodeURIComponent(urn), method: "POST", body: JSON.stringify({ patch: { $set: { title: "x" } } }) },
+    { path: CONVS_PATH + "?action=addCategory", method: "DELETE", body: body() },
+    { path: del, method: "DELETE", body: "{}" },
+    { path: del + "?x=1", method: "DELETE" },
+    { path: CONVS_PATH + "?ids=List(" + encodeURIComponent(urn) + "," + encodeURIComponent(other) + ")", method: "DELETE" },
+    { path: CONVS_PATH, method: "DELETE" },
+    { path: CONVS_PATH + "/", method: "DELETE" },
+    { path: CONVS_PATH + "/" + urn, method: "DELETE" },
+    { path: CONVS_PATH + "/" + encodeURIComponent(urn) + "/x", method: "DELETE" },
+    { path: CONVS_PATH + "/" + encodeURIComponent("urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-a/../x)"), method: "DELETE" },
+    { path: CONVS_PATH + "/%E0%A4%A", method: "DELETE" },
+    { path: "/voyager/api/voyagerMessagingDashMessengerMessages/" + encodeURIComponent("urn:li:msg_message:(x,y)"), method: "DELETE" },
+    { path: "/voyager/api/x/../voyagerMessagingDashMessengerConversations/" + encodeURIComponent(urn), method: "PUT" },
+  ];
+  for (const msg of refused) {
+    r = await x.api.handleApi(msg);
+    assert.deepStrictEqual([r.status, r.sent], [0, false], JSON.stringify(msg));
+  }
+  assert.strictEqual(x.log.fetch.length, 3, "nothing else was requested");
+  // a failed delete may have reached LinkedIn
+  const y = bridge({ fetch: () => { throw new TypeError("NetworkError when attempting to fetch resource."); } });
+  r = await y.api.handleApi({ path: del, method: "DELETE" });
+  assert.deepStrictEqual([r.status, r.sent, y.log.fetch.length], [0, "unknown", 1]);
 });
 t("bridge: page fetch is preferred; only reads fall back; sends are never repeated", async () => {
   // page fetch works
@@ -1056,6 +1186,16 @@ t("env: a LinkedIn tab opened before the add-on gets the bridge when first neede
   assert.deepStrictEqual(x.log.injected, [[7, "/bridge.js"]]);
   await x.env.connect();
   assert.strictEqual(x.log.injected.length, 1, "added once");
+});
+t("env: archiving and deleting are handed to the LinkedIn tab exactly once", async () => {
+  const del = { method: "DELETE", path: CONVS_PATH + "/" + encodeURIComponent(MINE("2-a")) };
+  let n = 0;
+  let x = envWith([{ id: 1, bridge: (msg) => { if (msg.kind === "li-api") { n++; throw new Error("tab closed"); } return signedIn(msg); } }, { id: 2, bridge: signedIn }]);
+  const e = await x.env.transport(del).then(() => null, (err) => err);
+  assert.deepStrictEqual([!!e, !!(e && e.notDelivered), n, apiCalls(x.log)], [true, false, 1, [1]]);
+  x = envWith([{ id: 1 }]);
+  const e2 = await x.env.transport({ method: "POST", path: CONVS_PATH + "?action=addCategory", body: "{}" }).then(() => null, (err) => err);
+  assert.deepStrictEqual([!!e2, e2 && e2.notDelivered, apiCalls(x.log)], [true, true, []]);
 });
 t("env: a message is handed to the LinkedIn tab exactly once", async () => {
   const send = { method: "POST", path: "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage", body: "{}" };

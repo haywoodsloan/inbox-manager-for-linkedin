@@ -23,6 +23,7 @@
     inmailsSent: 0,
     uploads: {},      // files uploaded for messages, by asset URN: { type, size, name, mediaType, received, used }
     groupsStarted: 0,
+    changes: [],      // conversations archived, moved back to the inbox or deleted: { action, ids }
   });
 
   const people = [
@@ -218,7 +219,8 @@
       title: c.group && !c.members ? { text: "Docs writers weekly" } : null,
       groupChat: !!c.group,
       conversationParticipants: parts,
-      categories: ["INBOX", c.cat].concat(c.extraCats),
+      // LinkedIn drops the inbox categories from an archived conversation.
+      categories: (c.cat === "ARCHIVE" ? ["ARCHIVE"] : ["INBOX", c.cat]).concat(c.extraCats),
       unreadCount: c.unread,
       read: !c.unread,
       lastActivityAt: lastMsg.deliveredAt,
@@ -232,7 +234,7 @@
   const find = (id) => li.convs.find((c) => c.id === id);
   li.find = find;
   li.urnOf = (id) => urnOf(find(id));
-  li.archive = (id) => { find(id).cat = "ARCHIVE"; };
+  li.archive = (id) => { const c = find(id); if (c.cat !== "ARCHIVE") c.inboxCat = c.cat; c.cat = "ARCHIVE"; };
   li.remove = (id) => { li.convs = li.convs.filter((c) => c.id !== id); };
   li.markRead = (id) => { find(id).unread = 0; };
   li.incoming = (id, text) => { const c = find(id); c.messages.push(msg(c, false, text, Date.now())); c.unread = 1; };
@@ -358,6 +360,39 @@
     return reply({ json: { value: { entityUrn: m.entityUrn, deliveredAt: m.deliveredAt, originToken: m.originToken, conversationUrn: urnOf(c) } } });
   }
 
+  // Archiving (adding the ARCHIVE category) and moving back to the inbox (removing it), as the
+  // LinkedIn website asks for it. LinkedIn answers 204 with nothing in it.
+  function changeCategory(entry, action) {
+    const bad = (why) => { li.sendProblems.push(action + ": " + why); return reply({ status: 400, json: { message: why } }); };
+    const hd = entry.headers;
+    if (hd["content-type"] !== "text/plain;charset=UTF-8") li.sendProblems.push(action + ": content-type " + hd["content-type"]);
+    if (hd.accept !== "application/json") li.sendProblems.push(action + ": accept " + hd.accept);
+    let b;
+    try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
+    if (Object.keys(b || {}).join(",") !== "conversationUrns,category" || b.category !== "ARCHIVE" || !Array.isArray(b.conversationUrns) || !b.conversationUrns.length) return bad("body " + entry.body);
+    const convs = b.conversationUrns.map((u) => li.convs.find((c) => urnOf(c) === u && c.owner === li.me.urn));
+    if (convs.some((c) => !c)) return reply({ status: 404, json: {} });
+    for (const c of convs) {
+      if (action === "addCategory" && c.cat !== "ARCHIVE") { c.inboxCat = c.cat; c.cat = "ARCHIVE"; }
+      // Back where it was archived from; Focused when that is not known (seen on LinkedIn: Focused stays Focused).
+      if (action === "removeCategory" && c.cat === "ARCHIVE") c.cat = c.inboxCat || "PRIMARY_INBOX";
+    }
+    li.changes.push({ action, ids: convs.map((c) => c.id) });
+    return reply({ status: 204, body: "" });
+  }
+  // Deleting one conversation from your inbox. LinkedIn answers 204.
+  function deleteConversation(u, entry) {
+    if (entry.body != null) li.sendProblems.push("delete with a body");
+    if (entry.headers["content-type"]) li.sendProblems.push("delete with a content type");
+    if (entry.headers["x-restli-protocol-version"] !== "2.0.0") li.sendProblems.push("delete without the restli header");
+    const urn = decodeURIComponent(u.pathname.slice("/voyager/api/voyagerMessagingDashMessengerConversations/".length));
+    const c = li.convs.find((x) => urnOf(x) === urn && x.owner === li.me.urn);
+    if (!c || u.search) return reply({ status: 404, json: {} });
+    li.convs = li.convs.filter((x) => x !== c);
+    li.changes.push({ action: "delete", ids: [c.id] });
+    return reply({ status: 204, body: "" });
+  }
+
   // Uploading a file for a message: LinkedIn hands out an asset and a place to put the file.
   let assetSeq = 0;
   function registerUpload(entry) {
@@ -445,6 +480,8 @@
     if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerMessages" && u.searchParams.get("action") === "createMessage" && entry.method === "POST") return createMessage(entry);
     if (u.pathname === "/voyager/api/voyagerVideoDashMediaUploadMetadata" && u.searchParams.get("action") === "upload" && entry.method === "POST") return registerUpload(entry);
     if (u.pathname.startsWith("/dms-uploads/") && entry.method === "PUT") return receiveUpload(u, entry);
+    if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerConversations" && entry.method === "POST" && ["addCategory", "removeCategory"].includes(u.searchParams.get("action"))) return changeCategory(entry, u.searchParams.get("action"));
+    if (u.pathname.startsWith("/voyager/api/voyagerMessagingDashMessengerConversations/") && entry.method === "DELETE") return deleteConversation(u, entry);
     return reply({ status: 404, json: {} });
   }
 

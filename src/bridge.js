@@ -2,8 +2,9 @@
 // they go out from linkedin.com itself, with your normal session, exactly like the LinkedIn
 // website's own requests. It also notes which version of LinkedIn's messaging API the
 // website is using, so the Inbox Manager keeps working after LinkedIn updates.
-// The only requests that change anything: sending a message, and uploading a file that a
-// message will carry.
+// The only requests that change anything: sending a message, uploading a file that a message
+// will carry, archiving conversations or moving them back to the inbox, and deleting one
+// conversation.
 (function () {
   "use strict";
 
@@ -13,10 +14,16 @@
   globalThis.__limBridgeLoaded = true;
 
   const API_PREFIX = "/voyager/api/";
-  const METHODS = ["GET", "POST"];
-  // The only request that changes anything on LinkedIn: sending a message.
+  const METHODS = ["GET", "POST", "DELETE"];
+  // Sending a message.
   const WRITE_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
   const WRITE_ACTION = "createMessage";
+  // Archiving conversations (adding the ARCHIVE category) and moving them back to the inbox
+  // (removing it), and deleting one conversation, the way the LinkedIn website does.
+  const CONVERSATIONS_PATH = "/voyager/api/voyagerMessagingDashMessengerConversations";
+  const CATEGORY_ACTIONS = ["addCategory", "removeCategory"];
+  const MAX_CATEGORY_URNS = 25;
+  const CONVERSATION_URN = /^urn:li:msg_conversation:\(urn:li:fsd_profile:[A-Za-z0-9_-]+,[A-Za-z0-9_=+\/-]+\)$/;
   // Uploading a file for a message: LinkedIn says where to put it, then takes it there.
   const UPLOAD_PATH = "/voyager/api/voyagerVideoDashMediaUploadMetadata?action=upload";
   const UPLOAD_TYPES = ["MESSAGING_FILE_ATTACHMENT", "MESSAGING_PHOTO_ATTACHMENT"];
@@ -77,6 +84,32 @@
     try { return await viaPage(url, init); } catch (e) { return fetch(url, init); }
   }
 
+  // The changes the bridge passes on, and nothing else: "send" (a message), "archive" (the
+  // ARCHIVE category added to or removed from up to 25 of your conversations), "delete" (one
+  // conversation). null for anything else.
+  function writeKind(target, method, body) {
+    const path = target.pathname;
+    const action = target.searchParams.get("action");
+    if (method === "POST" && path === WRITE_PATH && action === WRITE_ACTION) return typeof body === "string" ? "send" : null;
+    if (method === "POST" && path === CONVERSATIONS_PATH && CATEGORY_ACTIONS.includes(action) && target.search === "?action=" + action) return archiveBody(body) ? "archive" : null;
+    if (method === "DELETE" && !target.search && body == null && path.startsWith(CONVERSATIONS_PATH + "/")) {
+      const id = path.slice(CONVERSATIONS_PATH.length + 1);
+      let urn = "";
+      try { urn = decodeURIComponent(id); } catch (e) { return null; }
+      return CONVERSATION_URN.test(urn) && encodeURIComponent(urn) === id ? "delete" : null;
+    }
+    return null;
+  }
+
+  function archiveBody(body) {
+    if (typeof body !== "string") return false;
+    let b;
+    try { b = JSON.parse(body); } catch (e) { return false; }
+    if (!b || typeof b !== "object" || Object.keys(b).join(",") !== "conversationUrns,category" || b.category !== "ARCHIVE") return false;
+    const urns = b.conversationUrns;
+    return Array.isArray(urns) && urns.length >= 1 && urns.length <= MAX_CATEGORY_URNS && urns.every((u) => typeof u === "string" && CONVERSATION_URN.test(u));
+  }
+
   async function handleApi(msg) {
     const url = apiUrl(msg && msg.path);
     if (!url) return { status: 0, sent: false, error: "Only LinkedIn API paths are allowed." };
@@ -92,11 +125,12 @@
     const init = { method, credentials: "include", headers };
     const isRead = method === "GET";
     if (!isRead) {
-      const target = new URL(url);
-      if (target.pathname !== WRITE_PATH || target.searchParams.get("action") !== WRITE_ACTION) return { status: 0, sent: false, error: "This kind of request is not allowed." };
-      if (typeof msg.body !== "string") return { status: 0, sent: false, error: "The request has no content." };
-      headers["content-type"] = typeof msg.contentType === "string" ? msg.contentType : "text/plain;charset=UTF-8";
-      init.body = msg.body;
+      const kind = writeKind(new URL(url), method, msg.body);
+      if (!kind) return { status: 0, sent: false, error: "This kind of request is not allowed." };
+      if (kind !== "delete") {
+        headers["content-type"] = typeof msg.contentType === "string" ? msg.contentType : "text/plain;charset=UTF-8";
+        init.body = msg.body;
+      }
     }
     let res;
     try {
@@ -290,7 +324,7 @@
     return { ok: true, signedIn: !!csrfToken(), looksSignedIn: looksSignedIn(), href: location.href };
   }
 
-  const api = { handleApi, handleUpload, uploadTarget, discover, fromRequests, fromScriptText, apiUrl, csrfToken, ping };
+  const api = { handleApi, handleUpload, uploadTarget, writeKind, discover, fromRequests, fromScriptText, apiUrl, csrfToken, ping };
 
   if (!hasBrowser) {
     // Loaded outside the extension (tests): expose the handlers only.
