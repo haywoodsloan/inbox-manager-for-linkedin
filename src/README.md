@@ -1,0 +1,145 @@
+# Inbox Manager for LinkedIn (Firefox extension)
+
+A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
+
+Version 0.3.0. Not affiliated with LinkedIn.
+
+## Install
+
+Release Firefox only installs extensions that Mozilla has signed. Signing an unlisted ("on your own") extension is free and automatic, and the extension is not published anywhere.
+
+### Sign it with Mozilla (keeps it installed)
+
+1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
+2. Choose **Submit a New Add-on**, then **On your own**.
+3. Upload `inbox_manager_for_linkedin-0.3.0.zip`. Wait for the validation result.
+4. Platform: leave only **Firefox** selected.
+5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
+6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
+7. In Firefox, open `about:addons`, select the gear menu, then **Install Add-on From File…**, and pick the `.xpi`.
+
+From a terminal instead, in the unzipped folder: `npx web-ext sign --channel=unlisted --api-key=… --api-secret=…` (create the key and secret at https://addons.mozilla.org/developers/addon/api/key/).
+
+To update later, raise `version` in `manifest.json`, upload the new zip as a new version of the same add-on, and install the new `.xpi` over the old one. Your data is kept. Do not change the add-on ID in `manifest.json`: Firefox and Mozilla use it to recognize the extension.
+
+### Quick test without signing (removed when Firefox restarts)
+
+1. Unzip the package to a folder.
+2. In Firefox, go to `about:debugging#/runtime/this-firefox`.
+3. Select **Load Temporary Add-on…** and pick `manifest.json` in that folder.
+
+## Use
+
+1. Sign in to LinkedIn in Firefox and keep one LinkedIn tab open. The extension reaches LinkedIn through that tab, with the session you are already signed in to. It never sees your password. If no tab is open, it offers to open one.
+2. Select the toolbar button (teal braces) to open the Inbox Manager in its own tab.
+3. Select **Sync**. The first sync reads Focused, Other, Archived and Message requests (change this under **More**).
+
+Message previews come with the sync. A full thread loads when you open a conversation, or all at once with **More → Download message text** (one thread every 1.5 seconds).
+
+### What a sync picks up
+
+- **Sync** reads each folder from the newest conversation back to a few hours before the previous sync, and as far back as the oldest conversation still marked unread (up to 60 days). New messages, read state, and recent conversations you archived or deleted on LinkedIn are all brought up to date.
+- **More → Full resync** reads every conversation again. Use it now and then to pick up older conversations you archived or deleted on LinkedIn.
+- Tags and notes are never removed by a sync.
+
+## Filter syntax
+
+Type words to search names, headlines, message text, tags and notes. Accents and case are ignored. Add filters anywhere in the box:
+
+| Filter | Values | Example |
+| --- | --- | --- |
+| `from:` | `me`, `them` | `from:them` (waiting on you) |
+| `is:` | `unread`, `read`, `group`, `direct`, `inmail` | `is:unread` |
+| `folder:` | `focused`, `other`, `archived`, `requests`, `spam` | `folder:other` |
+| `tag:` | any tag you created | `tag:weekly` |
+| `has:` | `tags`, `notes`, `messages` | `has:notes` |
+| `since:` / `before:` | `7d`, `2w`, `3m`, `1y`, `today`, `yesterday`, `2026-11-01` | `since:2w` |
+| `degree:` | `1`, `2`, `3` | `degree:1` |
+| `name:` | text in the person's name | `name:"de quadros"` |
+
+- Put `-` in front of any word or filter to exclude it: `-folder:archived`.
+- Use quotes for phrases: `"style guide"`.
+- Every part has to match. Unknown filters are underlined in red with a suggestion, and are ignored until fixed.
+- **Shift-click** a view, folder or tag in the sidebar to add it to the current filter instead of replacing it.
+
+## Sending messages
+
+### Reply to one conversation
+
+Open a conversation, write in the box under the thread, and select **Send** or press `Ctrl+Enter`. What you have typed is kept as a draft for that conversation until you send it.
+
+### New message, or one message to several conversations
+
+1. Start either way:
+   - Select **New message** (or press `n`). Nothing needs to be selected.
+   - Or select conversations in the list (checkboxes, Shift-click for a range, or filter by a tag and use the checkbox in the table header), then select **Message**.
+2. Add or remove people in the **To** box:
+   - Type a name to pick from your stored conversations.
+   - Paste one or more LinkedIn profile links (`https://www.linkedin.com/in/…`). Each link is looked up on LinkedIn, one per second.
+3. Write the text and select **Send**. Each conversation gets the text as its own message. The dialog shows the result for each one.
+
+Who can be added from a profile link:
+
+- Someone you already have a conversation with: the message goes into that conversation, even if it is not stored here yet.
+- A 1st-degree connection you have never messaged: marked **new**, and sending starts the conversation.
+- Anyone else is left out, with the reason and a link to their profile. LinkedIn would deliver those as message requests or InMail, and the Inbox Manager does not send either. Send them from LinkedIn.
+
+Limits and safeguards:
+
+- Up to 10 conversations per batch, sent one at a time, 10 seconds apart. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
+- Message requests, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
+- A message is never sent twice automatically. If LinkedIn does not confirm a message (for example the connection drops mid-send), it is marked **not confirmed** and the batch stops: check that conversation in LinkedIn before sending again.
+- If LinkedIn limits your account or signs you out, the batch stops and the rest are marked **not sent**. **Send to the N not sent** continues later.
+- Conversations that got the message leave the selection. The rest stay selected for the next batch.
+
+LinkedIn's User Agreement does not allow third-party tools that automate activity on its site, and LinkedIn can restrict accounts that send many similar messages in a short time. The batch size and the pause are there to keep use of this tool close to what you would do by hand.
+
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| `/` | Focus the filter |
+| `?` | Filter help |
+| `j` / `k` or arrows | Move through the list |
+| `Enter` or `o` | Open the conversation |
+| `x` | Select or clear the current row |
+| `n` | New message |
+| `Ctrl+Enter` | Send the message you are writing |
+| `Esc` | Close suggestions or leave the filter; in the list, clear the selection, then close the details |
+
+In the filter box, `Tab` or `Enter` accepts a suggestion.
+
+## If something stops working
+
+- **"LinkedIn updated its inbox…"**: LinkedIn changes the internal version numbers of its messaging requests from time to time. The extension looks up the current ones by itself. If it cannot, open `linkedin.com/messaging` in a tab, wait for it to load, then try again.
+- **"LinkedIn is limiting requests"**: wait an hour. Full resyncs of large inboxes are the most likely cause.
+- **Signed out**: sign in to LinkedIn in Firefox, then try again.
+- **"LinkedIn is signed in as…"**: the LinkedIn tab uses a different account than the conversations stored here. Sign in to the original account, or select **Switch to …** to start over with the new one (tags and notes are kept).
+- **Containers**: if you use Firefox containers, keep the LinkedIn tab that is signed in open. The extension uses a signed-in LinkedIn tab when it finds one.
+
+## Privacy
+
+- Permissions: `storage`, `unlimitedStorage`, `tabs`, and access to `www.linkedin.com` only.
+- Data collection declared to Firefox: **personal communications**, because messages you write here are sent to LinkedIn. Nothing is sent to anyone else, and there is no analytics.
+- Conversations, downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`. Removing the extension deletes them.
+- The extension uses LinkedIn's internal web API, the same one linkedin.com uses. It is not an official API, and LinkedIn can change it at any time.
+- Text and links from LinkedIn are always inserted as plain text. Only `https` links and pictures on LinkedIn's own hosts are used.
+
+## Files
+
+```
+manifest.json      Extension manifest (Manifest V2, Firefox 142 or later)
+background.js      Opens the Inbox Manager tab from the toolbar button
+bridge.js          Content script on linkedin.com; relays API requests with your session.
+                   Reads are allowed for LinkedIn API paths only; the only write is sending a message.
+app/               The Inbox Manager page
+  app.js           Interface: list, details, reply box, send dialog, sync
+  lib/linkedin.js  LinkedIn messaging client and data clean-up
+  lib/send.js      Batch sending: order, pause, stop, results
+  lib/query.js     Filter language: tokenizer, parser, suggestions
+  lib/store.js     Local storage
+  lib/env.js       Finds the LinkedIn tab and talks to bridge.js
+  lib/dom.js       DOM helpers
+  fonts/           Recursive variable font (SIL Open Font License)
+icons/icon.svg
+```

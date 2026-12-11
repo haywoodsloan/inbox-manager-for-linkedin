@@ -1,0 +1,472 @@
+// LinkedIn messaging API client. Every request is handed to a transport function, which in the
+// extension sends it to bridge.js inside an open linkedin.com tab.
+(function (LIM) {
+  "use strict";
+
+  const DEFAULT_QUERY_IDS = {
+    conversationsByCategory: "messengerConversations.cee0648f17e09c88a360194008a806c5",
+    messages: "messengerMessages.b88ffdf26effae7a346a4df9ee0e764c",
+  };
+
+  const FOLDERS = [
+    { id: "focused", category: "PRIMARY_INBOX", label: "Focused" },
+    { id: "other", category: "SECONDARY_INBOX", label: "Other" },
+    { id: "archived", category: "ARCHIVE", label: "Archived" },
+    { id: "requests", category: "MESSAGE_REQUEST_PENDING", label: "Message requests" },
+    { id: "spam", category: "SPAM", label: "Spam" },
+  ];
+  const FOLDER_BY_ID = Object.fromEntries(FOLDERS.map((f) => [f.id, f]));
+
+  const GRAPHQL_PATH = "/voyager/api/voyagerMessagingGraphQL/graphql";
+  const SEND_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage";
+  const MAX_MESSAGE_LENGTH = 8000;
+  const NORMALIZED = "application/vnd.linkedin.normalized+json+2.1";
+  const PROFILE_DECORATION = "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93";
+  const PROFILE_URN = /^urn:li:fsd_profile:[A-Za-z0-9_-]+$/;
+  const CONVERSATION_URN = /^urn:li:msg_conversation:\(/;
+  const MAX_PAGES = 600; // 12,000 conversations per folder; stops a paging loop that never ends
+
+  // LinkedIn wants parentheses inside URNs percent-encoded as well.
+  const enc = (s) => encodeURIComponent(s).replace(/\(/g, "%28").replace(/\)/g, "%29");
+
+  class LinkedInError extends Error {
+    constructor(code, message, detail) {
+      super(message);
+      this.code = code;
+      this.detail = detail || null;
+    }
+  }
+
+  const MSG = {
+    noTab: "Open LinkedIn in a Firefox tab so the Inbox Manager can reach it.",
+    signedOut: "LinkedIn says you are signed out. Sign in to LinkedIn in Firefox, then try again.",
+    rateLimited: "LinkedIn is limiting requests from your account. Wait an hour before trying again.",
+    apiChanged: "LinkedIn updated its inbox and the Inbox Manager could not adjust. Open linkedin.com/messaging in a tab, wait for it to load, then try again.",
+    unconfirmed: "LinkedIn did not confirm this message. Open the conversation in LinkedIn to see whether it arrived before sending it again.",
+    notFound: "No LinkedIn profile was found for this link.",
+  };
+
+  // ---------- normalization (pure functions) ----------
+
+  const txt = (t) => (t && typeof t === "object" ? (typeof t.text === "string" ? t.text : "") : typeof t === "string" ? t : "");
+
+  // Links and pictures from LinkedIn are only used when they are https and on LinkedIn's own hosts.
+  function safeUrl(u, hosts) {
+    if (typeof u !== "string" || !u) return null;
+    let p;
+    try { p = new URL(u); } catch (e) { return null; }
+    if (p.protocol !== "https:" || p.username || p.password) return null;
+    const host = p.hostname.toLowerCase();
+    return hosts.some((d) => host === d || host.endsWith("." + d)) ? p.href : null;
+  }
+  const linkUrl = (u) => safeUrl(u, ["linkedin.com"]);
+  const mediaUrl = (u) => safeUrl(u, ["licdn.com", "linkedin.com"]);
+
+  function photoUrl(pic) {
+    if (!pic || typeof pic.rootUrl !== "string" || !Array.isArray(pic.artifacts) || !pic.artifacts.length) return null;
+    const arts = pic.artifacts.filter(Boolean).slice().sort((a, b) => (a.width || 0) - (b.width || 0));
+    const pick = arts.find((a) => (a.width || 0) >= 96) || arts[arts.length - 1];
+    return pick && typeof pick.fileIdentifyingUrlPathSegment === "string" ? mediaUrl(pic.rootUrl + pick.fileIdentifyingUrlPathSegment) : null;
+  }
+
+  function normParticipant(p) {
+    const urn = (p && p.hostIdentityUrn) || "";
+    const pt = (p && p.participantType) || {};
+    if (pt.member) {
+      const m = pt.member;
+      const first = txt(m.firstName);
+      const last = txt(m.lastName);
+      return {
+        urn,
+        first,
+        last,
+        name: (first + " " + last).trim() || "LinkedIn member",
+        headline: txt(m.headline),
+        distance: typeof m.distance === "string" ? m.distance : null,
+        profileUrl: linkUrl(m.profileUrl),
+        photo: photoUrl(m.profilePicture),
+      };
+    }
+    if (pt.organization) {
+      const o = pt.organization;
+      const name = txt(o.name) || "Organization";
+      return { urn, first: name, last: "", name, headline: txt(o.tagline), distance: null, profileUrl: linkUrl(o.pageUrl), photo: photoUrl(o.logo) };
+    }
+    return { urn, first: "", last: "", name: "LinkedIn member", headline: "", distance: null, profileUrl: null, photo: null };
+  }
+
+  function normMessage(e, meUrn) {
+    const m = e || {};
+    const senderUrn = (m.sender && m.sender.hostIdentityUrn) || (m.actor && m.actor.hostIdentityUrn) || "";
+    const actor = m.actor ? normParticipant(m.actor) : null;
+    const format = typeof m.messageBodyRenderFormat === "string" ? m.messageBodyRenderFormat : "DEFAULT";
+    const out = {
+      urn: m.entityUrn || m.backendUrn || "",
+      at: Number(m.deliveredAt) || 0,
+      text: txt(m.body) || txt(m.renderContentFallbackText) || "",
+      subject: txt(m.subject),
+      system: format === "SYSTEM",
+      fromMe: !!meUrn && senderUrn === meUrn,
+      senderUrn,
+      senderName: actor ? actor.name : "",
+      attachments: Array.isArray(m.renderContent) ? m.renderContent.length : 0,
+    };
+    if (format === "RECALLED") out.recalled = true;
+    if (format === "EDITED") out.edited = true;
+    return out;
+  }
+
+  function folderFromCategories(cats) {
+    if (cats.includes("ARCHIVE")) return "archived";
+    if (cats.includes("SPAM")) return "spam";
+    if (cats.includes("MESSAGE_REQUEST_PENDING")) return "requests";
+    if (cats.includes("SECONDARY_INBOX")) return "other";
+    return "focused";
+  }
+
+  // Returns null for an element without an ID, so one odd entry cannot break a sync.
+  function normConversation(el, meUrn) {
+    if (!el || typeof el.entityUrn !== "string" || !el.entityUrn) return null;
+    const cats = Array.isArray(el.categories) ? el.categories.filter((c) => typeof c === "string") : [];
+    const participants = (Array.isArray(el.conversationParticipants) ? el.conversationParticipants : []).map(normParticipant).filter((p) => p.urn !== meUrn);
+    const rawMsgs = el.messages && Array.isArray(el.messages.elements) ? el.messages.elements : [];
+    const msgs = rawMsgs.map((m) => normMessage(m, meUrn)).sort((a, b) => b.at - a.at);
+    const disabled = (Array.isArray(el.disabledFeatures) ? el.disabledFeatures : []).map((f) => (f && f.disabledFeature) || "");
+    const out = {
+      urn: el.entityUrn,
+      url: linkUrl(el.conversationUrl),
+      title: txt(el.title),
+      group: !!el.groupChat,
+      participants,
+      categories: cats,
+      folder: folderFromCategories(cats),
+      inmail: cats.includes("INMAIL"),
+      unread: Number(el.unreadCount) || 0,
+      read: el.read !== false,
+      lastActivityAt: Number(el.lastActivityAt) || 0,
+      createdAt: Number(el.createdAt) || 0,
+      last: msgs[0] || null,
+    };
+    if (disabled.some((f) => /REPLY|SEND_MESSAGE|COMPOSE/.test(f))) out.noReply = true;
+    return out;
+  }
+
+  // ---------- people (pure functions) ----------
+
+  // Picks LinkedIn profile links out of pasted text. Returns { ids, other }: the profile names
+  // or IDs from the links, in order and without repeats, and the text that was not a link.
+  function parseProfileLinks(text) {
+    const s = typeof text === "string" ? text : "";
+    const re = /(^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*linkedin\.com\/(?:mwlite\/)?in\/([^\s\/?#<>()"',;]+)[^\s<>()"',;]*/gi;
+    const ids = [];
+    const other = s.replace(re, (all, before, raw) => {
+      let id = "";
+      try { id = decodeURIComponent(raw.replace(/[.!:]+$/, "")).normalize("NFC"); } catch (e) { return before; }
+      if (id && id.length <= 200 && !/[\s\/?#]/.test(id) && !ids.includes(id)) ids.push(id);
+      return before;
+    });
+    return { ids, other: other.trim() };
+  }
+
+  // What LinkedIn's own "message this person" option allows from here. Returns
+  // { kind: "conversation" | "new" | "blocked", conversationUrn, reason }.
+  //   conversation: there is a conversation with this person; write into it.
+  //   new: a 1st-degree connection with no conversation yet.
+  //   blocked: anyone else. Message requests and InMail are not sent from the Inbox Manager.
+  function composeKind(option, meUrn) {
+    const o = option || {};
+    const type = typeof o.composeOptionType === "string" ? o.composeOptionType : "";
+    const nav = o.composeNavigationContext || {};
+    const m = typeof nav.existingConversationUrn === "string" ? nav.existingConversationUrn.match(/^urn:li:fsd_conversation:([A-Za-z0-9_=+\/-]+)$/) : null;
+    if ((type === "REPLY" || type === "CONNECTION_MESSAGE") && m) return { kind: "conversation", conversationUrn: "urn:li:msg_conversation:(" + meUrn + "," + m[1] + ")", reason: "" };
+    if (type === "CONNECTION_MESSAGE") return { kind: "new", conversationUrn: null, reason: "" };
+    let reason = "Not one of your connections. Message this person from LinkedIn.";
+    if (type === "REPLY") reason = "LinkedIn did not say which conversation to use. Message this person from LinkedIn.";
+    else if (type === "MESSAGE_REQUEST") reason = "Not one of your connections: LinkedIn would deliver this as a message request. Send it from LinkedIn.";
+    else if (/INMAIL|UPSELL/.test(type)) reason = "Not one of your connections: LinkedIn would send this as InMail. Send it from LinkedIn.";
+    return { kind: "blocked", conversationUrn: null, reason };
+  }
+
+  // ---------- sending (pure functions) ----------
+
+  function newOriginToken() {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+  }
+
+  // LinkedIn's website derives the tracking ID from the message's client ID: the same 16 bytes as text.
+  function trackingIdFor(originToken) {
+    const hex = String(originToken).replace(/-/g, "");
+    let out = "";
+    for (let i = 0; i + 1 < hex.length; i += 2) out += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+    return out;
+  }
+
+  // The same request body the LinkedIn website sends for a text message: into an existing
+  // conversation (o.conversationUrn), or as the first message to a connection (o.recipientUrn).
+  function buildSendBody(o) {
+    if (o.recipientUrn) {
+      return JSON.stringify({
+        message: { body: { text: o.text, attributes: [] }, originToken: o.originToken, renderContentUnions: [] },
+        mailboxUrn: o.mailboxUrn,
+        trackingId: trackingIdFor(o.originToken),
+        dedupeByClientGeneratedToken: !!o.dedupe,
+        hostRecipientUrns: [o.recipientUrn],
+      });
+    }
+    return JSON.stringify({
+      message: {
+        body: { text: o.text, attributes: [] },
+        renderContentUnions: [],
+        conversationUrn: o.conversationUrn,
+        originToken: o.originToken,
+      },
+      mailboxUrn: o.mailboxUrn,
+      trackingId: trackingIdFor(o.originToken),
+      dedupeByClientGeneratedToken: !!o.dedupe,
+    });
+  }
+
+  // Keeps only well-formed query IDs for the queries this client uses.
+  function cleanIds(ids) {
+    const clean = {};
+    for (const k of Object.keys(DEFAULT_QUERY_IDS)) {
+      if (ids && typeof ids[k] === "string" && /^[A-Za-z]+\.[0-9a-f]{16,64}$/.test(ids[k])) clean[k] = ids[k];
+    }
+    return clean;
+  }
+
+  // ---------- client ----------
+
+  // options.refreshQueryIds: async () => ({ conversationsByCategory, messages }) with LinkedIn's
+  // current query versions, used once when a request is rejected as out of date.
+  function createClient(transport, options) {
+    const opts = options || {};
+    let meUrn = null;
+    let queryIds = Object.assign({}, DEFAULT_QUERY_IDS);
+
+    async function request(req) {
+      const isSend = req.method === "POST";
+      const isGraphql = req.path.indexOf(GRAPHQL_PATH) === 0;
+      let res;
+      try {
+        res = await transport(req);
+      } catch (e) {
+        const detail = String((e && e.message) || e);
+        if (isSend && !(e && e.notDelivered)) throw new LinkedInError("unconfirmed", MSG.unconfirmed, detail);
+        throw new LinkedInError("no-tab", MSG.noTab, detail);
+      }
+      if (!res || typeof res.status !== "number") {
+        if (isSend) throw new LinkedInError("unconfirmed", MSG.unconfirmed, "No answer from the LinkedIn tab.");
+        throw new LinkedInError("no-tab", MSG.noTab, "No answer from the LinkedIn tab.");
+      }
+      if (res.status === 0) {
+        if (isSend && res.sent === "unknown") throw new LinkedInError("unconfirmed", MSG.unconfirmed, res.error || null);
+        throw new LinkedInError("network", "The request to LinkedIn did not go through. Check your connection, then try again.", res.error || null);
+      }
+      if (res.redirected || res.status === 401) throw new LinkedInError("signed-out", MSG.signedOut);
+      if (res.status === 429 || res.status === 999) throw new LinkedInError("rate-limited", MSG.rateLimited, { status: res.status });
+      if (isSend) {
+        if (res.status === 403) throw new LinkedInError("refused", "LinkedIn refused this message. You may not be able to message this conversation.", { status: 403 });
+        // A server error can arrive after LinkedIn has already stored the message.
+        if (res.status >= 500) throw new LinkedInError("unconfirmed", MSG.unconfirmed, { status: res.status });
+        if (res.status >= 400) throw new LinkedInError("rejected", "LinkedIn did not accept this message (error " + res.status + ").", { status: res.status });
+        try { return JSON.parse(res.text); } catch (e) { return null; } // accepted; the reply is optional
+      }
+      if (res.status === 403) throw new LinkedInError("signed-out", "LinkedIn refused the request. Make sure you are signed in to LinkedIn in Firefox, then try again.", { status: 403 });
+      if (res.status >= 400) {
+        if (isGraphql && res.status < 500) throw new LinkedInError("api-changed", MSG.apiChanged, { status: res.status });
+        const err = new LinkedInError("http", "LinkedIn returned an error (" + res.status + "). Try again in a few minutes.", { status: res.status });
+        err.graphql = isGraphql;
+        throw err;
+      }
+      try {
+        return JSON.parse(res.text);
+      } catch (e) {
+        if (/html/i.test(res.contentType || "") || /^\s*</.test(res.text || "")) throw new LinkedInError("signed-out", MSG.signedOut);
+        throw new LinkedInError("parse", "LinkedIn sent a response the Inbox Manager could not read.");
+      }
+    }
+
+    // Runs a messaging query. If LinkedIn rejects it, looks up LinkedIn's current query version
+    // and tries once more when that version is different from the one just used.
+    async function graphql(kind, variables) {
+      const run = () => request({ path: GRAPHQL_PATH + "?queryId=" + queryIds[kind] + "&variables=" + variables });
+      try {
+        return await run();
+      } catch (e) {
+        const outdated = e.code === "api-changed" || (e.code === "http" && e.graphql);
+        if (!outdated || !opts.refreshQueryIds) throw e;
+        const used = queryIds[kind];
+        let fresh = null;
+        try { fresh = await opts.refreshQueryIds(); } catch (e2) {}
+        queryIds = Object.assign({}, queryIds, cleanIds(fresh));
+        if (!queryIds[kind] || queryIds[kind] === used) { queryIds[kind] = used; throw e; }
+        return run();
+      }
+    }
+
+    async function getMe() {
+      const j = await request({ path: "/voyager/api/me", accept: NORMALIZED });
+      const mini = (Array.isArray(j && j.included) ? j.included : []).find((x) => x && /MiniProfile$/.test(x.$type || ""));
+      let urn = mini && mini.dashEntityUrn;
+      if (!urn && j && j.data && typeof j.data["*miniProfile"] === "string") urn = j.data["*miniProfile"].replace("fs_miniProfile", "fsd_profile");
+      if (typeof urn !== "string" || !urn) throw new LinkedInError("parse", "Could not read your LinkedIn profile ID.");
+      return {
+        urn,
+        first: mini ? mini.firstName || "" : "",
+        last: mini ? mini.lastName || "" : "",
+        publicId: mini ? mini.publicIdentifier || "" : "",
+      };
+    }
+
+    function setMe(urn) { meUrn = urn; }
+    function setQueryIds(ids) { queryIds = Object.assign({}, DEFAULT_QUERY_IDS, cleanIds(ids)); }
+
+    function pickCollection(j) {
+      const d = (j && j.data) || {};
+      const key = Object.keys(d).find((k) => !k.startsWith("_") && d[k] && typeof d[k] === "object");
+      if (!key) {
+        const msg = j && Array.isArray(j.errors) && j.errors[0] && j.errors[0].message;
+        throw new LinkedInError("api-changed", MSG.apiChanged, { message: msg || null });
+      }
+      return d[key];
+    }
+
+    // One page of a folder. Pass { cursor } from the previous page, or nothing for the newest page.
+    async function listConversationsPage(folderId, o) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const folder = FOLDER_BY_ID[folderId];
+      if (!folder) throw new LinkedInError("bad-folder", "Unknown folder: " + folderId);
+      const p = o || {};
+      const count = p.count || 20;
+      let v = "(query:(predicateUnions:List((conversationCategoryPredicate:(category:" + folder.category + ")))),count:" + count + ",mailboxUrn:" + enc(meUrn);
+      v += p.cursor ? ",nextCursor:" + enc(p.cursor) + ")" : ",lastUpdatedBefore:" + (p.before || Date.now()) + ")";
+      const c = pickCollection(await graphql("conversationsByCategory", v));
+      const elements = Array.isArray(c.elements) ? c.elements : [];
+      return {
+        conversations: elements.map((el) => normConversation(el, meUrn)).filter(Boolean),
+        received: elements.length,
+        nextCursor: (c.metadata && typeof c.metadata.nextCursor === "string" && c.metadata.nextCursor) || null,
+      };
+    }
+
+    // Walks a folder from newest to oldest. Stops at `stopBefore` (a timestamp), at `maxPages`,
+    // when the folder ends, or when `shouldStop()` returns true. `ended` tells whether the walk
+    // reached the end of the folder; `oldest` is the oldest activity time it read.
+    async function walkFolder(folderId, o) {
+      const p = o || {};
+      const delay = p.delayMs == null ? 900 : p.delayMs;
+      const limit = Math.min(p.maxPages || MAX_PAGES, MAX_PAGES);
+      const seenCursors = new Set();
+      let cursor = null;
+      let pages = 0;
+      let total = 0;
+      let oldest = Infinity;
+      let ended = false;
+      let stopped = false;
+      for (;;) {
+        if (p.shouldStop && p.shouldStop()) { stopped = true; break; }
+        const page = await listConversationsPage(folderId, { cursor });
+        pages++;
+        total += page.conversations.length;
+        for (const c of page.conversations) if (c.lastActivityAt && c.lastActivityAt < oldest) oldest = c.lastActivityAt;
+        const reachedOld = !!p.stopBefore && page.conversations.some((c) => c.lastActivityAt < p.stopBefore);
+        if (p.onPage) await p.onPage(page.conversations, { pages, total, folderId });
+        if (!page.nextCursor || !page.received || seenCursors.has(page.nextCursor)) { ended = true; break; }
+        if (reachedOld || pages >= limit) break;
+        seenCursors.add(page.nextCursor);
+        cursor = page.nextCursor;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+      return { pages, total, oldest, ended, stopped };
+    }
+
+    async function getMessages(conversationUrn) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const c = pickCollection(await graphql("messages", "(conversationUrn:" + enc(conversationUrn) + ")"));
+      return (Array.isArray(c.elements) ? c.elements : []).map((m) => normMessage(m, meUrn)).sort((a, b) => a.at - b.at);
+    }
+
+    // Sends one text message. Never repeats the request by itself. To repeat a send whose
+    // result is unknown, pass the same originToken with dedupe: true, which is how the LinkedIn
+    // website asks LinkedIn to drop a duplicate.
+    async function post(target, text, o) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const p = o || {};
+      const body = typeof text === "string" ? text.trim() : "";
+      if (!body) throw new LinkedInError("rejected", "Write a message first.");
+      if (body.length > MAX_MESSAGE_LENGTH) throw new LinkedInError("rejected", "LinkedIn messages can be up to " + MAX_MESSAGE_LENGTH.toLocaleString("en-US") + " characters.");
+      const originToken = p.originToken || newOriginToken();
+      const j = await request({
+        method: "POST",
+        path: SEND_PATH,
+        accept: "application/json",
+        contentType: "text/plain;charset=UTF-8",
+        body: buildSendBody(Object.assign({ text: body, originToken, mailboxUrn: meUrn, dedupe: !!p.dedupe }, target)),
+      });
+      const v = (j && j.value && typeof j.value === "object" ? j.value : j) || {};
+      const conv = typeof v.conversationUrn === "string" && CONVERSATION_URN.test(v.conversationUrn) ? v.conversationUrn : target.conversationUrn || null;
+      return { originToken, text: body, urn: v.entityUrn || v.backendUrn || "", at: Number(v.deliveredAt) || Date.now(), conversationUrn: conv };
+    }
+
+    // Into an existing conversation.
+    function sendMessage(conversationUrn, text, o) {
+      if (typeof conversationUrn !== "string" || !CONVERSATION_URN.test(conversationUrn) || /\s/.test(conversationUrn)) return Promise.reject(new LinkedInError("rejected", "This conversation cannot take messages from the Inbox Manager."));
+      return post({ conversationUrn }, text, o);
+    }
+
+    // The first message to a connection you have no conversation with yet.
+    function sendToMember(profileUrn, text, o) {
+      if (typeof profileUrn !== "string" || !PROFILE_URN.test(profileUrn) || profileUrn === meUrn) return Promise.reject(new LinkedInError("rejected", "This person cannot be messaged from the Inbox Manager."));
+      return post({ recipientUrn: profileUrn }, text, o);
+    }
+
+    // Looks up the person behind a profile link (its /in/ name or ID) and asks LinkedIn how a
+    // message to them would be sent. Two read requests; nothing is sent to the person.
+    async function resolveRecipient(id) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const key = typeof id === "string" ? id.trim() : "";
+      if (!key || key.length > 200 || /[\s\/?#]/.test(key)) throw new LinkedInError("not-found", MSG.notFound);
+      let j;
+      try {
+        j = await request({ path: "/voyager/api/identity/dash/profiles?q=memberIdentity&memberIdentity=" + encodeURIComponent(key) + "&decorationId=" + PROFILE_DECORATION, accept: NORMALIZED });
+      } catch (e) {
+        if (e.code === "http" && e.detail && [400, 404, 410].includes(e.detail.status)) throw new LinkedInError("not-found", MSG.notFound);
+        throw e;
+      }
+      const elements = j && j.data && Array.isArray(j.data["*elements"]) ? j.data["*elements"] : [];
+      const urn = elements[0];
+      if (typeof urn !== "string" || !PROFILE_URN.test(urn)) throw new LinkedInError("not-found", MSG.notFound);
+      const prof = (Array.isArray(j.included) ? j.included : []).find((x) => x && x.entityUrn === urn) || {};
+      const first = txt(prof.firstName);
+      const last = txt(prof.lastName);
+      const publicId = typeof prof.publicIdentifier === "string" && prof.publicIdentifier ? prof.publicIdentifier : key;
+      const person = {
+        urn,
+        first,
+        last,
+        name: (first + " " + last).trim() || "LinkedIn member",
+        headline: txt(prof.headline),
+        distance: null,
+        profileUrl: linkUrl("https://www.linkedin.com/in/" + encodeURIComponent(publicId)),
+        photo: null,
+      };
+      if (urn === meUrn) return Object.assign(person, { kind: "blocked", conversationUrn: null, reason: "This is your own profile." });
+      const c = await request({ path: "/voyager/api/voyagerMessagingDashComposeOptions/urn%3Ali%3Afsd_composeOption%3A(" + urn.split(":").pop() + "%2CNON_SELF_PROFILE_VIEW%2CEMPTY_CONTEXT_ENTITY_URN)", accept: NORMALIZED });
+      return Object.assign(person, composeKind((c && c.data) || c, meUrn));
+    }
+
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, resolveRecipient, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+  }
+
+  LIM.linkedin = {
+    createClient, normConversation, normMessage, normParticipant, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind,
+    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, SEND_PATH, LinkedInError,
+  };
+})(window.LIM = window.LIM || {});

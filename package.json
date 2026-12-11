@@ -1,0 +1,16 @@
+{
+  "name": "inbox-manager-for-linkedin",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Firefox extension: search, sort, filter and reply to LinkedIn conversations locally.",
+  "scripts": {
+    "test": "node test/query.test.js && node test/unit.test.js",
+    "test:ui": "python3 test/ui.py",
+    "lint": "web-ext lint --source-dir src",
+    "build": "web-ext build --source-dir src --artifacts-dir dist --overwrite-dest",
+    "start": "web-ext run --source-dir src --start-url https://www.linkedin.com/messaging/"
+  },
+  "devDependencies": {
+    "web-ext": "^10.9.0"
+  }
+}

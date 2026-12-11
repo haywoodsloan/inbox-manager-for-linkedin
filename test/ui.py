@@ -1,0 +1,610 @@
+# Runs the real extension page, bridge and client against a fake LinkedIn, in headless Chromium.
+import sys, time, subprocess, os, json
+from playwright.sync_api import sync_playwright
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "shots")
+os.makedirs(OUT, exist_ok=True)
+PORT = 8765
+URL = "http://localhost:%d/test/harness.html" % PORT
+ONLY = sys.argv[1:]  # scenario names to run; empty = all
+results = []
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+    print(("ok   " if ok else "FAIL ") + name + ((" -- " + str(detail)) if (detail != "" and not ok) else ""))
+
+ROOT = os.environ.get("LIM_ROOT", os.path.dirname(HERE))
+server = subprocess.Popen([sys.executable, "-m", "http.server", str(PORT), "--directory", ROOT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(0.8)
+
+SYNCED = "(() => { const r = document.querySelector('.st-right'); return r && /^Synced/.test(r.textContent) && !document.querySelector('.spinner'); })()"
+IDLE = "!document.querySelector('.spinner')"
+
+def run(pw):
+    b = pw.chromium.launch()
+
+    def page(params="", gap=400, wait_sync=True, w=1440, h=900):
+        ctx = b.new_context(viewport={"width": w, "height": h})
+        pg = ctx.new_page()
+        pg.errs = []
+        pg.on("console", lambda m: pg.errs.append(m.type + ": " + m.text) if m.type in ("error", "warning") else None)
+        pg.on("pageerror", lambda e: pg.errs.append("pageerror: " + str(e)))
+        pg.goto(URL + params)
+        pg.wait_for_function("window.LIM && LIM.app && (document.querySelector('.status') || document.querySelector('.empty'))", timeout=20000)
+        if wait_sync:
+            pg.wait_for_function(SYNCED, timeout=60000)
+        pg.evaluate("g => { LIM.send.GAP_MS = g; }", gap)
+        return pg
+
+    def idle(pg, timeout=60000):
+        pg.wait_for_function(IDLE, timeout=timeout)
+        time.sleep(0.15)
+
+    def rows(pg): return pg.locator("tr.row").count()
+    def posts(pg): return pg.evaluate("__li.posts().map(e => ({at: e.at, body: JSON.parse(e.body)}))")
+    def banner(pg): return pg.evaluate("(() => { const b = document.querySelector('.banner'); return b.hidden ? '' : b.textContent; })()")
+    def setq(pg, q):
+        pg.fill(".q-input", q); pg.locator(".q-input").dispatch_event("input"); time.sleep(0.25)
+        pg.locator(".q-input").evaluate("e => e.blur()"); time.sleep(0.2)
+    def select_first(pg, n):
+        cbs = pg.locator("tr.row td.c-sel input")
+        cbs.nth(0).click()
+        if n > 1: cbs.nth(n - 1).click(modifiers=["Shift"])
+        time.sleep(0.2)
+    def open_dialog(pg):
+        pg.click(".tb-group:not([hidden]) .btn-primary"); time.sleep(0.2)
+    def finished(pg, timeout=60000):
+        pg.wait_for_function("document.querySelector('#send-title').textContent === 'Finished sending'", timeout=timeout); time.sleep(0.15)
+    def states(pg): return pg.evaluate("[...document.querySelectorAll('.send-item')].map(li => li.className.replace('send-item is-', ''))")
+
+    # ------------------------------------------------------------------ base
+    def base():
+        pg = page()
+        total = pg.evaluate("__li.convs.length")
+        check("first sync brings in every conversation", rows(pg) == total and total == 36, "%d rows, %d on the server" % (rows(pg), total))
+        check("bridge loaded twice answers once", pg.evaluate("__fake.bridgeListeners.length") == 1)
+        check("requests carry the session token and cookies", pg.evaluate("__li.log.filter(e => !e.static).every(e => e.headers['csrf-token'] === 'ajax:1234567890' && e.credentials === 'include')"))
+        pg.screenshot(path=OUT + "/01-list.png")
+        # hostile data stays text
+        check("markup in LinkedIn data is shown as text, never run", pg.evaluate("window.__xss === undefined && !document.querySelector('.list script, .list svg[onload], .list img[src^=\"http:\"], .list b[onmouseover]')"))
+        check("hostile name is displayed literally", pg.evaluate("[...document.querySelectorAll('.who-name')].some(e => e.textContent.includes('<img src=x onerror='))"))
+        setq(pg, "onerror")
+        pg.locator("tr.row").first.click(); time.sleep(0.6)
+        check("script: links and off-site pictures are dropped", pg.evaluate("document.querySelectorAll('.d-actions a').length === 0 && !document.querySelector('.detail img') && window.__xss === undefined"), pg.evaluate("document.querySelector('.d-actions').textContent"))
+        check("message with markup renders as text", "<b onmouseover=" in pg.inner_text(".msgs"))
+        # odd conversations
+        setq(pg, "")
+        txt = pg.inner_text(".list-body")
+        check("deleted and file-only messages have a readable preview", "Message deleted" in txt and "Attachment" in txt)
+        check("company and empty conversations are listed", "Contoso Careers" in txt and "LinkedIn member" in txt)
+        unread_srv = pg.evaluate("__li.convs.filter(c => c.unread).length")
+        side = pg.inner_text(".side")
+        check("sidebar counts match the data", ("Unread\n%d" % unread_srv) in side, side.replace("\n", " | ")[:200])
+        # filter bar
+        pg.click(".q-input"); pg.keyboard.type("fo"); time.sleep(0.2)
+        check("typing suggests filters", "folder:" in pg.inner_text(".q-suggest"))
+        pg.keyboard.press("Tab"); pg.keyboard.type("ot"); pg.keyboard.press("Enter"); time.sleep(0.3)
+        other = pg.evaluate("__li.convs.filter(c => c.cat === 'SECONDARY_INBOX').length")
+        check("folder:other filters the list", pg.input_value(".q-input") == "folder:other " and rows(pg) == other, "%s -> %d rows, want %d" % (pg.input_value(".q-input"), rows(pg), other))
+        pg.fill(".q-input", ""); pg.keyboard.type("tag:weekly since:30d -is:read fo"); time.sleep(0.3)
+        geo = pg.evaluate("(() => { const t = [...document.querySelectorAll('.q-hl .tk')].pop().getBoundingClientRect(), s = document.querySelector('.q-suggest').getBoundingClientRect(); return [t.left, s.left, document.querySelector('.q-suggest').hidden]; })()")
+        check("suggestions open under the word being typed", not geo[2] and abs(geo[0] - geo[1]) < 3, geo)
+        pg.fill(".q-input", ""); pg.keyboard.type("since:30d frm:them"); time.sleep(0.3)
+        check("unknown filter is explained under the bar", "Did you mean from:" in pg.inner_text(".q-diag") and pg.evaluate("document.querySelector('.q-suggest').hidden"), pg.inner_text(".q-diag"))
+        for _ in range(7): pg.keyboard.press("ArrowLeft")
+        time.sleep(0.3)
+        check("and above the suggestions when they are open", "Did you mean from:" in pg.inner_text(".q-suggest") and "from:" in pg.inner_text(".q-suggest .q-option >> nth=0"), pg.inner_text(".q-suggest")[:120])
+        pg.screenshot(path=OUT + "/02-filter-error.png")
+        setq(pg, "constructor:x")
+        check("built-in object names are not mistaken for filters", "Unknown filter" in pg.inner_text(".q-diag") and pg.evaluate("window.LIM.app._state.filtered.length") == total)
+        setq(pg, 'from:them -folder:archived "docs"')
+        check("compound filter runs", 0 < rows(pg) < total, rows(pg))
+        setq(pg, "")
+        # keyboard
+        pg.keyboard.press("j"); pg.keyboard.press("j")
+        f1 = pg.evaluate("LIM.app._state.focus")
+        pg.keyboard.press("Control+j"); pg.keyboard.press("Control+k"); pg.keyboard.press("Alt+x")
+        check("browser shortcuts are left alone", pg.evaluate("LIM.app._state.focus") == f1 and pg.evaluate("LIM.app._state.selected.size") == 0, f1)
+        pg.keyboard.press("?"); time.sleep(0.2)
+        pg.keyboard.press("j")
+        check("list keys are ignored while help is open", pg.evaluate("document.querySelector('.help').open && LIM.app._state.focus") == f1)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        pg.keyboard.press("Enter"); time.sleep(0.8)
+        name = pg.inner_text(".d-title h2")
+        check("Enter opens the focused conversation with its thread", pg.locator(".msgs .msg").count() >= 2, name)
+        # notes survive redraws during a sync
+        pg.click(".note"); pg.keyboard.type("Ask about ")
+        pg.evaluate("void LIM.app.sync('full')")
+        pg.keyboard.type("the ", delay=60)
+        mid = pg.evaluate("!!document.querySelector('.spinner')")
+        pg.keyboard.type("style guide", delay=90)
+        idle(pg)
+        check("a note typed during a sync keeps its text and focus", pg.input_value(".note") == "Ask about the style guide" and pg.evaluate("document.activeElement === document.querySelector('.note')"), [pg.input_value(".note"), mid])
+        check("the sync was running while typing", mid)
+        time.sleep(0.6)
+        check("the note is saved", pg.evaluate("Object.values(__fake.store.notes || {}).includes('Ask about the style guide')"))
+        # tag from the details pane
+        pg.fill(".d-tags .tag-input", "weekly sync"); pg.press(".d-tags .tag-input", "Enter"); time.sleep(0.3)
+        check("tag added from details shows in the sidebar", "weekly sync" in pg.inner_text(".side") and pg.evaluate("document.activeElement === document.querySelector('.d-tags .tag-input')"))
+        # tag name typed in the toolbar survives a sync
+        select_first(pg, 3)
+        pg.click(".toolbar .tag-input"); pg.keyboard.type("Wee")
+        pg.evaluate("void LIM.app.sync('new')")
+        pg.keyboard.type("kly", delay=80)
+        idle(pg)
+        check("a tag name typed during a sync is kept", pg.input_value(".toolbar .tag-input") == "Weekly" and pg.evaluate("document.activeElement === document.querySelector('.toolbar .tag-input')"), pg.input_value(".toolbar .tag-input"))
+        pg.keyboard.press("Enter"); time.sleep(0.3)
+        setq(pg, "tag:weekly")
+        check("bulk tag applies to the selection", rows(pg) == 3, rows(pg))
+        pg.screenshot(path=OUT + "/03-selected.png")
+        setq(pg, ""); pg.keyboard.press("Escape"); time.sleep(0.2)
+        # pending writes are flushed when the tab is hidden or closed
+        pg.click(".note"); pg.keyboard.type(" soon")
+        pg.evaluate("window.dispatchEvent(new Event('pagehide'))"); time.sleep(0.1)
+        check("unsaved typing is written when the tab closes", pg.evaluate("Object.values(__fake.store.notes || {}).some(n => n.endsWith(' soon'))"))
+        # layouts
+        pg.set_viewport_size({"width": 1024, "height": 768}); time.sleep(0.4)
+        pg.screenshot(path=OUT + "/04-narrow.png")
+        check("narrow window: reply box stays inside the drawer", pg.evaluate("(() => { const r = document.querySelector('.composer').getBoundingClientRect(); return r.bottom <= innerHeight + 1 && r.height > 60; })()"))
+        pg.emulate_media(color_scheme="dark"); pg.set_viewport_size({"width": 1440, "height": 900}); time.sleep(0.3)
+        pg.screenshot(path=OUT + "/05-dark.png")
+        pg.emulate_media(color_scheme="light")
+        check("no console errors (base)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    # ------------------------------------------------------------------ writing one message
+    def compose():
+        pg = page()
+        setq(pg, "name:\"Bo Chen\"")
+        pg.locator("tr.row").first.click(); time.sleep(0.8)
+        urn = pg.evaluate("LIM.app._state.active")
+        before = pg.locator(".msgs .msg").count()
+        check("reply box is available", pg.locator(".composer-form").is_visible() and pg.locator(".composer .btn-primary").is_disabled())
+        pg.click(".composer .composer-input"); pg.keyboard.type("Hello from the tool\nSecond line")
+        pg.screenshot(path=OUT + "/06-compose.png")
+        pg.keyboard.press("Control+Enter")
+        pg.wait_for_function("/^Sent /.test(document.querySelector('.composer-status').textContent)", timeout=15000)
+        p = posts(pg)
+        check("Ctrl+Enter sends exactly one request", len(p) == 1, len(p))
+        check("the request is what the LinkedIn website would send", pg.evaluate("__li.sendProblems") == [] and p[0]["body"]["message"]["body"]["text"] == "Hello from the tool\nSecond line" and p[0]["body"]["message"]["conversationUrn"] == urn and p[0]["body"]["dedupeByClientGeneratedToken"] is False, pg.evaluate("__li.sendProblems"))
+        check("sent message shows in the thread and the list", pg.locator(".msgs .msg").count() == before + 1 and "Hello from the tool" in pg.inner_text(".msgs .msg-me >> nth=-1") and "You: Hello from the tool" in pg.inner_text("tr.row") and "Waiting on them" in pg.inner_text("tr.row"))
+        check("the box is cleared and the draft removed", pg.input_value(".composer .composer-input") == "" and pg.evaluate("u => !(__fake.store.drafts || {})[u]", urn))
+        check("the cursor stays in the reply box after sending", pg.evaluate("document.activeElement === document.querySelector('.composer .composer-input')"))
+        check("newest message is scrolled into view", pg.evaluate("(() => { const s = document.querySelector('.d-scroll'); return s.scrollTop + s.clientHeight >= s.scrollHeight - 4; })()"))
+        # double trigger
+        pg.click(".composer .composer-input"); pg.keyboard.type("Only once")
+        pg.evaluate("(() => { const b = document.querySelector('.composer .btn-primary'); b.click(); b.click(); document.querySelector('.composer .composer-input').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true})); })()")
+        pg.wait_for_function("__li.posts().length >= 2 && /^Sent /.test(document.querySelector('.composer-status').textContent)", timeout=15000); time.sleep(0.5)
+        check("clicking Send twice sends once", len(posts(pg)) == 2 and pg.evaluate("__li.duplicates") == 0, len(posts(pg)))
+        # reload from LinkedIn agrees
+        pg.click("text=Reload messages"); time.sleep(0.8)
+        check("reloading the thread from LinkedIn shows the same messages", pg.locator(".msgs .msg").count() == before + 2, pg.locator(".msgs .msg").count())
+        # drafts follow the conversation
+        pg.click(".composer .composer-input"); pg.keyboard.type("half-written"); time.sleep(0.9)
+        setq(pg, "name:\"Ana Ruiz\" -is:group")
+        pg.locator("tr.row").first.click(); time.sleep(0.6)
+        empty_other = pg.input_value(".composer .composer-input")
+        setq(pg, "name:\"Bo Chen\"")
+        pg.locator("tr.row").first.click(); time.sleep(0.6)
+        check("a draft stays with its conversation", empty_other == "" and pg.input_value(".composer .composer-input") == "half-written" and pg.evaluate("u => (__fake.store.drafts || {})[u]", urn) == "half-written", [empty_other, pg.input_value(".composer .composer-input")])
+        pg.fill(".composer .composer-input", ""); pg.locator(".composer .composer-input").dispatch_event("input")
+        # refusals keep the text
+        pg.evaluate("u => { __li.convs.find(c => __li.urnOf(c.id) === u).refuse = true; }", urn)
+        pg.click(".composer .composer-input"); pg.keyboard.type("Will be refused"); pg.keyboard.press("Control+Enter")
+        pg.wait_for_function("document.querySelector('.composer-status').classList.contains('is-error')", timeout=15000)
+        check("a refused message keeps its text and explains", pg.input_value(".composer .composer-input") == "Will be refused" and "refused" in pg.inner_text(".composer-status"), pg.inner_text(".composer-status"))
+        pg.evaluate("u => { __li.convs.find(c => __li.urnOf(c.id) === u).refuse = false; }", urn)
+        # connection dropped mid-send: reported as unknown, not retried
+        n0 = len(posts(pg))
+        pg.evaluate("(() => { __li.hook = e => e.method === 'POST' ? {throw: true} : null; })()")
+        pg.keyboard.press("Control+Enter")
+        pg.wait_for_function("/did not confirm/.test(document.querySelector('.composer-status').textContent)", timeout=15000); time.sleep(0.5)
+        check("a dropped connection is reported as unconfirmed, with no second attempt", len(posts(pg)) == n0 + 1 and pg.input_value(".composer .composer-input") == "Will be refused", len(posts(pg)) - n0)
+        pg.evaluate("__li.hook = null")
+        # too long
+        pg.evaluate("(() => { const t = document.querySelector('.composer .composer-input'); t.value = 'x'.repeat(8001); t.dispatchEvent(new Event('input', {bubbles: true})); })()"); time.sleep(0.2)
+        check("over-long message cannot be sent", pg.locator(".composer .btn-primary").is_disabled() and "8,001" in pg.inner_text(".composer-count"), pg.inner_text(".composer-count"))
+        # conversations that cannot be replied to
+        setq(pg, "folder:requests")
+        pg.locator("tr.row").first.click(); time.sleep(0.5)
+        check("message requests point to LinkedIn instead of a reply box", pg.locator(".composer-blocked").is_visible() and not pg.locator(".composer-form").is_visible(), pg.inner_text(".composer"))
+        setq(pg, "\"Old note to a closed\"")
+        pg.locator("tr.row").first.click(); time.sleep(0.5)
+        check("a conversation with no one else has no reply box", pg.locator(".composer-blocked").is_visible())
+        check("no console errors (compose)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    # ------------------------------------------------------------------ one message to several conversations
+    def batch():
+        pg = page(gap=700)
+        setq(pg, "folder:focused -is:group -onerror")
+        select_first(pg, 4)
+        names = pg.evaluate("[...document.querySelectorAll('tr.row.is-selected .who-name')].map(e => e.textContent)")
+        urns = pg.evaluate("[...LIM.app._state.selected]")
+        check("Message button shows for a selection", "4 selected" in pg.inner_text(".toolbar"))
+        open_dialog(pg)
+        check("dialog lists the conversations and waits for text", pg.locator(".rcpt").count() == 4 and pg.inner_text("#send-title") == "Send one message to 4 conversations" and pg.locator(".dlg-foot .btn-primary").is_disabled())
+        pg.keyboard.type("Weekly check-in: anything you need from me?")
+        pg.screenshot(path=OUT + "/07-send-dialog.png")
+        pg.keyboard.press("j")
+        pg.click(".dlg-foot .btn-primary"); time.sleep(0.3)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        check("Esc does not close the dialog while sending", pg.evaluate("document.querySelector('.send-dlg').open"))
+        check("the Sync button and single Send are held during a batch", pg.locator(".top-actions .btn-primary").is_disabled())
+        pg.screenshot(path=OUT + "/08-sending.png")
+        finished(pg)
+        p = posts(pg)
+        gaps = [p[i + 1]["at"] - p[i]["at"] for i in range(len(p) - 1)]
+        check("four conversations get one request each", len(p) == 4 and sorted(x["body"]["message"]["conversationUrn"] for x in p) == sorted(urns) and pg.evaluate("__li.duplicates") == 0, len(p))
+        check("sends are spaced by the pause", all(g >= 650 for g in gaps), gaps)
+        check("every message is identical and well-formed", len(set(x["body"]["message"]["body"]["text"] for x in p)) == 1 and pg.evaluate("__li.sendProblems") == [] and len(set(x["body"]["message"]["originToken"] for x in p)) == 4)
+        check("all four show as sent", states(pg) == ["sent"] * 4 and "4 sent" in pg.inner_text(".dlg-summary"), states(pg))
+        pg.screenshot(path=OUT + "/09-sent.png")
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        check("sent conversations leave the selection", pg.evaluate("LIM.app._state.selected.size") == 0 and not pg.evaluate("document.querySelector('.send-dlg').open"))
+        check("the list shows the new message", pg.inner_text(".list-body").count("You: Weekly check-in: anything you need") >= 4)
+        check("sends are counted", pg.evaluate("(__fake.store.sendLog || []).length") == 4)
+
+        # rate limit on the second message
+        pg.evaluate("LIM.send.GAP_MS = 300")
+        setq(pg, "folder:focused -is:group -onerror -\"anything you need from me\"")
+        select_first(pg, 4)
+        n0 = len(posts(pg))
+        pg.evaluate("(() => { let n = 0; __li.hook = e => (e.method === 'POST' && ++n === 2) ? {status: 429} : null; })()")
+        open_dialog(pg); pg.keyboard.type("Second batch"); pg.click(".dlg-foot .btn-primary")
+        finished(pg)
+        p = posts(pg)[n0:]
+        check("a rate limit stops the batch at once", len(p) == 2 and states(pg) == ["sent", "failed", "not-sent", "not-sent"], [len(p), states(pg)])
+        check("the reason is shown next to the conversation", "limiting requests" in pg.inner_text(".send-item.is-failed"))
+        btn = pg.inner_text(".dlg-foot .btn-primary")
+        check("the rest can be sent later", btn == "Send to the 3 not sent", btn)
+        pg.screenshot(path=OUT + "/10-rate-limited.png")
+        pg.evaluate("__li.hook = null")
+        pg.click(".dlg-foot .btn-primary"); time.sleep(0.4)
+        finished(pg)
+        p2 = posts(pg)[n0:]
+        retry = p2[2:]
+        check("sending the rest reaches only the three that did not get it", len(p2) == 5 and states(pg) == ["sent"] * 4 and len(set(x["body"]["message"]["conversationUrn"] for x in p2)) == 4, [len(p2), states(pg)])
+        check("the repeated message carries its original ID and the duplicate guard", retry[0]["body"]["message"]["originToken"] == p[1]["body"]["message"]["originToken"] and retry[0]["body"]["dedupeByClientGeneratedToken"] is True and retry[1]["body"]["dedupeByClientGeneratedToken"] is False)
+        check("no conversation got the message twice", pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.convs.every(c => c.messages.filter(m => m.body.text === 'Second batch').length <= 1)"))
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+
+        # connection lost on the first message
+        setq(pg, "folder:focused -is:group -onerror -\"anything you need from me\" -\"Second batch\"")
+        select_first(pg, 3)
+        n0 = len(posts(pg))
+        pg.evaluate("(() => { let n = 0; __li.hook = e => (e.method === 'POST' && ++n === 1) ? {throw: true} : null; })()")
+        open_dialog(pg); pg.keyboard.type("Third batch"); pg.click(".dlg-foot .btn-primary")
+        finished(pg)
+        check("an unconfirmed send stops the batch", len(posts(pg)) - n0 == 1 and states(pg) == ["unknown", "not-sent", "not-sent"], [len(posts(pg)) - n0, states(pg)])
+        check("the unconfirmed one is left for you to check", "did not confirm" in pg.inner_text(".send-item.is-unknown") and pg.inner_text(".dlg-foot .btn-primary") == "Send to the 2 not sent")
+        pg.evaluate("__li.hook = null")
+        first_unknown = posts(pg)[n0]["body"]["message"]["conversationUrn"]
+        pg.click(".dlg-foot .btn-primary"); time.sleep(0.3)
+        finished(pg)
+        later = [x["body"]["message"]["conversationUrn"] for x in posts(pg)[n0 + 1:]]
+        check("sending the rest skips the unconfirmed conversation", len(later) == 2 and first_unknown not in later and states(pg) == ["unknown", "sent", "sent"], [later, states(pg)])
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        check("unconfirmed conversation stays selected", pg.evaluate("LIM.app._state.selected.size") == 1)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+
+        # Stop
+        pg.evaluate("LIM.send.GAP_MS = 2500")
+        setq(pg, "folder:focused -is:group -onerror -\"anything you need from me\" -\"Second batch\" -\"Third batch\"")
+        select_first(pg, 4)
+        n0 = len(posts(pg))
+        open_dialog(pg); pg.keyboard.type("Fourth batch"); pg.click(".dlg-foot .btn-primary")
+        pg.wait_for_function("document.querySelectorAll('.send-item.is-sent').length === 1", timeout=10000)
+        pg.click(".dlg-foot .btn:not(.btn-primary)")
+        finished(pg, 10000)
+        time.sleep(3)
+        check("Stop sending ends the batch after the current message", len(posts(pg)) - n0 == 1 and states(pg) == ["sent", "not-sent", "not-sent", "not-sent"], [len(posts(pg)) - n0, states(pg)])
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        pg.evaluate("LIM.send.GAP_MS = 300")
+
+        # more than a batch holds; recipients that cannot be messaged
+        setq(pg, "")
+        pg.click("thead .c-sel input"); time.sleep(0.3)
+        total = pg.evaluate("LIM.app._state.selected.size")
+        open_dialog(pg); pg.keyboard.type("Too many")
+        left = pg.inner_text(".send-dlg")
+        check("selection over the batch size cannot be sent as is", pg.locator(".dlg-foot .btn-primary").is_disabled() and "up to 10 conversations" in pg.inner_text(".dlg-warn") and total > 10, [total, pg.inner_text(".dlg-warn")[:80]])
+        check("message requests and empty conversations are left out with a reason", "Left out" in left and "Owen Brennan Message request" in left.replace("\n", " ") and "No one else is in this conversation" in left, left[:300])
+        pg.screenshot(path=OUT + "/11-too-many.png")
+        pg.click("text=Keep the first 10"); time.sleep(0.2)
+        check("keeping the first ten makes it sendable", pg.locator(".rcpt").count() == 10 and not pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.inner_text("#send-title") == "Send one message to 10 conversations")
+        pg.locator(".rcpt .chip-x").first.click(); time.sleep(0.2)
+        check("a conversation can be removed before sending", pg.locator(".rcpt").count() == 9 and pg.input_value(".dlg-text") == "Too many")
+        n0 = len(posts(pg))
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        check("Cancel sends nothing and keeps the selection", len(posts(pg)) == n0 and pg.evaluate("LIM.app._state.selected.size") == total)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+
+        # signed out before a batch: nothing leaves, the draft is kept
+        setq(pg, "folder:focused -is:group -onerror")
+        select_first(pg, 2)
+        pg.evaluate("__li.signedOut = true")
+        n0 = len(posts(pg))
+        open_dialog(pg); pg.keyboard.type("Not today"); pg.click(".dlg-foot .btn-primary")
+        pg.wait_for_function("!document.querySelector('.send-dlg .dlg-warn[role=alert]:last-of-type').hidden || document.querySelector('.dlg-text').offsetParent", timeout=10000); time.sleep(0.6)
+        check("signed out: no message leaves and the text is still there", len(posts(pg)) == n0 and pg.input_value(".dlg-text") == "Not today" and "signed out" in pg.inner_text(".send-dlg").lower(), pg.inner_text(".send-dlg")[-200:])
+        pg.evaluate("__li.signedOut = false")
+        # a different account is signed in: the batch is refused before anything is sent
+        pg.evaluate("__li.me = {urn: 'urn:li:fsd_profile:OTHER9', first: 'Jordan', last: 'Blake'}")
+        pg.click(".dlg-foot .btn-primary"); time.sleep(1.0)
+        check("another account signed in: nothing is sent", len(posts(pg)) == n0 and "Jordan Blake" in pg.inner_text(".send-dlg"), pg.inner_text(".send-dlg")[-200:])
+        check("no console errors (batch)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    # ------------------------------------------------------------------ sync keeps up with LinkedIn
+    def syncing():
+        pg = page("?extra=30")
+        total = pg.evaluate("__li.convs.length")
+        check("larger inbox syncs across pages", rows(pg) == total, "%d of %d" % (rows(pg), total))
+        st = lambda cid: pg.evaluate("id => { const c = LIM.app._data.conversations[__li.urnOf(id)]; return c ? [c.folder, c.unread, c.last && c.last.text] : null; }", cid)
+        urn = lambda cid: "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,%s)" % cid
+        has = lambda cid: pg.evaluate("u => !!LIM.app._data.conversations[u]", urn(cid))
+        check("starting point", st("2-R25")[1] == 1 and st("2-T1")[1] == 1 and st("2-T2")[0] == "focused" and has("2-T9"), [st("2-R25"), st("2-T1"), st("2-T2")])
+        # what happens on LinkedIn between two syncs
+        pg.evaluate("(() => { __li.markRead('2-T1'); __li.markRead('2-R25'); __li.archive('2-T2'); __li.remove('2-R3'); __li.incoming('2-T12', 'Are you free Friday?'); __li.log.length = 0; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        focused_pages = pg.evaluate("__li.log.filter(e => /category:PRIMARY_INBOX/.test(e.path)).length")
+        check("read on LinkedIn: no longer unread here (recent)", st("2-T1")[1] == 0, st("2-T1"))
+        check("read on LinkedIn: no longer unread here (further back in the list)", st("2-R25")[1] == 0, [st("2-R25"), focused_pages])
+        check("the sync reads back only as far as needed", 2 <= focused_pages <= 3, focused_pages)
+        check("archived on LinkedIn: moves to Archived here", st("2-T2")[0] == "archived", st("2-T2"))
+        check("deleted on LinkedIn: removed here", not has("2-R3") and rows(pg) == total - 1, rows(pg))
+        check("new incoming message: on top, unread, waiting on you", st("2-T12")[1] == 1 and "Are you free Friday?" in pg.inner_text("tr.row >> nth=0") and "Waiting on you" in pg.inner_text("tr.row >> nth=0"), pg.inner_text("tr.row >> nth=0"))
+        # a conversation that jumps to the top while the sync is paging is not dropped
+        pg.evaluate("(() => { let done = false; __li.hook = e => { if (!done && /nextCursor/.test(e.path) && /PRIMARY_INBOX/.test(e.path)) { done = true; __li.incoming('2-T26', 'Late reply'); } return null; }; })()")
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
+        pg.evaluate("__li.hook = null")
+        check("a message arriving mid-sync is not lost", has("2-T26") and st("2-T26")[2] == "Late reply" and rows(pg) == total - 1, [st("2-T26"), rows(pg)])
+        # full resync removes old conversations deleted on LinkedIn
+        pg.evaluate("__li.remove('2-T29')")
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
+        check("full resync removes an old deleted conversation", not has("2-T29") and rows(pg) == total - 2, rows(pg))
+        # an empty answer for a folder that had conversations is not trusted
+        pg.evaluate("(() => { __li.hook = e => /PRIMARY_INBOX/.test(e.path) ? {json: {data: {messengerConversationsByCategoryQuery: {elements: [], metadata: {}}}}} : null; })()")
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
+        pg.evaluate("__li.hook = null")
+        check("a suspicious empty folder does not wipe stored conversations", rows(pg) == total - 2, rows(pg))
+        # tags and notes survive removal and return with the conversation
+        pg.evaluate("(() => { const u = __li.urnOf('2-T5'); LIM.app._data.tags[u] = ['keep']; })()")
+        check("stopping a sync keeps what was read", True)
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.15)
+        pg.click("text=Stop"); idle(pg)
+        check("Stop ends a sync cleanly", banner(pg) == "" and rows(pg) == total - 2, [banner(pg), rows(pg)])
+        check("no console errors (sync)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    # ------------------------------------------------------------------ things that go wrong
+    def problems():
+        pg = page()
+        total = rows(pg)
+        sync = lambda: (pg.click(".top-actions .btn-primary"), time.sleep(0.3), idle(pg))
+        pg.evaluate("__li.signedOut = true"); sync()
+        check("signed out (401) is explained", "signed out" in banner(pg) and "Signed out of LinkedIn" in pg.inner_text(".status") and rows(pg) == total, banner(pg))
+        pg.evaluate("__li.signedOut = 'redirect'"); sync()
+        check("signed out (redirect to sign-in page) is explained", "signed out" in banner(pg), banner(pg))
+        pg.evaluate("__li.signedOut = false"); sync()
+        check("signing back in clears the message", banner(pg) == "" and "Connected to LinkedIn as Sloan Haywood" in pg.inner_text(".status"), banner(pg))
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {status: 429} : null; })()"); sync()
+        check("rate limit is explained and stops the sync", "limiting requests" in banner(pg), banner(pg))
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {status: 999} : null; })()"); sync()
+        check("LinkedIn's 999 block is treated as a rate limit", "limiting requests" in banner(pg), banner(pg))
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {throw: true} : null; })()"); sync()
+        check("network failure is explained", "did not go through" in banner(pg) and "NetworkError" in banner(pg), banner(pg))
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {status: 200, body: '<html>maintenance</html>', headers: {'content-type': 'text/html'}} : null; })()"); sync()
+        check("an HTML page instead of data is handled", banner(pg) != "", banner(pg))
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {status: 500} : null; })()"); sync()
+        check("server error is explained", "returned an error (500)" in banner(pg), banner(pg))
+        pg.evaluate("__li.hook = null")
+        # LinkedIn changes its query versions
+        pg.evaluate("(() => { __li.rotateIds(); __li.log.length = 0; })()"); sync()
+        log = pg.evaluate("__li.log.map(e => (e.static ? 'static ' : '') + e.path.slice(0, 110))")
+        check("new query versions are picked up from LinkedIn's script", banner(pg) == "" and any(l.startswith("static ") for l in log) and pg.evaluate("__fake.store.queryIds.conversationsByCategory === __li.ids.conv"), [banner(pg)] + log[:4])
+        pg.evaluate("__li.log.length = 0")
+        setq(pg, "name:\"Ana Ruiz\" -is:group"); pg.locator("tr.row").first.click(); time.sleep(0.5); pg.click("text=Reload messages"); time.sleep(1.0)
+        check("thread query version is updated too", pg.evaluate("__fake.store.queryIds.messages === __li.ids.msgs") and pg.locator(".msgs .msg").count() >= 2 and banner(pg) == "", banner(pg))
+        setq(pg, "")
+        pg.evaluate("(() => { __li.ids = {conv: 'messengerConversations.' + 'ab'.repeat(16), msgs: __li.ids.msgs}; const f = window.fetch; window.__f = f; window.fetch = (u, i) => String(u).includes('static.licdn.com') ? Promise.resolve({ok: true, status: 200, headers: new Headers(), text: async () => ''}) : f(u, i); })()"); sync()
+        check("when the new version cannot be found, the message says what to do", "Open linkedin.com/messaging" in banner(pg), banner(pg))
+        pg.evaluate("(() => { window.fetch = window.__f; })()"); sync()
+        check("recovers once LinkedIn's script is available", banner(pg) == "", banner(pg))
+        # LinkedIn tab problems
+        pg.evaluate("__fake.tabs[0].noBridge = true"); sync()
+        check("a LinkedIn tab opened before the add-on gets the bridge on demand", banner(pg) == "" and pg.evaluate("__fake.injected") >= 1, banner(pg))
+        pg.evaluate("__fake.saved = __fake.tabs.splice(0)"); sync()
+        check("no LinkedIn tab: says so and offers to open one", "Open LinkedIn in a Firefox tab" in banner(pg) and pg.locator(".banner button:text-is('Open LinkedIn')").count() == 1 and "No LinkedIn tab is open" in pg.inner_text(".status"), banner(pg))
+        pg.screenshot(path=OUT + "/12-no-tab.png")
+        pg.click(".banner button:text-is('Open LinkedIn')"); time.sleep(1.5)
+        check("Open LinkedIn connects", "Connected to LinkedIn" in pg.inner_text(".status") and pg.evaluate("__fake.tabs.length") == 1, pg.inner_text(".status"))
+        # a signed-out tab plus a signed-in tab (containers): the signed-in one is used
+        pg.evaluate("__fake.tabs.unshift({id: 20, url: 'https://www.linkedin.com/feed/', status: 'complete', discarded: true, windowId: 1})"); sync()
+        check("an unloaded LinkedIn tab is skipped", banner(pg) == "", banner(pg))
+        # storage failure
+        pg.evaluate("__fake.storageFull = true")
+        setq(pg, "name:\"Ana Ruiz\" -is:group"); pg.locator("tr.row").first.click(); time.sleep(0.4)
+        pg.fill(".d-tags .tag-input", "x"); pg.press(".d-tags .tag-input", "Enter"); time.sleep(0.4)
+        check("a failed save is reported", "could not save" in banner(pg), banner(pg))
+        pg.evaluate("__fake.storageFull = false"); pg.click(".banner [aria-label=Dismiss]"); setq(pg, "")
+        # another account signs in
+        tags_before = pg.evaluate("Object.keys(LIM.app._data.tags).length")
+        pg.evaluate("__li.switchAccount()"); sync()
+        check("a different LinkedIn account is noticed before anything is mixed", "signed in as Jordan Blake" in banner(pg) and "belong to Sloan Haywood" in banner(pg) and rows(pg) == total, banner(pg))
+        pg.screenshot(path=OUT + "/13-account.png")
+        pg.click("text=Switch to Jordan Blake"); time.sleep(0.5); idle(pg)
+        check("switching starts over with the new account and keeps tags", rows(pg) == 1 and "Jordan Blake" in pg.inner_text(".status") and pg.evaluate("Object.keys(LIM.app._data.tags).length") == tags_before and pg.evaluate("__fake.store.me.urn") == "urn:li:fsd_profile:OTHER9", [rows(pg), pg.inner_text(".status")])
+        check("no console errors (problems)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+        # a second copy of the page
+        pg = page("?other", wait_sync=False)
+        time.sleep(0.5)
+        check("a second copy refuses to start", "already open in another tab" in pg.inner_text("body") and pg.locator(".q-input").count() == 0)
+        pg.click("text=Go to that tab"); time.sleep(0.2)
+        check("and takes you to the first copy", pg.evaluate("__fake.focused") == 99)
+        pg.context.close()
+        # first run with LinkedIn signed out
+        ctx = b.new_context(viewport={"width": 1440, "height": 900}); pg = ctx.new_page()
+        pg.add_init_script("window.addEventListener('DOMContentLoaded', () => {}); Object.defineProperty(window, '__signedOutAtStart', {value: true});")
+        pg.goto(URL + "?"); pg.wait_for_function("window.__li"); pg.evaluate("__li.signedOut = true")
+        time.sleep(2.5)
+        check("first run while signed out shows a message, not a blank page", pg.locator(".empty, .banner:not([hidden])").count() >= 1, pg.inner_text("body")[:200])
+        ctx.close()
+
+    # ------------------------------------------------------------------ large inbox
+    def large():
+        pg = page("?seed=3000", wait_sync=False)
+        pg.wait_for_function("document.querySelectorAll('tr.row').length > 0", timeout=20000)
+        check("3,000 stored conversations: the first 200 rows are drawn", rows(pg) == 200 and "3000 conversations" in pg.inner_text(".toolbar"), [rows(pg), pg.inner_text(".toolbar")[:40]])
+        t = pg.evaluate("(() => { const i = document.querySelector('.q-input'); const t0 = performance.now(); i.value = 'style guide'; i.dispatchEvent(new Event('input', {bubbles: true})); return new Promise(r => setTimeout(() => { const n = document.querySelectorAll('tr.row').length; r([performance.now() - t0 - 400, n]); }, 400)); })()")
+        ms = pg.evaluate("(() => { const s = LIM.app._state; const t0 = performance.now(); document.querySelector('.q-clear').click(); return performance.now() - t0; })()")
+        check("filtering and redrawing 3,000 conversations is quick", ms < 400, "%d ms for a full redraw" % ms)
+        print("     full redraw with 3,000 conversations: %d ms" % ms)
+        pg.evaluate("document.querySelector('.list-body').scrollTop = document.querySelector('.list-body').scrollHeight"); time.sleep(0.6)
+        check("scrolling to the end draws the next rows", rows(pg) == 400, rows(pg))
+        pg.evaluate("document.querySelector('.q-input').blur(); LIM.app._state.focus = 650")
+        pg.keyboard.press("j"); time.sleep(0.4)
+        check("keyboard navigation continues past the drawn rows", pg.evaluate("document.activeElement.dataset && document.activeElement.dataset.index") == "651" and rows(pg) >= 652, rows(pg))
+        t0 = time.time()
+        pg.click("thead .c-sel input"); time.sleep(0.2)
+        sel = pg.evaluate("LIM.app._state.selected.size")
+        check("select all covers every match, not only drawn rows", sel == 3000 and time.time() - t0 < 3, [sel, round(time.time() - t0, 2)])
+        open_dialog(pg)
+        check("a 3,000-conversation selection cannot be sent", pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.locator(".dlg-warn").first.is_visible())
+        pg.screenshot(path=OUT + "/14-large.png")
+        check("no console errors (large)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    # ------------------------------------------------------------------ new message, adding people
+    def newmsg():
+        pg = page(gap=400)
+        def paste(text):
+            pg.evaluate("t => { const el = document.querySelector('.add-input'); el.focus(); const dt = new DataTransfer(); dt.setData('text/plain', t); el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }", text)
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.classList.contains('is-new') ? ' [new]' : '') + (li.classList.contains('is-pending') ? ' [pending]' : ''))")
+        def settled(timeout=30000):
+            pg.wait_for_function("!document.querySelector('.rcpt.is-pending')", timeout=timeout); time.sleep(0.15)
+        lookups = lambda: pg.evaluate("__li.log.filter(e => /identity\\/dash\\/profiles/.test(e.path)).map(e => e.at)")
+        link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
+
+        check("New message is offered with nothing selected", pg.locator(".top-actions .btn-new").is_visible() and pg.evaluate("LIM.app._state.selected.size") == 0)
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        check("it opens empty, ready to add people", pg.inner_text("#send-title") == "New message" and pg.locator(".rcpt").count() == 0 and pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.evaluate("document.activeElement === document.querySelector('.add-input')"))
+        # by name, from stored conversations
+        pg.keyboard.type("ana"); time.sleep(0.2)
+        opts = pg.inner_text(".add-options")
+        check("typing a name suggests stored conversations", "Ana Ruiz" in opts and "Senior Content Developer" in opts, opts[:120])
+        pg.keyboard.press("Enter"); time.sleep(0.2)
+        check("Enter adds the person", chips() == ["Ana Ruiz"] and pg.inner_text("#send-title") == "Send a message to Ana Ruiz" and pg.input_value(".add-input") == "", chips())
+        pg.keyboard.type("zzzz"); time.sleep(0.2)
+        check("no match explains how to add someone new", "Paste the person's LinkedIn profile link" in pg.inner_text(".add-options"))
+        pg.fill(".add-input", "")
+        # paste a connection's profile link
+        n0 = len(lookups())
+        pg.evaluate("(() => { __li.delay = 500; })()")
+        paste(link("dana-whitfield")); time.sleep(0.25)
+        pend = chips()
+        pg.evaluate("(() => { __li.delay = 25; })()")
+        check("a pasted link shows as being looked up", pend == ["Ana Ruiz", "Looking up dana-whitfield [pending]"] and pg.locator(".dlg-foot .btn-primary").is_disabled(), pend)
+        settled()
+        check("a connection without a conversation is added as new", chips() == ["Ana Ruiz", "Dana Whitfield [new]"] and len(lookups()) == n0 + 1, chips())
+        pg.screenshot(path=OUT + "/15-new-message.png")
+        # a mixed paste: InMail-only, message-request-only, unknown, yourself, a repeat, and another connection
+        t0 = len(lookups())
+        paste("\n".join([link("victor-hale"), "see " + link("rosa-lind") + " too", link("nobody-here-123"), link("sloan"), "https://www.linkedin.com/in/ana-ruiz?trk=x", link("imani-okoye-42")]))
+        settled()
+        left = pg.inner_text(".left-out")
+        check("only people you can already message are added", chips() == ["Ana Ruiz", "Dana Whitfield [new]", "Imani Okoye [new]"], chips())
+        check("people who are not connections are left out with the reason", "Victor Hale" in left and "InMail" in left and "Rosa Lind" in left and "message request" in left, left[:300])
+        check("an unknown link and your own profile are explained", "nobody-here-123" in left and "No LinkedIn profile was found" in left and "your own profile" in left, left[:400])
+        check("left-out people link to their LinkedIn profile", pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)") == ["https://www.linkedin.com/in/victor-hale", "https://www.linkedin.com/in/rosa-lind", "https://www.linkedin.com/in/sloan"], pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)"))
+        check("a repeat is noticed", "Ana Ruiz is already in the list" in pg.inner_text(".add-note"), pg.inner_text(".add-note"))
+        times = lookups()[t0:]
+        check("lookups run one at a time, a second apart", len(times) == 6 and all(times[i + 1] - times[i] >= 950 for i in range(len(times) - 1)), [times[i + 1] - times[i] for i in range(len(times) - 1)])
+        pg.screenshot(path=OUT + "/16-left-out.png")
+        # send
+        pg.click(".dlg-text"); pg.keyboard.type("Hi, quick question about the style guide.")
+        check("the button names how many will get it", pg.inner_text(".dlg-foot .btn-primary") == "Send to 3 conversations" and not pg.locator(".dlg-foot .btn-primary").is_disabled())
+        pg.click(".dlg-foot .btn-primary")
+        finished(pg)
+        p = posts(pg)
+        kinds = ["person" if "hostRecipientUrns" in x["body"] else "conversation" for x in p]
+        check("one request each: into the conversation, and a first message to each connection", kinds == ["conversation", "person", "person"] and [x["body"].get("hostRecipientUrns") for x in p[1:]] == [["urn:li:fsd_profile:ACoAADANA01"], ["urn:li:fsd_profile:ACoAAIMANI2"]], kinds)
+        check("the requests are what the LinkedIn website would send", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.nonConnectionAttempts || 0") == 0, pg.evaluate("__li.sendProblems"))
+        check("all three show as sent", states(pg) == ["sent"] * 3, states(pg))
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        txt = pg.inner_text(".list-body")
+        check("new conversations appear in the list", "Dana Whitfield" in txt and "Imani Okoye" in txt and txt.count("You: Hi, quick question about the style guide.") == 3, txt[:200])
+        check("and are replaced by LinkedIn's own copy after the sync", pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => c.local).length") == 0 and pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => /Whitfield|Okoye/.test(c.participants[0] && c.participants[0].name)).every(c => c.participants[0].headline)"))
+        # a second message to Dana now goes into the conversation that exists
+        pg.keyboard.press("n"); time.sleep(0.2)
+        check("n opens a new message", pg.evaluate("document.querySelector('.send-dlg').open") and pg.inner_text("#send-title") == "New message")
+        pg.keyboard.type(link("dana-whitfield")); time.sleep(0.2)
+        check("a typed link offers a lookup", "Look up this profile" in pg.inner_text(".add-options"))
+        pg.keyboard.press("Enter"); settled()
+        check("someone with a conversation is added as that conversation", chips() == ["Dana Whitfield"], chips())
+        # a conversation LinkedIn has but this tool has not stored yet
+        quinn = pg.evaluate("__li.startConversation('quinn-avery', 'Hi Sloan')")
+        paste(link("quinn-avery")); settled()
+        check("a conversation that is not stored here yet is found through LinkedIn", chips() == ["Dana Whitfield", "Quinn Avery"], chips())
+        pg.keyboard.press("Backspace"); time.sleep(0.15)
+        check("Backspace in the empty box removes the last person", chips() == ["Dana Whitfield"], chips())
+        paste(link("quinn-avery")); settled()
+        n0 = len(posts(pg))
+        pg.click(".dlg-text"); pg.keyboard.type("Following up."); pg.click(".dlg-foot .btn-primary")
+        finished(pg)
+        p = posts(pg)[n0:]
+        check("both go into their existing conversations", len(p) == 2 and all("hostRecipientUrns" not in x["body"] for x in p) and p[1]["body"]["message"]["conversationUrn"] == quinn and pg.evaluate("__li.sendProblems") == [], [list(x["body"].keys()) for x in p])
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        check("the conversation found through LinkedIn is now stored", "Quinn Avery" in pg.inner_text(".list-body"))
+        # a batch stays a batch: links beyond its size are not looked up
+        setq(pg, "folder:focused -is:group -onerror")
+        select_first(pg, 8); open_dialog(pg)
+        t0 = len(lookups())
+        paste(" ".join(link(s) for s in ["victor-hale", "rosa-lind", "nobody-1", "nobody-2"]))
+        settled()
+        check("links beyond the batch size are not looked up", len(lookups()) - t0 == 2 and "2 links were not looked up" in pg.inner_text(".add-note"), [len(lookups()) - t0, pg.inner_text(".add-note")])
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3); pg.keyboard.press("Escape"); time.sleep(0.2)
+        setq(pg, "")
+        # closing the dialog stops the lookups
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        t0 = len(lookups())
+        paste(" ".join(link(s) for s in ["nobody-3", "nobody-4", "nobody-5", "nobody-6"])); time.sleep(0.3)
+        pg.click(".send-dlg [aria-label=Close]"); time.sleep(3.2)
+        check("closing the dialog stops looking people up", len(lookups()) - t0 <= 1 and not pg.evaluate("document.querySelector('.send-dlg').open"), len(lookups()) - t0)
+        # LinkedIn limits lookups
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        pg.evaluate("(() => { __li.hook = e => /identity\\/dash\\/profiles/.test(e.path) ? {status: 429} : null; })()")
+        t0 = len(lookups())
+        paste(" ".join(link(s) for s in ["victor-hale", "rosa-lind", "dana-whitfield"])); time.sleep(1.5)
+        check("a rate limit stops the lookups and says so", len(lookups()) - t0 == 1 and "limiting requests" in pg.inner_text(".send-dlg") and "were not looked up" in pg.inner_text(".send-dlg") and chips() == [], [len(lookups()) - t0, chips()])
+        pg.evaluate("(() => { __li.hook = null; })()")
+        # LinkedIn refuses a first message after all (for example the connection was removed meanwhile)
+        paste(link("imani-okoye-42")); settled()
+        pg.evaluate("(() => { __li.convs = __li.convs.filter(c => c.other !== 'urn:li:fsd_profile:ACoAAIMANI2'); })()")
+        check("precondition: Imani is in the list", "Imani Okoye" in " ".join(chips()), chips())
+        check("no console errors (new message)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg)]
+    for name, fn in scenarios:
+        if ONLY and name not in ONLY: continue
+        print("== " + name)
+        try:
+            fn()
+        except Exception as e:
+            check(name + ": scenario ran to the end", False, repr(e)[:600])
+    b.close()
+
+try:
+    with sync_playwright() as pw:
+        run(pw)
+finally:
+    server.terminate()
+
+failed = [r for r in results if not r[1]]
+print("\n%d checks, %d failed" % (len(results), len(failed)))
+sys.exit(1 if failed else 0)

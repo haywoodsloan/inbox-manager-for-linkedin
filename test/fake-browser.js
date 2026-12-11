@@ -1,0 +1,410 @@
+// Test doubles: Firefox's `browser` API, and a fake LinkedIn that answers at the network level
+// (window.fetch) with responses shaped like the real ones. People and messages are made up.
+// The real bridge.js, env.js and app run unchanged on top of this.
+(function () {
+  const params = new URLSearchParams(location.search);
+  const NOW = Date.now();
+  const H = 3600000, D = 86400000;
+  const TOKEN = "ajax:1234567890";
+  document.cookie = 'JSESSIONID="' + TOKEN + '"; path=/';
+  document.cookie = "liap=true; path=/";
+
+  const li = (window.__li = {
+    me: { urn: "urn:li:fsd_profile:ME000", first: "Sloan", last: "Haywood" },
+    ids: { conv: "messengerConversations.cee0648f17e09c88a360194008a806c5", msgs: "messengerMessages.b88ffdf26effae7a346a4df9ee0e764c" },
+    log: [],          // every request: { method, path, body, headers, at }
+    delay: 25,
+    signedOut: false, // true: 401; "redirect": sign-in page
+    hook: null,       // (entry) => { status, json, body } | { throw: true } | null
+    sendProblems: [], // anything about a send request that the real LinkedIn website would not have sent
+    duplicates: 0,
+    convs: [],
+  });
+
+  const people = [
+    ["Ana", "Ruiz", "Senior Content Developer at Microsoft", "DISTANCE_1"],
+    ["Bo", "Chen", "Technical Writer II, Azure", "DISTANCE_1"],
+    ["Priya", "Natarajan", "Content Designer at Microsoft", "DISTANCE_2"],
+    ["Marcus", "Okafor", "Programmer Writer, Windows", "DISTANCE_1"],
+    ["Lena", "Vogel", "Knowledge Engineer", "DISTANCE_2"],
+    ["Tomás", "Ibáñez", "UX Writer", "DISTANCE_3"],
+    ["Grace", "Kim", "Senior Technical Editor", "DISTANCE_1"],
+    ["Owen", "Brennan", "Recruiter at Contoso Staffing", "OUT_OF_NETWORK"],
+    ["Fatima", "Haddad", "Principal Content Developer", "DISTANCE_1"],
+    ["Jonas", "Lindqvist", "Content Strategist", "DISTANCE_2"],
+    ["Mei", "Takahashi", "Documentation Engineer", "DISTANCE_1"],
+    ["Rafael", "Costa", "Senior Content Designer, Copilot", "DISTANCE_2"],
+    ["Hannah", "Weiss", "Technical Writer (contract)", "DISTANCE_1"],
+    ["Kwame", "Mensah", "Developer Advocate", "DISTANCE_2"],
+    ["Sofia", "Rossi", "Content Developer, Fabric", "DISTANCE_1"],
+    ["Daniel", "Park", "Program Manager, Docs", "DISTANCE_1"],
+    ["Aisha", "Bello", "Technical Writer", "DISTANCE_2"],
+    ["Liam", "Murphy", "Editor, Microsoft Learn", "DISTANCE_1"],
+    ["Yuki", "Sato", "Content Designer II", "DISTANCE_2"],
+    ["Elena", "Petrova", "Senior Programmer Writer", "DISTANCE_1"],
+    ["Noah", "Fischer", "Knowledge Manager", "DISTANCE_3"],
+    ["Chloé", "Martin", "Technical Writer, Dynamics", "DISTANCE_1"],
+    ["Ravi", "Iyer", "Content Developer", "DISTANCE_2"],
+    ["Zoe", "Adams", "Senior Technical Writer", "DISTANCE_1"],
+    ["Mateo", "Silva", "Docs PM", "DISTANCE_2"],
+    ["Ingrid", "Nilsen", "Content Designer", "DISTANCE_1"],
+    ["Samuel", "Osei", "Technical Editor", "DISTANCE_2"],
+    ["Clara", "Dubois", "UX Content Strategist", "DISTANCE_1"],
+    ["Ethan", "Wright", "Writer, Xbox", "DISTANCE_3"],
+    ["Nadia", "Rahman", "Senior Content Developer", "DISTANCE_1"],
+  ];
+  const texts = [
+    "Thanks for reaching out! Happy to compare notes on the docs migration next week.",
+    "Could you send me the style guide link you mentioned?",
+    "Sounds good, let's sync Thursday.",
+    "I left a few comments on the PR, mostly terminology.",
+    "Are you going to the writers' meetup this month?",
+    "Here's the budget review draft for the content plan.",
+    "Appreciate it. I'll get back to you after the release.",
+    "Weekly check-in: anything blocking the API reference work?",
+  ];
+
+  function member(p, urn, extra) {
+    return {
+      hostIdentityUrn: urn,
+      participantType: { member: Object.assign({
+        firstName: { text: p[0] }, lastName: { text: p[1] }, headline: { text: p[2] }, distance: p[3],
+        profileUrl: "https://www.linkedin.com/in/" + p[0].toLowerCase() + "-" + p[1].toLowerCase(), profilePicture: null,
+      }, extra || {}) },
+    };
+  }
+  const meP = () => member([li.me.first, li.me.last, "Technical Writer", "SELF"], li.me.urn);
+
+  let msgSeq = 0;
+  function msg(conv, fromMe, text, at, o) {
+    const x = o || {};
+    return {
+      entityUrn: "urn:li:msg_message:(" + li.me.urn + ",m" + msgSeq++ + ")",
+      deliveredAt: at,
+      body: { text },
+      messageBodyRenderFormat: x.format || "DEFAULT",
+      sender: { hostIdentityUrn: fromMe ? li.me.urn : conv.other },
+      actor: fromMe ? meP() : conv.otherP,
+      renderContent: x.renderContent || [],
+      originToken: x.originToken || null,
+    };
+  }
+
+  function addConv(o) {
+    const c = Object.assign({ cat: "PRIMARY_INBOX", unread: 0, messages: [], extraCats: [], owner: li.me.urn }, o);
+    li.convs.push(c);
+    return c;
+  }
+
+  people.forEach((p, i) => {
+    const urnOther = "urn:li:fsd_profile:P" + i;
+    const cat = i % 9 === 4 ? "SECONDARY_INBOX" : i % 11 === 6 ? "ARCHIVE" : i === 7 ? "MESSAGE_REQUEST_PENDING" : "PRIMARY_INBOX";
+    const last = NOW - (i * 7 + (i % 3)) * H - i * i * 0.4 * D;
+    const c = addConv({ id: "2-T" + i, other: urnOther, otherP: member(p, urnOther), cat, created: last - (2 + (i % 5)) * D, extraCats: i === 8 ? ["INMAIL"] : [] });
+    const n = 2 + (i % 4);
+    for (let k = 0; k < n; k++) {
+      const fromMe = (k + n + Math.floor(i / 2)) % 2 === 1;
+      c.messages.push(msg(c, fromMe, texts[(i + k) % texts.length], c.created + (k * (last - c.created)) / Math.max(1, n - 1)));
+    }
+    if (i === 3) c.messages.push(msg(c, false, "Message request accepted", last + 1000, { format: "SYSTEM" }));
+    c.unread = i % 6 === 1 ? 1 : 0;
+  });
+  // a group conversation
+  const g = addConv({ id: "2-G1", other: "urn:li:fsd_profile:P0", otherP: member(people[0], "urn:li:fsd_profile:P0"), created: NOW - 9 * D, group: true });
+  g.messages = [msg(g, true, "Kicking off the weekly docs sync thread.", NOW - 9 * D), msg(g, false, "Weekly check-in: release notes are in review.", NOW - 26 * H)];
+  // hostile data: markup in names, script links, pictures from elsewhere
+  const evil = member(['<img src=x onerror="window.__xss=1">', "<script>window.__xss=2</script>", '"><svg onload=window.__xss=3>', "DISTANCE_2"], "urn:li:fsd_profile:EVIL", {
+    profileUrl: "javascript:window.__xss=4",
+    profilePicture: { rootUrl: "http://evil.example/track/", artifacts: [{ width: 100, fileIdentifyingUrlPathSegment: "pixel.png" }] },
+  });
+  const x1 = addConv({ id: "2-X1", other: "urn:li:fsd_profile:EVIL", otherP: evil, created: NOW - 200 * D, url: "javascript:window.__xss=5" });
+  x1.messages = [msg(x1, false, '<b onmouseover="window.__xss=6">hello</b> <script>window.__xss=7</script>', NOW - 199 * D)];
+  // a company page (sponsored InMail)
+  const org = { hostIdentityUrn: "urn:li:fsd_company:1", participantType: { organization: { name: { text: "Contoso Careers" }, tagline: { text: "Hiring writers" }, pageUrl: "https://www.linkedin.com/company/contoso/", logo: null } } };
+  const x2 = addConv({ id: "2-X2", other: "urn:li:fsd_company:1", otherP: org, cat: "SECONDARY_INBOX", created: NOW - 40 * D, extraCats: ["INMAIL"] });
+  x2.messages = [msg(x2, false, "We have an opening you may like.", NOW - 40 * D)];
+  // nobody else left in the conversation
+  const x3 = addConv({ id: "2-X3", other: null, otherP: null, cat: "ARCHIVE", created: NOW - 300 * D, alone: true });
+  x3.messages = [msg(x3, true, "Old note to a closed account.", NOW - 300 * D)];
+  // newest message was deleted; newest message is a file only
+  const x4 = addConv({ id: "2-X4", other: "urn:li:fsd_profile:P5", otherP: member(people[5], "urn:li:fsd_profile:P5"), created: NOW - 90 * D });
+  x4.messages = [msg(x4, false, "First", NOW - 90 * D), msg(x4, false, "", NOW - 89 * D, { format: "RECALLED" })];
+  const x5 = addConv({ id: "2-X5", other: "urn:li:fsd_profile:P6", otherP: member(people[6], "urn:li:fsd_profile:P6"), created: NOW - 95 * D });
+  x5.messages = [msg(x5, true, "", NOW - 94 * D, { renderContent: [{ file: { name: "plan.pdf" } }] })];
+
+  // extra recent conversations, so folders span several pages (?extra=N)
+  for (let k = 0; k < Number(params.get("extra") || 0); k++) {
+    const p = people[(k * 7) % people.length];
+    const r = addConv({ id: "2-R" + k, other: "urn:li:fsd_profile:R" + k, otherP: member([p[0], p[1] + " R" + k, p[2], p[3]], "urn:li:fsd_profile:R" + k), created: NOW - 40 * D });
+    r.messages = [msg(r, k % 2 === 0, texts[k % texts.length], NOW - (k + 1) * 20 * H)];
+    r.unread = k === 25 ? 1 : 0;
+  }
+
+  // People who have no conversation with you yet.
+  const strangers = [
+    { slug: "dana-whitfield", urn: "urn:li:fsd_profile:ACoAADANA01", p: ["Dana", "Whitfield", "Technical Writer, Surface", "DISTANCE_1"] },
+    { slug: "imani-okoye-42", urn: "urn:li:fsd_profile:ACoAAIMANI2", p: ["Imani", "Okoye", "Content Developer", "DISTANCE_1"] },
+    { slug: "quinn-avery", urn: "urn:li:fsd_profile:ACoAAQUINN3", p: ["Quinn", "Avery", "Editor", "DISTANCE_1"] },
+    { slug: "victor-hale", urn: "urn:li:fsd_profile:ACoAAVICT_4", p: ["Victor", "Hale", "Staff Writer at Fabrikam", "DISTANCE_2"] },
+    { slug: "rosa-lind", urn: "urn:li:fsd_profile:ACoAAROSA-5", p: ["Rosa", "Lind", "Technical Writer", "DISTANCE_3"], option: "MESSAGE_REQUEST" },
+  ];
+  function directory() {
+    const list = people.map((p, i) => ({ slug: (p[0] + "-" + p[1]).toLowerCase(), urn: "urn:li:fsd_profile:P" + i, p }));
+    return list.concat(strangers, [{ slug: "sloan", urn: li.me.urn, p: [li.me.first, li.me.last, "Technical Writer", "SELF"] }]);
+  }
+  const personBy = (key) => directory().find((d) => d.slug === String(key).toLowerCase() || d.urn.split(":").pop() === key || d.urn === key) || null;
+  const directWith = (urn) => li.convs.find((c) => !c.group && !c.alone && c.other === urn && c.owner === li.me.urn) || null;
+  li.startConversation = (slug, text) => {
+    const d = personBy(slug);
+    const c = addConv({ id: "2-N" + li.convs.length, other: d.urn, otherP: member(d.p, d.urn), created: Date.now() });
+    c.messages = [msg(c, false, text || "Hello", Date.now())];
+    return urnOf(c);
+  };
+
+  const lastOf = (c) => c.messages.slice().sort((a, b) => b.deliveredAt - a.deliveredAt)[0];
+  const urnOf = (c) => "urn:li:msg_conversation:(" + c.owner + "," + c.id + ")";
+
+  function element(c) {
+    const parts = c.group ? [meP(), member(people[0], "urn:li:fsd_profile:P0"), member(people[1], "urn:li:fsd_profile:P1"), member(people[2], "urn:li:fsd_profile:P2")]
+      : c.alone ? [meP()] : [c.otherP, meP()];
+    const lastMsg = lastOf(c);
+    return {
+      entityUrn: urnOf(c),
+      conversationUrl: c.url || "https://www.linkedin.com/messaging/thread/" + c.id + "/",
+      title: c.group ? { text: "Docs writers weekly" } : null,
+      groupChat: !!c.group,
+      conversationParticipants: parts,
+      categories: ["INBOX", c.cat].concat(c.extraCats),
+      unreadCount: c.unread,
+      read: !c.unread,
+      lastActivityAt: lastMsg.deliveredAt,
+      createdAt: c.created,
+      disabledFeatures: [{ disabledFeature: "ADD_PARTICIPANT" }, { disabledFeature: "RENAMED_CONVERSATION" }].concat(c.noReply ? [{ disabledFeature: "REPLY" }] : []),
+      messages: { elements: [lastMsg] },
+    };
+  }
+
+  // ---- helpers for tests to change what "LinkedIn" has ----
+  const find = (id) => li.convs.find((c) => c.id === id);
+  li.find = find;
+  li.urnOf = (id) => urnOf(find(id));
+  li.archive = (id) => { find(id).cat = "ARCHIVE"; };
+  li.remove = (id) => { li.convs = li.convs.filter((c) => c.id !== id); };
+  li.markRead = (id) => { find(id).unread = 0; };
+  li.incoming = (id, text) => { const c = find(id); c.messages.push(msg(c, false, text, Date.now())); c.unread = 1; };
+  li.rotateIds = () => { li.ids = { conv: "messengerConversations." + "1f".repeat(16), msgs: "messengerMessages." + "2e".repeat(16) }; };
+  li.switchAccount = () => {
+    li.me = { urn: "urn:li:fsd_profile:OTHER9", first: "Jordan", last: "Blake" };
+    li.convs = [];
+    const c = addConv({ id: "2-J1", other: "urn:li:fsd_profile:P2", otherP: member(people[2], "urn:li:fsd_profile:P2"), created: NOW - 2 * D });
+    c.messages = [msg(c, false, "Hello Jordan", NOW - D)];
+  };
+  li.posts = () => li.log.filter((e) => e.method === "POST");
+
+  // ---- the fake API ----
+  const reply = (r) => {
+    const status = r.status || 200;
+    const body = r.json !== undefined ? JSON.stringify(r.json) : r.body || "";
+    return { status, ok: status >= 200 && status < 300, redirected: !!r.redirected, url: r.url || "", headers: new Headers(r.headers || { "content-type": r.json !== undefined ? "application/json" : "text/plain" }), text: async () => body };
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const cursors = {};
+
+  function conversationsResponse(vars) {
+    const cat = (vars.match(/category:([A-Z_]+)/) || [])[1];
+    const cursor = (vars.match(/nextCursor:([^,)]+)/) || [])[1];
+    const list = li.convs.filter((c) => c.cat === cat && c.owner === li.me.urn).map(element).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    const start = cursor ? cursors[decodeURIComponent(cursor)] || 0 : 0;
+    const slice = list.slice(start, start + 20);
+    let next = null;
+    if (start + 20 < list.length) { next = "CUR(" + cat + ")," + (start + 20) + "=="; cursors[next] = start + 20; }
+    return { data: { messengerConversationsByCategoryQuery: { elements: slice, metadata: { nextCursor: next } } } };
+  }
+
+  function createMessage(entry) {
+    const bad = (why) => { li.sendProblems.push(why); return reply({ status: 400, json: { message: why } }); };
+    const hd = entry.headers;
+    if (hd["content-type"] !== "text/plain;charset=UTF-8") li.sendProblems.push("content-type " + hd["content-type"]);
+    if (hd.accept !== "application/json") li.sendProblems.push("accept " + hd.accept);
+    let b;
+    try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
+    const keys = (o) => Object.keys(o || {}).join(",");
+    const toPerson = Array.isArray(b.hostRecipientUrns);
+    if (toPerson) {
+      if (keys(b) !== "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken,hostRecipientUrns") return bad("top-level keys: " + keys(b));
+      if (keys(b.message) !== "body,originToken,renderContentUnions") return bad("message keys: " + keys(b.message));
+      if (b.hostRecipientUrns.length !== 1 || !/^urn:li:fsd_profile:[A-Za-z0-9_-]+$/.test(b.hostRecipientUrns[0])) return bad("recipients");
+    } else {
+      if (keys(b) !== "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken") return bad("top-level keys: " + keys(b));
+      if (keys(b.message) !== "body,renderContentUnions,conversationUrn,originToken") return bad("message keys: " + keys(b.message));
+    }
+    if (keys(b.message.body) !== "text,attributes" || typeof b.message.body.text !== "string" || !b.message.body.text) return bad("message body");
+    if (!Array.isArray(b.message.body.attributes) || !Array.isArray(b.message.renderContentUnions)) return bad("arrays");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(b.message.originToken)) return bad("originToken");
+    const hex = b.message.originToken.replace(/-/g, "");
+    let tracking = "";
+    for (let i = 0; i < 32; i += 2) tracking += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+    if (b.trackingId !== tracking) return bad("trackingId does not match originToken");
+    if (typeof b.dedupeByClientGeneratedToken !== "boolean") return bad("dedupe flag");
+    if (b.mailboxUrn !== li.me.urn) return reply({ status: 403, json: { message: "mailbox does not belong to the signed-in member" } });
+    let c;
+    if (toPerson) {
+      const d = personBy(b.hostRecipientUrns[0]);
+      if (!d) return reply({ status: 404, json: {} });
+      // LinkedIn only takes a plain first message for a connection.
+      if (d.p[3] !== "DISTANCE_1") { li.nonConnectionAttempts = (li.nonConnectionAttempts || 0) + 1; return reply({ status: 403, json: { message: "not a connection" } }); }
+      c = directWith(d.urn) || addConv({ id: "2-N" + li.convs.length, other: d.urn, otherP: member(d.p, d.urn), created: Date.now() });
+    } else {
+      c = li.convs.find((x) => urnOf(x) === b.message.conversationUrn);
+    }
+    if (!c) return reply({ status: 404, json: {} });
+    if (c.refuse) return reply({ status: 403, json: {} });
+    const existing = c.messages.find((m) => m.originToken === b.message.originToken);
+    if (existing && b.dedupeByClientGeneratedToken) return reply({ json: { value: { entityUrn: existing.entityUrn, deliveredAt: existing.deliveredAt, originToken: existing.originToken } } });
+    if (existing) li.duplicates++;
+    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken });
+    c.messages.push(m);
+    return reply({ json: { value: { entityUrn: m.entityUrn, deliveredAt: m.deliveredAt, originToken: m.originToken, conversationUrn: urnOf(c) } } });
+  }
+
+  async function linkedIn(u, init) {
+    const headers = {};
+    Object.keys(init.headers || {}).forEach((k) => { headers[k.toLowerCase()] = init.headers[k]; });
+    const entry = { method: (init.method || "GET").toUpperCase(), path: u.pathname + u.search, body: init.body == null ? null : init.body, headers, at: Date.now(), credentials: init.credentials };
+    li.log.push(entry);
+    await wait(li.delay);
+    if (li.hook) {
+      const r = li.hook(entry);
+      if (r && r.throw) throw new TypeError("NetworkError when attempting to fetch resource.");
+      if (r) return reply(r);
+    }
+    if (li.signedOut === "redirect") return reply({ status: 200, redirected: true, url: location.origin + "/uas/login", body: "<!DOCTYPE html><html><body>Sign in</body></html>", headers: { "content-type": "text/html" } });
+    if (li.signedOut) return reply({ status: 401, json: {} });
+    if (headers["csrf-token"] !== TOKEN || entry.credentials !== "include") return reply({ status: 403, body: "CSRF check failed" });
+    if (u.pathname === "/voyager/api/me") {
+      return reply({ json: { data: { "*miniProfile": li.me.urn.replace("fsd_profile", "fs_miniProfile") }, included: [{ $type: "com.linkedin.voyager.identity.shared.MiniProfile", dashEntityUrn: li.me.urn, firstName: li.me.first, lastName: li.me.last, publicIdentifier: "sloan" }] } });
+    }
+    if (u.pathname === "/voyager/api/identity/dash/profiles" && u.searchParams.get("q") === "memberIdentity") {
+      const d = personBy(u.searchParams.get("memberIdentity") || "");
+      if (!d) return reply({ json: { data: { "*elements": [] }, included: [] } });
+      return reply({ json: { data: { "*elements": [d.urn] }, included: [{ $type: "com.linkedin.voyager.dash.identity.profile.Position", entityUrn: "urn:li:fsd_profilePosition:1" }, { $type: "com.linkedin.voyager.dash.identity.profile.Profile", entityUrn: d.urn, firstName: d.p[0], lastName: d.p[1], headline: d.p[2], publicIdentifier: d.slug }] } });
+    }
+    if (u.pathname.indexOf("/voyager/api/voyagerMessagingDashComposeOptions/") === 0) {
+      const m = decodeURIComponent(u.pathname).match(/fsd_composeOption:\(([^,]+),NON_SELF_PROFILE_VIEW,EMPTY_CONTEXT_ENTITY_URN\)$/);
+      const d = m && personBy(m[1]);
+      if (!d) return reply({ status: 404, json: {} });
+      const existing = directWith(d.urn);
+      const type = existing ? "REPLY" : d.option || (d.p[3] === "DISTANCE_1" ? "CONNECTION_MESSAGE" : "PREMIUM_INMAIL");
+      return reply({ json: { data: { composeOptionType: type, composeNavigationContext: { existingConversationUrn: existing ? "urn:li:fsd_conversation:" + existing.id : null, paidInMail: type === "PREMIUM_INMAIL", recipientUrns: [d.urn] } }, included: [] } });
+    }
+    if (u.pathname === "/voyager/api/voyagerMessagingGraphQL/graphql") {
+      const qid = u.searchParams.get("queryId") || "";
+      const rawVars = entry.path.split("variables=")[1] || "";
+      const vars = decodeURIComponent(rawVars);
+      if (qid === li.ids.conv) {
+        if (vars.indexOf("mailboxUrn:" + li.me.urn) < 0) return reply({ status: 403, json: {} });
+        return reply({ json: conversationsResponse(rawVars) });
+      }
+      if (qid === li.ids.msgs) {
+        const c = li.convs.find((x) => vars === "(conversationUrn:" + urnOf(x) + ")");
+        return reply({ json: { data: { messengerMessagesBySyncToken: { elements: c ? c.messages.slice().reverse() : [] } } } });
+      }
+      return reply({ status: 400, json: { message: "Unknown queryId" } });
+    }
+    if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerMessages" && u.searchParams.get("action") === "createMessage" && entry.method === "POST") return createMessage(entry);
+    return reply({ status: 404, json: {} });
+  }
+
+  // LinkedIn's script, which names each query next to its current ID.
+  const SDK = "https://static.licdn.com/aero-v1/sc/h/fakesdk0000000000000000";
+  const sdkText = () => 'var a=1;os=Fa(!0,{kind:"query",id:"' + li.ids.conv + '",typeName:"com.linkedin.d1fb",name:"find-conversations-by-category-v2"}),ws=Fa(!0,{kind:"query",id:"' + li.ids.msgs + '",typeName:"com.linkedin.c38c",name:"sync-messages"})';
+  const realEntries = performance.getEntriesByType.bind(performance);
+  performance.getEntriesByType = (type) => (type === "resource" ? realEntries(type).concat([{ name: SDK }]) : realEntries(type));
+
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (url, init) => {
+    const u = new URL(url, location.origin);
+    if (u.origin === location.origin && u.pathname.startsWith("/voyager/api/")) return linkedIn(u, init || {});
+    if (u.hostname === "static.licdn.com") { li.log.push({ method: "GET", path: u.href, static: true, at: Date.now(), headers: {} }); return reply({ body: u.href === SDK ? sdkText() : "" }); }
+    return realFetch(url, init);
+  };
+
+  // ---- Firefox's extension API ----
+  const APP_URL = "moz-extension://fake-id/app/app.html";
+  const store = {};
+  const storageListeners = [];
+  const fake = (window.__fake = {
+    tabs: [{ id: 7, url: "https://www.linkedin.com/messaging/", status: "complete", active: false, windowId: 1 }],
+    otherApp: params.has("other"),
+    bridgeListeners: [],
+    store,
+    injected: 0,
+    focused: null,
+  });
+
+  // A large inbox already in storage, so drawing and filtering can be timed without a long sync.
+  const seed = Number(params.get("seed") || 0);
+  if (seed) {
+    const conversations = {};
+    for (let i = 0; i < seed; i++) {
+      const p = people[i % people.length];
+      const urn = "urn:li:msg_conversation:(" + li.me.urn + ",2-S" + i + ")";
+      const at = NOW - i * 37 * 60000;
+      conversations[urn] = {
+        urn, url: "https://www.linkedin.com/messaging/thread/2-S" + i + "/", title: "", group: false,
+        participants: [{ urn: "urn:li:fsd_profile:S" + i, first: p[0], last: p[1] + " " + i, name: p[0] + " " + p[1] + " " + i, headline: p[2], distance: p[3], profileUrl: null, photo: null }],
+        categories: ["INBOX", "PRIMARY_INBOX"], folder: i % 7 === 3 ? "other" : "focused", inmail: false, unread: i % 9 === 0 ? 1 : 0, read: i % 9 !== 0,
+        lastActivityAt: at, createdAt: at - D,
+        last: { urn: "m" + i, at, text: texts[i % texts.length], subject: "", system: false, fromMe: i % 2 === 0, senderUrn: "", senderName: p[0], attachments: 0 },
+      };
+    }
+    store.conversations = conversations;
+    store.me = { urn: li.me.urn, first: li.me.first, last: li.me.last, publicId: "sloan" };
+    store.sync = { lastSyncAt: NOW - 60000, folders: {} };
+  }
+
+  window.browser = {
+    runtime: {
+      id: "linkedin-inbox-manager@local",
+      getURL: (p) => "moz-extension://fake-id/" + p,
+      onMessage: { addListener: (fn) => fake.bridgeListeners.push(fn) },
+    },
+    tabs: {
+      query: async (q) => {
+        let list = fake.tabs.concat(fake.otherApp ? [{ id: 99, url: APP_URL + "#x", windowId: 2 }] : []).concat([{ id: 1, url: APP_URL, windowId: 1 }]);
+        if (q && q.url) list = list.filter((t) => /^https:\/\/www\.linkedin\.com\//.test(t.url));
+        return JSON.parse(JSON.stringify(list));
+      },
+      getCurrent: async () => ({ id: 1, url: APP_URL, windowId: 1 }),
+      sendMessage: async (id, msg) => {
+        const tab = fake.tabs.find((t) => t.id === id);
+        if (!tab || tab.noBridge) throw new Error("Could not establish connection. Receiving end does not exist.");
+        const copy = JSON.parse(JSON.stringify(msg));
+        let answer;
+        for (const fn of fake.bridgeListeners) {
+          const r = fn(copy, { id: "linkedin-inbox-manager@local" });
+          if (r !== undefined && answer === undefined) answer = r;
+        }
+        const out = await answer;
+        return out === undefined ? undefined : JSON.parse(JSON.stringify(out));
+      },
+      executeScript: async (id) => { fake.injected++; const tab = fake.tabs.find((t) => t.id === id); if (!tab) throw new Error("No tab with id " + id); tab.noBridge = false; return []; },
+      create: async (o) => { const t = { id: 8, url: o.url, status: "complete", windowId: 1 }; fake.tabs.push(t); return t; },
+      get: async (id) => { const t = fake.tabs.find((x) => x.id === id); if (!t) throw new Error("No tab"); return t; },
+      update: async (id) => { fake.focused = id; return {}; },
+    },
+    windows: { update: async () => ({}) },
+    storage: {
+      local: {
+        get: async (keys) => { const out = {}; (Array.isArray(keys) ? keys : [keys]).forEach((k) => { if (k in store) out[k] = JSON.parse(JSON.stringify(store[k])); }); return out; },
+        set: async (obj) => {
+          if (fake.storageFull) throw new Error("QuotaExceededError");
+          const changes = {};
+          for (const k of Object.keys(obj)) { changes[k] = { newValue: obj[k] }; store[k] = JSON.parse(JSON.stringify(obj[k])); }
+          storageListeners.forEach((fn) => fn(changes, "local"));
+        },
+      },
+      onChanged: { addListener: (fn) => storageListeners.push(fn) },
+    },
+  };
+})();

@@ -1,0 +1,1614 @@
+// Inbox Manager: the page you open from the toolbar button.
+(function (LIM) {
+  "use strict";
+
+  const { h, clear, highlightInto, avatar, relTime, fullTime } = LIM.dom;
+  const Q = LIM.query;
+  const L = LIM.linkedin;
+  const SEND = LIM.send;
+  const env = LIM.env;
+
+  const store = LIM.store.createStore(env.storageArea, {
+    onError: (e, key) => showError(new L.LinkedInError("storage", "Firefox could not save your " + key + ". Free up disk space, then make the change again.", String((e && e.message) || e))),
+  });
+  const D = store.data;
+  const client = L.createClient(env.transport, {
+    // Called when LinkedIn rejects a query as out of date.
+    refreshQueryIds: async () => {
+      const found = env.discoverQueryIds ? await env.discoverQueryIds() : null;
+      if (found && Object.keys(found).length) D.queryIds = Object.assign({}, D.queryIds, found);
+      return found;
+    },
+  });
+
+  const PAGE = 200;                          // rows drawn at a time
+  const OVERLAP_MS = 6 * 3600000;            // how far before the last sync a new sync starts
+  const UNREAD_LOOKBACK_MS = 60 * 86400000;  // unread conversations newer than this are re-read on every sync
+  const SEND_LOG_MAX = 500;
+
+  const FOLDER_LABEL = Object.fromEntries(L.FOLDERS.map((f) => [f.id, f.label]));
+  const DEGREE_LABEL = { 1: "1st-degree connection", 2: "2nd-degree connection", 3: "3rd-degree or outside your network" };
+  const SORTS = [
+    { id: "activity-desc", label: "Latest activity first" },
+    { id: "activity-asc", label: "Oldest activity first" },
+    { id: "name-asc", label: "Name, A to Z" },
+    { id: "name-desc", label: "Name, Z to A" },
+    { id: "created-desc", label: "Recently started" },
+    { id: "unread", label: "Unread first" },
+  ];
+  const VIEWS = [
+    { label: "All conversations", query: "" },
+    { label: "Unread", query: "is:unread" },
+    { label: "Waiting on you", query: "from:them" },
+    { label: "Waiting on them", query: "from:me" },
+    { label: "Group conversations", query: "is:group" },
+  ];
+
+  const S = {
+    parsed: null,
+    filtered: [],
+    selected: new Set(),
+    active: null,
+    focus: -1,
+    anchor: null,
+    limit: PAGE,
+    listKey: "",
+    conn: { state: "unknown", text: "Checking for a LinkedIn tab" },
+    busy: null,
+    progress: "",
+    stopRequested: false,
+    error: null,
+    views: new Map(),
+    suggest: null,
+    suggestIndex: 0,
+    threadState: {},
+    sendState: {},
+    batch: null,
+    lastListRender: 0,
+  };
+
+  const els = {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isUnread = (c) => c.unread > 0 || c.read === false;
+  const fullName = (me) => ((me && (me.first + " " + me.last).trim()) || "another account");
+
+  // Redraws `el` only when `sig` differs from the last time, so text you have selected and
+  // the scroll position stay put while a sync is running.
+  function paint(el, sig, build) {
+    if (el.__sig === sig) return;
+    el.__sig = sig;
+    clear(el);
+    build(el);
+  }
+
+  // ---------- derived data ----------
+
+  function view(conv) {
+    let v = S.views.get(conv.urn);
+    if (v) return v;
+    const thread = D.threads[conv.urn];
+    const tags = D.tags[conv.urn] || [];
+    const note = D.notes[conv.urn] || "";
+    let lastHuman = conv.last && !conv.last.system ? conv.last : null;
+    if (thread && Array.isArray(thread.messages) && thread.messages.length) {
+      const human = thread.messages.filter((m) => !m.system);
+      const latest = human[human.length - 1];
+      if (latest && (!lastHuman || latest.at >= lastHuman.at)) lastHuman = latest;
+    }
+    const p0 = conv.participants[0] || null;
+    const displayName = conv.title || conv.participants.map((p) => p.name).join(", ") || "LinkedIn member";
+    const names = Q.norm(conv.participants.map((p) => p.name).join(" | ") + " | " + conv.title);
+    const parts = [
+      names,
+      Q.norm(conv.participants.map((p) => p.headline).join(" | ")),
+      Q.norm(conv.last ? conv.last.text : ""),
+      Q.norm(tags.join(" | ")),
+      Q.norm(note),
+    ];
+    if (thread && Array.isArray(thread.messages)) parts.push(Q.norm(thread.messages.map((m) => m.text).join("\n")));
+    const deg = p0 && p0.distance ? { DISTANCE_1: 1, DISTANCE_2: 2, DISTANCE_3: 3, OUT_OF_NETWORK: 3 }[p0.distance] || null : null;
+    v = {
+      blob: parts.join("\n"),
+      names,
+      status: lastHuman ? (lastHuman.fromMe ? "them" : "you") : null,
+      tags,
+      hasNote: !!note.trim(),
+      hasThread: !!thread,
+      degree: deg,
+      displayName,
+      primary: p0,
+      lastHuman,
+    };
+    S.views.set(conv.urn, v);
+    return v;
+  }
+
+  function invalidate(urn) {
+    if (urn) S.views.delete(urn);
+    else S.views.clear();
+  }
+
+  function allTags() {
+    const counts = new Map();
+    for (const urn of Object.keys(D.tags)) {
+      if (!D.conversations[urn]) continue;
+      for (const t of D.tags[urn]) counts.set(t, (counts.get(t) || 0) + 1);
+    }
+    return Array.from(counts, ([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function queryCtx() { return { tags: allTags().map((t) => t.name), now: Date.now() }; }
+
+  function sortList(list) {
+    const key = D.prefs.sort || "activity-desc";
+    const name = (c) => view(c).displayName.toLowerCase();
+    const cmp = {
+      "activity-desc": (a, b) => b.lastActivityAt - a.lastActivityAt,
+      "activity-asc": (a, b) => a.lastActivityAt - b.lastActivityAt,
+      "name-asc": (a, b) => name(a).localeCompare(name(b)),
+      "name-desc": (a, b) => name(b).localeCompare(name(a)),
+      "created-desc": (a, b) => b.createdAt - a.createdAt,
+      unread: (a, b) => isUnread(b) - isUnread(a) || b.lastActivityAt - a.lastActivityAt,
+    }[key] || ((a, b) => b.lastActivityAt - a.lastActivityAt);
+    return list.sort(cmp);
+  }
+
+  function applyFilter() {
+    S.parsed = Q.parse(D.prefs.query || "", queryCtx());
+    const pred = Q.compile(S.parsed, view);
+    S.filtered = sortList(Object.values(D.conversations).filter(pred));
+    const key = (D.prefs.query || "") + "\n" + (D.prefs.sort || "");
+    if (key !== S.listKey) { S.listKey = key; S.limit = PAGE; }
+    if (S.focus >= S.filtered.length) S.focus = S.filtered.length - 1;
+    for (const urn of Array.from(S.selected)) if (!D.conversations[urn]) S.selected.delete(urn);
+    if (S.active && !D.conversations[S.active]) S.active = null;
+  }
+
+  function countFor(query) {
+    const parsed = Q.parse(query, queryCtx());
+    if (parsed.errors.length) return 0;
+    const pred = Q.compile(parsed, view);
+    let n = 0;
+    for (const c of Object.values(D.conversations)) if (pred(c)) n++;
+    return n;
+  }
+
+  // ---------- shell ----------
+
+  function icon(name) {
+    const paths = {
+      search: "M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.3 4.3-1.4 1.4-4.3-4.3A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z",
+      sync: "M12 4a8 8 0 0 1 7.4 5H17v2h6V5h-2v2.3A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8Zm8 8a8 8 0 0 1-15.4 3H7v-2H1v6h2v-2.3A10 10 0 0 0 22 12h-2Z",
+      external: "M14 3h7v7h-2V6.4l-8.3 8.3-1.4-1.4L17.6 5H14V3ZM5 5h6v2H5v12h12v-6h2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
+      close: "M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5Z",
+      menu: "M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z",
+      send: "M3 20.5 21.5 12 3 3.5v6.6l11 1.9-11 1.9v6.6Z",
+    };
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "icon");
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", paths[name]);
+    svg.appendChild(p);
+    return svg;
+  }
+
+  function buildShell(root) {
+    els.side = h("nav", { class: "side", "aria-label": "Saved filters" });
+    els.qhl = h("div", { class: "q-hl", "aria-hidden": "true" });
+    els.qmeasure = h("span", { class: "q-hl q-measure", "aria-hidden": "true" });
+    els.qinput = h("input", {
+      class: "q-input",
+      type: "text",
+      spellcheck: "false",
+      autocomplete: "off",
+      "aria-label": "Filter conversations",
+      "aria-autocomplete": "list",
+      "aria-controls": "q-suggest",
+      "aria-describedby": "q-diag",
+      placeholder: "Search names and messages, or type folder:, from:, tag:, since:",
+    });
+    els.qfield = h("div", { class: "q-field" }, els.qhl, els.qmeasure, els.qinput);
+    els.qclear = h("button", { class: "q-clear", type: "button", title: "Clear filter", "aria-label": "Clear filter" }, icon("close"));
+    els.qbar = h("div", { class: "q-bar" }, h("span", { class: "q-icon" }, icon("search")), els.qfield, els.qclear);
+    els.qdiag = h("div", { class: "q-diag", id: "q-diag", "aria-live": "polite" });
+    els.suggest = h("ul", { class: "q-suggest", id: "q-suggest", role: "listbox", hidden: true });
+    els.syncBtn = h("button", { class: "btn btn-primary", type: "button" }, icon("sync"), h("span", { text: "Sync" }));
+    els.syncMenu = buildSyncMenu();
+    els.helpBtn = h("button", { class: "btn btn-quiet", type: "button", title: "Filters and shortcuts (?)" }, "Filter help");
+    els.newBtn = h("button", { class: "btn btn-new", type: "button", title: "New message (n)", "aria-label": "New message", onclick: () => openSendDialog(false) }, icon("send"), h("span", { text: "New message" }));
+    els.sideToggle = h("button", { class: "btn btn-quiet side-toggle", type: "button", "aria-label": "Show saved filters" }, icon("menu"));
+    els.top = h("header", { class: "top" },
+      els.sideToggle,
+      h("div", { class: "q-wrap" }, els.qbar, els.qdiag, els.suggest),
+      h("div", { class: "top-actions" }, els.newBtn, els.helpBtn, els.syncBtn, els.syncMenu));
+
+    els.banner = h("div", { class: "banner", role: "alert", hidden: true });
+    els.toolbar = buildToolbar();
+    els.listBody = h("div", { class: "list-body" });
+    els.list = h("main", { class: "list", "aria-label": "Conversations" }, els.banner, els.toolbar, els.listBody);
+    els.detail = h("section", { class: "detail", "aria-label": "Conversation details" });
+    els.status = h("footer", { class: "status" });
+    els.help = buildHelp();
+    els.sendDlg = buildSendDialog();
+
+    root.appendChild(h("div", { class: "app" }, els.side, els.top, els.list, els.detail, els.status));
+    root.appendChild(els.help);
+    root.appendChild(els.sendDlg);
+  }
+
+  function buildSyncMenu() {
+    const details = h("details", { class: "menu" });
+    const summary = h("summary", { class: "btn btn-quiet", "aria-label": "More sync options" }, "More");
+    const panel = h("div", { class: "menu-panel" });
+    const item = (label, desc, fn) => h("button", { class: "menu-item", type: "button", onclick: () => { details.open = false; fn(); } },
+      h("span", { class: "menu-label", text: label }), h("span", { class: "menu-desc", text: desc }));
+    panel.append(
+      item("Sync new activity", "Reads conversations that changed since the last sync.", () => sync("new")),
+      item("Full resync", "Reads every conversation in the folders below again. Picks up old conversations you archived or deleted on LinkedIn.", () => sync("full")),
+      item("Download message text", "Fetches each thread so search covers whole conversations. One request every 1.5 seconds.", () => downloadThreads()),
+      h("div", { class: "menu-sep" }),
+      h("div", { class: "menu-head", text: "Folders to sync" }));
+    for (const f of L.FOLDERS) {
+      const cb = h("input", { type: "checkbox", checked: (D.prefs.syncFolders || []).includes(f.id) });
+      cb.addEventListener("change", () => {
+        const set = new Set(D.prefs.syncFolders || []);
+        if (cb.checked) set.add(f.id); else set.delete(f.id);
+        D.prefs.syncFolders = L.FOLDERS.map((x) => x.id).filter((id) => set.has(id));
+        store.save("prefs");
+      });
+      panel.append(h("label", { class: "menu-check" }, cb, f.label));
+    }
+    details.append(summary, panel);
+    // Close the menu when the click lands anywhere else.
+    document.addEventListener("click", (ev) => { if (details.open && !details.contains(ev.target)) details.open = false; });
+    return details;
+  }
+
+  function buildHelp() {
+    const dlg = h("dialog", { class: "help", "aria-labelledby": "help-title" });
+    const rows = Object.keys(Q.KEYS).map((k) => {
+      const spec = Q.KEYS[k];
+      let ex;
+      if (spec.values === "date") ex = k + ":7d";
+      else if (spec.values && typeof spec.values === "object") ex = Object.keys(spec.values).map((v) => k + ":" + v).join("  ");
+      else ex = k === "tag" ? 'tag:weekly  tag:"design review"' : 'name:"Ana Ruiz"';
+      return h("tr", {}, h("td", {}, h("code", { text: ex })), h("td", { text: spec.help }));
+    });
+    const keys = [
+      ["/", "Focus the filter"],
+      ["j or ↓", "Next conversation"],
+      ["k or ↑", "Previous conversation"],
+      ["Enter", "Open the conversation"],
+      ["x", "Select or unselect"],
+      ["n", "New message"],
+      ["Ctrl+Enter", "Send the message you are writing"],
+      ["Esc", "Close suggestions or leave the filter. In the list: clear the selection, then close the details"],
+    ].map(([k, d]) => h("tr", {}, h("td", {}, h("kbd", { text: k })), h("td", { text: d })));
+    dlg.append(
+      h("div", { class: "help-head" }, h("h2", { id: "help-title", text: "Filters and shortcuts" }),
+        h("button", { class: "btn btn-quiet", type: "button", onclick: () => dlg.close(), "aria-label": "Close" }, icon("close"))),
+      h("p", { text: "Combine words and filters. Every part has to match. Put - in front of any part to exclude it, and quotes around phrases." }),
+      h("p", { class: "help-example" }, h("code", { text: 'folder:focused from:them since:30d -tag:done "budget"' })),
+      h("table", {}, h("tbody", {}, rows)),
+      h("h3", { text: "Keyboard" }),
+      h("table", {}, h("tbody", {}, keys)));
+    return dlg;
+  }
+
+  // ---------- sidebar ----------
+
+  function renderSide() {
+    const q = (D.prefs.query || "").trim();
+    const item = (label, query, count, extraClass) => {
+      const active = q === query;
+      return h("li", {}, h("button", {
+        class: "side-item" + (active ? " is-active" : "") + (extraClass ? " " + extraClass : ""),
+        type: "button",
+        "aria-current": active ? "true" : null,
+        title: query ? "Filter: " + query + " (Shift-click adds it to the current filter)" : "Show everything",
+        onclick: (ev) => {
+          if (ev.shiftKey && query) setQuery(((D.prefs.query || "").trim() + " " + query).trim());
+          else setQuery(query);
+          document.body.classList.remove("side-open");
+        },
+      }, h("span", { class: "side-label", text: label }), h("span", { class: "side-count", text: String(count) })));
+    };
+    const total = Object.keys(D.conversations).length;
+    clear(els.side).append(
+      h("div", { class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }, "{ }"), h("span", { class: "brand-name", text: "Inbox Manager" })),
+      h("h2", { class: "side-head", text: "Views" }),
+      h("ul", { class: "side-list" }, VIEWS.map((v) => item(v.label, v.query, v.query ? countFor(v.query) : total))),
+      h("h2", { class: "side-head", text: "Folders" }),
+      h("ul", { class: "side-list" }, L.FOLDERS.filter((f) => f.id !== "spam" || countFor("folder:spam")).map((f) => item(f.label, "folder:" + f.id, countFor("folder:" + f.id)))));
+    const tags = allTags();
+    els.side.append(h("h2", { class: "side-head", text: "Tags" }));
+    if (tags.length) {
+      els.side.append(h("ul", { class: "side-list" }, tags.map((t) => item(t.name, "tag:" + (/[\s"]/.test(t.name) ? '"' + t.name.replace(/"/g, "") + '"' : t.name), t.count, "side-tag"))));
+    } else {
+      els.side.append(h("p", { class: "side-empty", text: "Tag a conversation to group it here, for example everyone you check in with each week." }));
+    }
+  }
+
+  // ---------- filter bar ----------
+
+  function setQuery(q, opts) {
+    D.prefs.query = q;
+    store.save("prefs", 400);
+    if (!opts || !opts.keepInput) els.qinput.value = q;
+    renderQueryHighlight();
+    closeSuggest();
+    refresh();
+  }
+
+  function renderQueryHighlight() {
+    const q = els.qinput.value;
+    const parsed = Q.parse(q, queryCtx());
+    clear(els.qhl);
+    for (const t of parsed.tokens) {
+      const diag = t.diag ? " tk-" + t.diag.level : "";
+      if (t.type === "ws") { els.qhl.append(t.raw); continue; }
+      const wrap = h("span", { class: "tk" + diag });
+      if (t.neg) wrap.append(h("span", { class: "tk-neg", text: "-" }));
+      if (t.type === "filter") {
+        wrap.append(h("span", { class: "tk-key", text: q.slice(t.keyStart, t.keyEnd) }), h("span", { class: "tk-colon", text: ":" }), h("span", { class: "tk-val", text: q.slice(t.valueStart, t.valueEnd) }));
+      } else if (t.type === "phrase") {
+        wrap.append(h("span", { class: "tk-phrase", text: q.slice(t.start + (t.neg ? 1 : 0), t.end) }));
+      } else {
+        wrap.append(h("span", { class: "tk-term", text: q.slice(t.start + (t.neg ? 1 : 0), t.end) }));
+      }
+      els.qhl.append(wrap);
+    }
+    els.qhl.append(" ");
+    syncScroll();
+    els.qbar.classList.toggle("has-error", parsed.errors.length > 0);
+    els.qclear.hidden = !q;
+    renderDiag();
+  }
+
+  function syncScroll() { els.qhl.style.transform = "translateX(" + -els.qinput.scrollLeft + "px)"; }
+
+  function renderDiag() {
+    const q = els.qinput.value;
+    const caret = els.qinput.selectionStart || 0;
+    const parsed = Q.parse(q, queryCtx());
+    let d = document.activeElement === els.qinput ? Q.describe(q, caret, queryCtx()) : null;
+    if (!d && parsed.errors.length) d = { level: "error", text: parsed.errors[0].diag.message };
+    clear(els.qdiag);
+    els.qdiag.className = "q-diag" + (d ? " is-" + d.level : "") + (S.suggest ? " is-covered" : "");
+    if (d) els.qdiag.append(h("span", { class: "q-diag-text", text: d.text }));
+  }
+
+  // Width of `s` as the filter bar draws it, measured with the bar's own font settings.
+  function textWidth(s) {
+    els.qmeasure.textContent = s;
+    return els.qmeasure.getBoundingClientRect().width;
+  }
+
+  function openSuggest() {
+    const q = els.qinput.value;
+    const caret = els.qinput.selectionStart || 0;
+    const s = Q.suggest(q, caret, queryCtx());
+    if (!s || !s.items.length) { closeSuggest(); return; }
+    S.suggest = s;
+    S.suggestIndex = Math.min(S.suggestIndex, Math.min(s.items.length, 12) - 1);
+    clear(els.suggest);
+    // Like an editor's quick fix: the problem with the current token sits above the options.
+    const d = Q.describe(q, caret, queryCtx());
+    if (d && d.level !== "info") els.suggest.append(h("li", { class: "q-option-diag is-" + d.level, role: "presentation", text: d.text }));
+    s.items.slice(0, 12).forEach((it, i) => {
+      const li = h("li", {
+        id: "sugg-" + i,
+        role: "option",
+        class: "q-option" + (i === S.suggestIndex ? " is-active" : ""),
+        "aria-selected": i === S.suggestIndex ? "true" : "false",
+        onmousedown: (ev) => { ev.preventDefault(); acceptSuggest(i); },
+      }, h("span", { class: "q-option-label", text: it.label }), h("span", { class: "q-option-detail", text: it.detail }));
+      els.suggest.append(li);
+    });
+    const x = els.qfield.offsetLeft + textWidth(q.slice(0, s.from)) - els.qinput.scrollLeft;
+    els.suggest.style.left = Math.max(0, Math.min(x, els.qbar.clientWidth - 280)) + "px";
+    els.suggest.hidden = false;
+    els.qdiag.classList.add("is-covered");
+    els.qinput.setAttribute("aria-expanded", "true");
+    els.qinput.setAttribute("aria-activedescendant", "sugg-" + S.suggestIndex);
+  }
+
+  function closeSuggest() {
+    S.suggest = null;
+    S.suggestIndex = 0;
+    els.suggest.hidden = true;
+    els.qdiag.classList.remove("is-covered");
+    els.qinput.setAttribute("aria-expanded", "false");
+    els.qinput.removeAttribute("aria-activedescendant");
+  }
+
+  function acceptSuggest(i) {
+    const s = S.suggest;
+    if (!s || !s.items[i]) return;
+    const it = s.items[i];
+    const q = els.qinput.value;
+    let insert = it.insert;
+    const after = q.slice(s.to);
+    if (!it.keepOpen && !/^\s/.test(after)) insert += " ";
+    const next = q.slice(0, s.from) + insert + after;
+    const caret = s.from + insert.length;
+    els.qinput.value = next;
+    els.qinput.setSelectionRange(caret, caret);
+    setQuery(next, { keepInput: true });
+    if (it.keepOpen) { S.suggestIndex = 0; openSuggest(); }
+  }
+
+  let filterTimer = null;
+  function onQueryInput() {
+    renderQueryHighlight();
+    S.suggestIndex = 0;
+    openSuggest();
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => { D.prefs.query = els.qinput.value; store.save("prefs", 400); refresh(); }, 80);
+  }
+
+  function onQueryKey(ev) {
+    if (S.suggest && !els.suggest.hidden) {
+      const n = Math.min(S.suggest.items.length, 12);
+      if (ev.key === "ArrowDown") { ev.preventDefault(); S.suggestIndex = (S.suggestIndex + 1) % n; openSuggest(); return; }
+      if (ev.key === "ArrowUp") { ev.preventDefault(); S.suggestIndex = (S.suggestIndex - 1 + n) % n; openSuggest(); return; }
+      if (ev.key === "Tab" || ev.key === "Enter") { ev.preventDefault(); acceptSuggest(S.suggestIndex); return; }
+      if (ev.key === "Escape") { ev.preventDefault(); closeSuggest(); return; }
+    }
+    if (ev.key === "Escape") { els.qinput.blur(); return; }
+    if (ev.key === "Enter" || ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (S.filtered.length) { S.focus = Math.max(0, S.focus); renderList(); focusRow(); }
+    }
+  }
+
+  // ---------- list ----------
+
+  // The toolbar's controls are built once and kept, so a tag name you are typing survives
+  // the redraws that happen while a sync is running.
+  function buildToolbar() {
+    els.resultCount = h("span", { class: "result-count" });
+    els.sortSel = h("select", { class: "sort", "aria-label": "Sort conversations" }, SORTS.map((s) => h("option", { value: s.id, text: s.label })));
+    els.sortSel.addEventListener("change", () => { D.prefs.sort = els.sortSel.value; store.save("prefs"); refresh(); });
+    els.tbNormal = h("div", { class: "tb-group" }, els.resultCount, h("label", { class: "sort-wrap" }, h("span", { text: "Sort" }), els.sortSel));
+
+    els.selCount = h("span", { class: "sel-count" });
+    els.selMsg = h("button", { class: "btn btn-primary", type: "button", onclick: () => openSendDialog(true) }, icon("send"), h("span", { text: "Message" }));
+    els.selTag = h("input", { class: "tag-input", type: "text", placeholder: "Tag name", list: "tag-options", "aria-label": "Tag to add or remove" });
+    els.selTagList = h("datalist", { id: "tag-options" });
+    const apply = (add) => {
+      const name = cleanTag(els.selTag.value);
+      if (!name) { els.selTag.focus(); return; }
+      for (const urn of S.selected) setTag(urn, name, add);
+      els.selTag.value = "";
+      refresh();
+    };
+    els.selTag.addEventListener("keydown", (ev) => { if (ev.key === "Enter") apply(true); });
+    els.selAll = h("button", { class: "btn btn-quiet", type: "button", onclick: () => { S.filtered.forEach((c) => S.selected.add(c.urn)); refresh(); } });
+    els.tbSel = h("div", { class: "tb-group", hidden: true },
+      h("button", { class: "btn btn-quiet sel-clear", type: "button", title: "Clear selection (Esc)", "aria-label": "Clear selection", onclick: () => { S.selected.clear(); refresh(); } }, icon("close")),
+      els.selCount,
+      els.selMsg,
+      els.selTag,
+      els.selTagList,
+      h("button", { class: "btn", type: "button", onclick: () => apply(true) }, "Add tag"),
+      h("button", { class: "btn btn-quiet", type: "button", onclick: () => apply(false) }, "Remove tag"),
+      els.selAll);
+    return h("div", { class: "toolbar" }, els.tbNormal, els.tbSel);
+  }
+
+  function renderToolbar() {
+    const total = Object.keys(D.conversations).length;
+    const sel = S.selected.size;
+    els.tbNormal.hidden = sel > 0;
+    els.tbSel.hidden = sel === 0;
+    if (sel) {
+      els.selCount.textContent = sel + " selected";
+      els.selAll.hidden = sel >= S.filtered.length;
+      els.selAll.textContent = "Select all " + S.filtered.length;
+      paint(els.selTagList, allTags().map((t) => t.name).join("\u0001"), (el) => allTags().forEach((t) => el.append(h("option", { value: t.name }))));
+    } else {
+      const shown = S.filtered.length;
+      els.resultCount.textContent = total ? (shown === total ? shown + " conversations" : shown + " of " + total + " conversations") : "";
+      if (els.sortSel.value !== (D.prefs.sort || "activity-desc")) els.sortSel.value = D.prefs.sort || "activity-desc";
+    }
+  }
+
+  function renderList() {
+    S.lastListRender = Date.now();
+    renderToolbar();
+    const top = els.listBody.scrollTop;
+    if (els.moreObserver) els.moreObserver.disconnect();
+    clear(els.listBody);
+    const total = Object.keys(D.conversations).length;
+    if (!total) {
+      els.listBody.append(h("div", { class: "empty" },
+        h("h2", { text: "Bring in your LinkedIn conversations" }),
+        h("p", { text: "Keep LinkedIn open in a Firefox tab, then sync. The first sync reads every folder you picked and takes a minute or two." }),
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => sync("new") }, "Sync now")));
+      return;
+    }
+    if (!S.filtered.length) {
+      els.listBody.append(h("div", { class: "empty" },
+        h("h2", { text: "No conversations match this filter" }),
+        h("p", { text: S.parsed && S.parsed.errors.length ? "Fix the part of the filter that is underlined in red." : "Remove a part of the filter to widen the search." }),
+        h("button", { class: "btn", type: "button", onclick: () => setQuery("") }, "Clear filter")));
+      return;
+    }
+    const terms = Q.highlightTerms(S.parsed);
+    const allSel = S.filtered.every((c) => S.selected.has(c.urn));
+    const someSel = !allSel && S.filtered.some((c) => S.selected.has(c.urn));
+    const headCb = h("input", { type: "checkbox", "aria-label": "Select every conversation that matches the filter", checked: allSel });
+    headCb.indeterminate = someSel;
+    headCb.addEventListener("change", () => {
+      if (headCb.checked) S.filtered.forEach((c) => S.selected.add(c.urn));
+      else S.filtered.forEach((c) => S.selected.delete(c.urn));
+      refresh();
+    });
+    const table = h("table", { class: "grid" },
+      h("thead", {}, h("tr", {},
+        h("th", { class: "c-sel", scope: "col" }, headCb),
+        h("th", { class: "c-who", scope: "col", text: "Person" }),
+        h("th", { class: "c-msg", scope: "col", text: "Latest message" }),
+        h("th", { class: "c-state", scope: "col", text: "Status" }),
+        h("th", { class: "c-when", scope: "col", text: "When" }))));
+    const tbody = h("tbody", {});
+    const now = Date.now();
+    const shown = Math.min(S.filtered.length, S.limit);
+    for (let i = 0; i < shown; i++) tbody.append(renderRow(S.filtered[i], i, terms, now));
+    table.append(tbody);
+    els.listBody.append(table);
+    if (shown < S.filtered.length) {
+      const rest = S.filtered.length - shown;
+      const more = h("button", { class: "more-rows", type: "button", onclick: showMore }, "Show " + Math.min(PAGE, rest) + " more (" + rest + " not shown yet)");
+      els.listBody.append(more);
+      if (typeof IntersectionObserver === "function") {
+        els.moreObserver = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) showMore(); }, { root: els.listBody, rootMargin: "300px" });
+        els.moreObserver.observe(more);
+      }
+    }
+    els.listBody.scrollTop = top;
+  }
+
+  function showMore() {
+    if (S.limit >= S.filtered.length) return;
+    S.limit += PAGE;
+    renderList();
+  }
+
+  function renderRow(conv, i, terms, now) {
+    const v = view(conv);
+    const unread = isUnread(conv);
+    const isActive = S.active === conv.urn;
+    const isSel = S.selected.has(conv.urn);
+    const cb = h("input", { type: "checkbox", checked: isSel, "aria-label": "Select " + v.displayName, tabindex: "-1" });
+    cb.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleSelect(conv.urn, i, ev.shiftKey, cb.checked);
+    });
+    const name = highlightInto(h("span", { class: "who-name" }), v.displayName, terms);
+    const headline = highlightInto(h("span", { class: "who-headline" }), conv.group ? conv.participants.length + 1 + " people" : (v.primary ? v.primary.headline : ""), terms);
+    const last = conv.last;
+    const preview = h("div", { class: "preview" + (last && last.system ? " is-system" : "") });
+    if (last) {
+      if (last.fromMe && !last.system) preview.append(h("span", { class: "preview-you", text: "You: " }));
+      else if (conv.group && last.senderName && !last.system) preview.append(h("span", { class: "preview-you", text: last.senderName.split(" ")[0] + ": " }));
+      const text = last.recalled ? "Message deleted" : (last.text || (last.attachments ? "Attachment" : ""));
+      preview.append(highlightInto(h("span", {}), text.replace(/\s+/g, " ").slice(0, 240), terms));
+    }
+    // One line of tags per row; the rest collapse into a count with the full list on hover.
+    const shown = v.tags.slice(0, 2), extra = v.tags.length - shown.length;
+    const tagsEl = v.tags.length ? h("div", { class: "chips chips-row", title: v.tags.length > 1 ? "Tags: " + v.tags.join(", ") : null },
+      shown.map((t) => h("span", { class: "chip", text: t })),
+      extra > 0 ? h("span", { class: "chip-more", text: "+" + extra }) : null) : null;
+    let pill = null;
+    if (v.status === "you") pill = h("span", { class: "pill pill-you", text: "Waiting on you" });
+    else if (v.status === "them") pill = h("span", { class: "pill pill-them", text: "Waiting on them" });
+    return h("tr", {
+      class: "row" + (isActive ? " is-active" : "") + (isSel ? " is-selected" : "") + (unread ? " is-unread" : ""),
+      tabindex: i === S.focus ? "0" : "-1",
+      "aria-selected": isSel ? "true" : "false",
+      dataset: { index: String(i), urn: conv.urn },
+      onclick: (ev) => {
+        if (ev.shiftKey || ev.ctrlKey || ev.metaKey) { toggleSelect(conv.urn, i, ev.shiftKey, !S.selected.has(conv.urn)); return; }
+        S.focus = i;
+        openConversation(conv.urn);
+      },
+      onfocus: () => { S.focus = i; },
+    },
+      h("td", { class: "c-sel" }, cb),
+      h("td", { class: "c-who" }, h("div", { class: "who" }, avatar(conv.group || !v.primary ? { name: v.displayName } : v.primary, 34),
+        h("div", { class: "who-text" }, h("div", { class: "who-line" }, unread ? h("span", { class: "dot", title: "Unread" }) : null, name), headline))),
+      h("td", { class: "c-msg" }, preview, tagsEl),
+      h("td", { class: "c-state" }, pill),
+      h("td", { class: "c-when" }, h("time", { title: fullTime(conv.lastActivityAt), text: relTime(conv.lastActivityAt, now) })));
+  }
+
+  function toggleSelect(urn, index, range, on) {
+    if (range && S.anchor != null) {
+      const [a, b] = [Math.min(S.anchor, index), Math.max(S.anchor, index)];
+      for (let k = a; k <= b; k++) { const c = S.filtered[k]; if (c) { if (on) S.selected.add(c.urn); else S.selected.delete(c.urn); } }
+    } else if (on) S.selected.add(urn);
+    else S.selected.delete(urn);
+    S.anchor = index;
+    refresh({ keepFocus: true });
+  }
+
+  function focusRow() {
+    if (S.focus >= S.limit) { S.limit = S.focus + PAGE; renderList(); }
+    const row = els.listBody.querySelector('tr.row[data-index="' + S.focus + '"]');
+    if (row) { row.focus(); row.scrollIntoView({ block: "nearest" }); }
+  }
+
+  // ---------- tags and notes ----------
+
+  const cleanTag = (s) => String(s || "").replace(/["\s]+/g, " ").trim().slice(0, 40);
+
+  function setTag(urn, name, add) {
+    const list = (D.tags[urn] || []).filter((t) => t.toLowerCase() !== name.toLowerCase());
+    if (add) list.push(name);
+    if (list.length) D.tags[urn] = list.sort((a, b) => a.localeCompare(b));
+    else delete D.tags[urn];
+    invalidate(urn);
+    store.save("tags");
+  }
+
+  // ---------- detail ----------
+
+  function renderDetail() {
+    const conv = S.active && D.conversations[S.active];
+    document.body.classList.toggle("detail-open", !!conv);
+    if (!conv) {
+      if (els.d || !els.detail.firstChild) {
+        els.d = null;
+        clear(els.detail).append(h("div", { class: "detail-empty" }, h("p", { text: "Pick a conversation to read the thread, reply, add tags and keep notes." })));
+      }
+      return;
+    }
+    if (!els.d || els.d.urn !== conv.urn) buildDetail(conv);
+    updateDetail(conv);
+  }
+
+  // Builds the pane for one conversation. The inputs (tag, notes, message) are created here
+  // once and are left alone by later redraws, so nothing you type is lost.
+  function buildDetail(conv) {
+    const urn = conv.urn;
+    const d = { urn };
+    d.head = h("header", { class: "d-head" });
+    d.actions = h("div", { class: "d-actions" });
+    d.chips = h("span", { class: "chips-live" });
+    d.tagList = h("datalist", { id: "tag-options-d" });
+    d.tagInput = h("input", { class: "tag-input", type: "text", placeholder: "Add a tag", list: "tag-options-d", "aria-label": "Add a tag" });
+    d.tagInput.addEventListener("keydown", (ev) => {
+      const name = cleanTag(d.tagInput.value);
+      if (ev.key === "Enter" && name) { setTag(urn, name, true); d.tagInput.value = ""; refresh(); }
+    });
+    d.note = h("textarea", { class: "note", rows: "2", placeholder: "Notes stay on this computer.", "aria-label": "Notes" });
+    d.note.value = D.notes[urn] || "";
+    // The note goes into the stored data on every keystroke; only the write to disk waits.
+    d.note.addEventListener("input", () => {
+      if (d.note.value.trim()) D.notes[urn] = d.note.value; else delete D.notes[urn];
+      invalidate(urn);
+      store.save("notes", 500);
+    });
+    d.note.addEventListener("blur", () => { store.save("notes"); });
+    d.thread = h("div", { class: "d-thread-body" });
+    // Tags and notes stay in view; only the messages scroll, with the newest next to the reply box.
+    d.fixed = h("div", { class: "d-fixed" },
+      h("section", { class: "d-sec d-tags" }, h("h3", { text: "Tags" }), h("div", { class: "chips" }, d.chips, d.tagInput, d.tagList)),
+      h("section", { class: "d-sec" }, h("h3", { text: "Notes" }), d.note));
+    d.scroll = h("div", { class: "d-scroll" }, h("section", { class: "d-sec d-thread" }, h("h3", { text: "Messages" }), d.thread));
+    d.composer = buildComposer(urn);
+    els.d = d;
+    clear(els.detail).append(d.head, d.actions, d.fixed, d.scroll, d.composer.root);
+  }
+
+  function updateDetail(conv) {
+    const d = els.d;
+    const v = view(conv);
+    const terms = Q.highlightTerms(S.parsed || { clauses: [] });
+    const p = v.primary;
+    const st = S.threadState[conv.urn] || {};
+    const meta = [];
+    if (!conv.group && v.degree) meta.push(DEGREE_LABEL[v.degree]);
+    meta.push(FOLDER_LABEL[conv.folder] || conv.folder);
+    if (conv.inmail) meta.push("InMail");
+    if (conv.createdAt) meta.push("Started " + new Date(conv.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }));
+    const headline = conv.group ? conv.participants.map((x) => x.name).join(", ") : (p && p.headline) || "";
+
+    paint(d.head, [v.displayName, headline, meta.join("|"), p && p.photo].join("\u0001"), (el) => el.append(
+      h("button", { class: "btn btn-quiet d-close", type: "button", "aria-label": "Close details", onclick: () => { S.active = null; refresh(); } }, icon("close")),
+      avatar(conv.group || !p ? { name: v.displayName } : p, 48),
+      h("div", { class: "d-title" },
+        h("h2", { text: v.displayName }),
+        headline ? h("p", { class: "d-headline", text: headline }) : null,
+        h("ul", { class: "d-meta" }, meta.map((m) => h("li", { text: m }))))));
+
+    paint(d.actions, [conv.url, !conv.group && p && p.profileUrl, st.loading ? 1 : 0].join("\u0001"), (el) => el.append(
+      conv.url ? h("a", { class: "btn", href: conv.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), h("span", { text: "Open in LinkedIn" })) : null,
+      !conv.group && p && p.profileUrl ? h("a", { class: "btn btn-quiet", href: p.profileUrl, target: "_blank", rel: "noopener noreferrer" }, "View profile") : null,
+      h("button", { class: "btn btn-quiet", type: "button", disabled: st.loading || null, onclick: () => loadThread(conv.urn, { force: true }) }, st.loading ? "Loading messages" : "Reload messages")));
+
+    paint(d.chips, v.tags.join("\u0001"), (el) => v.tags.forEach((t) => el.append(h("span", { class: "chip chip-edit" }, t,
+      h("button", { type: "button", class: "chip-x", "aria-label": "Remove tag " + t, onclick: () => { setTag(conv.urn, t, false); refresh(); } }, icon("close"))))));
+    paint(d.tagList, allTags().map((t) => t.name).join("\u0001"), (el) => allTags().forEach((t) => el.append(h("option", { value: t.name }))));
+
+    const thread = D.threads[conv.urn];
+    const msgs = thread && Array.isArray(thread.messages) ? thread.messages : null;
+    const sig = [msgs ? msgs.length : -1, thread ? thread.fetchedAt : 0, st.loading ? 1 : 0, st.error || "", terms.join("\u0002"), conv.last ? 1 : 0].join("\u0001");
+    const before = d.thread.__sig;
+    paint(d.thread, sig, (el) => {
+      if (st.error) el.append(h("p", { class: "d-error", role: "alert", text: st.error }));
+      if (msgs) {
+        const list = h("ol", { class: "msgs" });
+        let lastDay = "";
+        for (const m of msgs) {
+          const day = new Date(m.at).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+          if (day !== lastDay) { list.append(h("li", { class: "msg-day", text: day })); lastDay = day; }
+          if (m.system) { list.append(h("li", { class: "msg msg-system", text: m.text })); continue; }
+          if (m.recalled) { list.append(h("li", { class: "msg msg-system", text: (m.fromMe ? "You" : m.senderName || "They") + " deleted a message" })); continue; }
+          const who = m.fromMe ? "You" : m.senderName || "Them";
+          list.append(h("li", { class: "msg" + (m.fromMe ? " msg-me" : "") },
+            h("div", { class: "msg-meta" }, h("span", { class: "msg-who", text: who }), h("time", { title: fullTime(m.at), text: new Date(m.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) + (m.edited ? " (edited)" : "") })),
+            m.subject ? h("div", { class: "msg-subject", text: m.subject }) : null,
+            highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms)));
+        }
+        el.append(list);
+        if (msgs.length >= 20) el.append(h("p", { class: "d-note", text: "Showing the latest " + msgs.length + " messages. Open the conversation in LinkedIn for older ones." }));
+      } else if (st.loading) {
+        el.append(h("p", { class: "d-note", text: "Loading messages from LinkedIn." }));
+      } else if (conv.last) {
+        el.append(h("p", { class: "d-note", text: "Only the latest message is downloaded." }));
+      }
+    });
+    // New messages appear at the end: bring them into view, as a chat does.
+    if (before !== sig && msgs && msgs.length) d.scroll.scrollTop = d.scroll.scrollHeight;
+    updateComposer();
+  }
+
+  function openConversation(urn) {
+    S.active = urn;
+    refresh({ keepFocus: true });
+    const conv = D.conversations[urn];
+    const thread = D.threads[urn];
+    if (conv && (!thread || thread.fetchedAt < conv.lastActivityAt)) loadThread(urn);
+  }
+
+  async function loadThread(urn, opts) {
+    const st = (S.threadState[urn] = S.threadState[urn] || {});
+    if (st.loading) return;
+    st.loading = true;
+    st.error = null;
+    if (!opts || !opts.quiet) renderDetail();
+    try {
+      await ensureReady();
+      const messages = await client.getMessages(urn);
+      D.threads[urn] = { messages, fetchedAt: Date.now() };
+      invalidate(urn);
+      // During a bulk download the whole set is written every 20 seconds, not after every thread.
+      store.save("threads", opts && opts.quiet ? 20000 : 800);
+    } catch (e) {
+      st.error = e.message || String(e);
+      if (["rate-limited", "signed-out", "api-changed", "no-tab", "account-changed"].includes(e.code)) showError(e);
+      if (opts && opts.quiet) throw e;
+    } finally {
+      st.loading = false;
+      if (!opts || !opts.quiet || S.active === urn) refresh({ keepFocus: true });
+    }
+  }
+
+  // ---------- writing and sending one message ----------
+
+  function buildComposer(urn) {
+    const c = {};
+    c.input = h("textarea", { class: "composer-input", rows: "3", placeholder: "Write a message", "aria-label": "Message" });
+    c.input.value = D.drafts[urn] || "";
+    c.count = h("span", { class: "composer-count" });
+    c.status = h("p", { class: "composer-status", role: "status" });
+    c.btn = h("button", { class: "btn btn-primary", type: "button", title: "Send (Ctrl+Enter)" }, icon("send"), h("span", { text: "Send" }));
+    c.blocked = h("p", { class: "composer-blocked", hidden: true });
+    c.form = h("div", { class: "composer-form" }, c.input, h("div", { class: "composer-row" }, c.status, c.count, c.btn));
+    c.root = h("footer", { class: "composer" }, c.blocked, c.form);
+    c.input.addEventListener("input", () => {
+      if (c.input.value) D.drafts[urn] = c.input.value; else delete D.drafts[urn];
+      store.save("drafts", 600);
+      const st = S.sendState[urn];
+      if (st && !st.sending) { st.error = ""; st.note = ""; }
+      updateComposer();
+    });
+    c.input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); sendFromComposer(urn); }
+    });
+    c.btn.addEventListener("click", () => sendFromComposer(urn));
+    return c;
+  }
+
+  function updateComposer() {
+    const d = els.d;
+    if (!d) return;
+    const c = d.composer;
+    const conv = D.conversations[d.urn];
+    const ok = SEND.eligibility(conv);
+    c.blocked.hidden = ok.ok;
+    c.form.hidden = !ok.ok;
+    if (!ok.ok) { c.blocked.textContent = ok.reason + " Use Open in LinkedIn to reply."; return; }
+    const st = S.sendState[d.urn] || {};
+    const len = c.input.value.trim().length;
+    const over = len > L.MAX_MESSAGE_LENGTH;
+    const batchRunning = !!(S.batch && S.batch.running);
+    c.input.readOnly = !!st.sending; // read-only, not disabled: a disabled box would lose the cursor
+    c.btn.disabled = !len || over || !!st.sending || batchRunning;
+    c.btn.lastChild.textContent = st.sending ? "Sending" : "Send";
+    c.count.textContent = len > L.MAX_MESSAGE_LENGTH - 500 ? len.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
+    c.count.classList.toggle("is-over", over);
+    const text = st.error || (over ? "Shorten the message to send it." : batchRunning ? "Waiting for the batch to finish." : st.note || "");
+    c.status.textContent = text;
+    c.status.className = "composer-status" + (st.error || over ? " is-error" : "");
+  }
+
+  async function sendFromComposer(urn) {
+    const d = els.d;
+    if (!d || d.urn !== urn) return;
+    const st = (S.sendState[urn] = S.sendState[urn] || {});
+    const text = d.composer.input.value.trim();
+    // The flag is set before anything else happens, so a double click cannot send twice.
+    if (st.sending || !text || text.length > L.MAX_MESSAGE_LENGTH || (S.batch && S.batch.running)) return;
+    st.sending = true;
+    st.error = "";
+    st.note = "";
+    updateComposer();
+    try {
+      await ensureReady();
+      const sent = await client.sendMessage(urn, text);
+      recordSent(urn, sent);
+      delete D.drafts[urn];
+      store.save("drafts");
+      if (els.d && els.d.urn === urn) els.d.composer.input.value = "";
+      st.note = "Sent " + new Date(sent.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    } catch (e) {
+      st.error = e.message || String(e);
+      if (["rate-limited", "signed-out", "no-tab", "account-changed"].includes(e.code)) showError(e);
+    } finally {
+      st.sending = false;
+      refresh({ keepFocus: true });
+    }
+  }
+
+  // Shows a message that LinkedIn accepted in the local copy of the conversation. `person` is
+  // given when the conversation may not be stored here yet (started from a profile link).
+  function recordSent(urn, sent, person) {
+    const at = sent.at || Date.now();
+    const m = { urn: sent.urn || "", at, text: sent.text, subject: "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: 0 };
+    let conv = urn ? D.conversations[urn] : null;
+    if (!conv && urn && person) {
+      const id = (urn.match(/,([^,()]+)\)$/) || [])[1];
+      conv = D.conversations[urn] = {
+        urn, url: id ? L.safeUrl("https://www.linkedin.com/messaging/thread/" + encodeURIComponent(id) + "/", ["linkedin.com"]) : null,
+        title: "", group: false, participants: [person], categories: ["INBOX", "PRIMARY_INBOX"], folder: "focused", inmail: false,
+        unread: 0, read: true, lastActivityAt: at, createdAt: at, last: m, local: Date.now(),
+      };
+    }
+    if (conv) {
+      conv.last = m;
+      conv.lastActivityAt = Math.max(conv.lastActivityAt || 0, at);
+      store.save("conversations", 500);
+    }
+    const thread = urn ? D.threads[urn] : null;
+    if (thread && Array.isArray(thread.messages)) {
+      thread.messages.push(m);
+      thread.fetchedAt = Math.max(Date.now(), at);
+      store.save("threads", 800);
+    }
+    D.sendLog.push({ at: Date.now(), urn: urn || (person && person.urn) || "" });
+    if (D.sendLog.length > SEND_LOG_MAX) D.sendLog.splice(0, D.sendLog.length - SEND_LOG_MAX);
+    store.save("sendLog");
+    if (urn) invalidate(urn);
+  }
+
+  const sentLastDay = () => D.sendLog.filter((x) => x && x.at > Date.now() - 86400000).length;
+
+  // ---------- one message to several conversations ----------
+
+  function buildSendDialog() {
+    const dlg = h("dialog", { class: "send-dlg", "aria-labelledby": "send-title" });
+    els.sd = {
+      title: h("h2", { id: "send-title" }),
+      close: h("button", { class: "btn btn-quiet", type: "button", "aria-label": "Close", onclick: () => closeSendDialog() }, icon("close")),
+      compose: h("div", { class: "dlg-part" }),
+      rcpts: h("ul", { class: "rcpts", "aria-label": "Who will get this message" }),
+      add: h("input", { class: "add-input", type: "text", autocomplete: "off", spellcheck: "false", "aria-label": "Add people", "aria-controls": "add-options", placeholder: "Add a name, or paste LinkedIn profile links" }),
+      addList: h("ul", { class: "add-options", id: "add-options", role: "listbox", hidden: true }),
+      addNote: h("p", { class: "dlg-note add-note", role: "status" }),
+      leftOut: h("div", { class: "dlg-note left-out" }),
+      over: h("p", { class: "dlg-warn", role: "alert" }),
+      text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write the message every conversation will get" }),
+      count: h("span", { class: "composer-count" }),
+      progress: h("div", { class: "dlg-part", hidden: true }),
+      list: h("ol", { class: "send-list" }),
+      quote: h("blockquote", { class: "send-quote" }),
+      summary: h("p", { class: "dlg-summary", role: "status" }),
+      error: h("p", { class: "dlg-warn", role: "alert" }),
+      log: h("span", { class: "dlg-log" }),
+      cancel: h("button", { class: "btn", type: "button" }),
+      go: h("button", { class: "btn btn-primary", type: "button" }, icon("send"), h("span", {})),
+    };
+    const sd = els.sd;
+    sd.compose.append(
+      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList), sd.addNote, sd.over, sd.leftOut,
+      h("h3", { text: "Message" }), sd.text,
+      h("div", { class: "dlg-under" },
+        h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }), sd.count));
+    sd.progress.append(sd.quote, sd.list, sd.summary);
+    dlg.append(
+      h("div", { class: "help-head" }, sd.title, sd.close),
+      sd.compose, sd.progress, sd.error,
+      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
+    sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
+    sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
+    sd.add.addEventListener("keydown", onAddKey);
+    sd.add.addEventListener("blur", () => setTimeout(() => { els.sd.addList.hidden = true; }, 150));
+    sd.add.addEventListener("focus", () => renderAddOptions());
+    // Pasted profile links are looked up straight away.
+    sd.add.addEventListener("paste", (ev) => {
+      const text = (ev.clipboardData && ev.clipboardData.getData("text")) || "";
+      const ids = L.parseProfileLinks(text).ids;
+      if (!ids.length || !S.batch) return;
+      ev.preventDefault();
+      sd.add.value = "";
+      addLinks(ids);
+    });
+    sd.cancel.addEventListener("click", () => {
+      const b = S.batch;
+      if (b && b.running) { b.stop = true; renderSendDialog(); } else closeSendDialog();
+    });
+    sd.go.addEventListener("click", () => {
+      const b = S.batch;
+      if (!b || b.running) return;
+      if (b.phase === "compose") startBatch();
+      else if (b.phase === "done") { if (SEND.requeue(b.items)) startBatch(); }
+    });
+    // Esc must not close the dialog while messages are going out.
+    dlg.addEventListener("cancel", (ev) => { if (S.batch && S.batch.running) ev.preventDefault(); });
+    dlg.addEventListener("close", () => finishSendDialog());
+    return dlg;
+  }
+
+  // fromSelection: start with the selected conversations. Otherwise start empty and add people in the dialog.
+  function openSendDialog(fromSelection) {
+    if (S.batch && (S.batch.running || S.batch.phase === "done")) { els.sendDlg.showModal(); return; }
+    S.batch = { phase: "compose", items: [], left: [], pending: [], text: "", note: "", addIndex: 0, running: false, stop: false, error: "" };
+    if (fromSelection) {
+      Array.from(S.selected).map((urn) => D.conversations[urn]).filter(Boolean)
+        .sort((x, y) => view(x).displayName.localeCompare(view(y).displayName))
+        .forEach((c) => addConversation(c));
+    }
+    els.sd.text.value = "";
+    els.sd.add.value = "";
+    renderSendDialog();
+    els.sendDlg.showModal();
+    (S.batch.items.length ? els.sd.text : els.sd.add).focus();
+  }
+
+  // ---- adding people in the dialog ----
+
+  function addConversation(conv, person) {
+    const b = S.batch;
+    const name = view(conv).displayName;
+    if (b.items.some((it) => it.urn === conv.urn)) { b.note = name + " is already in the list."; return; }
+    const ok = SEND.eligibility(conv);
+    if (!ok.ok) { b.left.push({ name, reason: ok.reason, url: conv.url }); return; }
+    b.items.push(SEND.createItems([{ urn: conv.urn, name, person: person || null }], L.newOriginToken)[0]);
+  }
+
+  // A one-to-one conversation with this person that is already stored here.
+  function conversationWith(profileUrn) {
+    return Object.values(D.conversations).find((c) => !c.group && c.participants.length === 1 && c.participants[0].urn === profileUrn) || null;
+  }
+
+  // Conversations whose name matches every word typed, best matches first.
+  function matchConversations(text) {
+    const words = Q.norm(text).split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const taken = new Set(S.batch.items.map((it) => it.urn));
+    return Object.values(D.conversations)
+      .filter((c) => !taken.has(c.urn) && words.every((w) => view(c).names.includes(w)))
+      .sort((x, y) => (view(y).names.startsWith(words[0]) - view(x).names.startsWith(words[0])) || y.lastActivityAt - x.lastActivityAt)
+      .slice(0, 6);
+  }
+
+  function renderAddOptions() {
+    const b = S.batch;
+    const sd = els.sd;
+    if (!b || b.phase !== "compose") { sd.addList.hidden = true; return; }
+    const text = sd.add.value;
+    const links = L.parseProfileLinks(text).ids;
+    clear(sd.addList);
+    b.addOptions = [];
+    if (links.length) {
+      b.addOptions = [{ links }];
+      sd.addList.append(h("li", { class: "add-option is-active", role: "option", "aria-selected": "true", onmousedown: (ev) => { ev.preventDefault(); pickAddOption(0); } },
+        h("span", { class: "add-name", text: links.length === 1 ? "Look up this profile" : "Look up these " + links.length + " profiles" }),
+        h("span", { class: "add-detail", text: "Press Enter" })));
+    } else {
+      b.addOptions = matchConversations(text).map((conv) => ({ conv }));
+      b.addIndex = Math.min(b.addIndex, Math.max(0, b.addOptions.length - 1));
+      b.addOptions.forEach((o, i) => {
+        const v = view(o.conv);
+        sd.addList.append(h("li", { class: "add-option" + (i === b.addIndex ? " is-active" : ""), role: "option", "aria-selected": i === b.addIndex ? "true" : "false", onmousedown: (ev) => { ev.preventDefault(); pickAddOption(i); } },
+          h("span", { class: "add-name", text: v.displayName }),
+          h("span", { class: "add-detail", text: o.conv.group ? o.conv.participants.length + 1 + " people" : (v.primary && v.primary.headline) || "" })));
+      });
+      if (!b.addOptions.length && text.trim().length >= 2) {
+        sd.addList.append(h("li", { class: "add-empty", role: "presentation", text: "No stored conversation matches. Paste the person's LinkedIn profile link to look them up." }));
+      }
+    }
+    sd.addList.hidden = !sd.addList.firstChild || document.activeElement !== sd.add;
+  }
+
+  function pickAddOption(i) {
+    const b = S.batch;
+    const o = b && b.addOptions && b.addOptions[i];
+    if (!o) return;
+    els.sd.add.value = "";
+    b.note = "";
+    if (o.links) addLinks(o.links);
+    else { addConversation(o.conv); renderSendDialog(); }
+    renderAddOptions();
+    els.sd.add.focus();
+  }
+
+  function onAddKey(ev) {
+    const b = S.batch;
+    if (!b) return;
+    const n = (b.addOptions || []).length;
+    if (ev.key === "ArrowDown" && n) { ev.preventDefault(); b.addIndex = (b.addIndex + 1) % n; renderAddOptions(); return; }
+    if (ev.key === "ArrowUp" && n) { ev.preventDefault(); b.addIndex = (b.addIndex - 1 + n) % n; renderAddOptions(); return; }
+    if (ev.key === "Enter") { ev.preventDefault(); if (n) pickAddOption(b.addOptions[0].links ? 0 : b.addIndex); return; }
+    if (ev.key === "Escape" && !els.sd.addList.hidden) { ev.preventDefault(); ev.stopPropagation(); els.sd.addList.hidden = true; return; }
+    if (ev.key === "Backspace" && !els.sd.add.value && b.items.length && !b.pending.length) { b.items.pop(); renderSendDialog(); }
+  }
+
+  // Looks up pasted profile links one at a time and adds each person the Inbox Manager can message:
+  // someone you already have a conversation with, or a connection.
+  async function addLinks(ids) {
+    const b = S.batch;
+    if (!b || b.phase !== "compose") return;
+    const room = Math.max(0, SEND.MAX_BATCH - b.items.length - b.pending.length);
+    const take = ids.filter((id) => !b.pending.includes(id)).slice(0, room);
+    const skipped = ids.length - take.length;
+    b.note = skipped > 0 ? skipped + (skipped === 1 ? " link was" : " links were") + " not looked up: a batch holds up to " + SEND.MAX_BATCH + " conversations." : "";
+    b.error = "";
+    const idle = !b.pending.length;
+    b.pending.push(...take);
+    renderSendDialog();
+    if (!idle || !take.length) return; // a lookup run is already working through the list
+    try {
+      await ensureReady();
+      while (b.pending.length && S.batch === b && b.phase === "compose") {
+        const id = b.pending[0];
+        try {
+          const r = await client.resolveRecipient(id);
+          if (S.batch !== b) return;
+          const person = { urn: r.urn, first: r.first, last: r.last, name: r.name, headline: r.headline, distance: null, profileUrl: r.profileUrl, photo: null };
+          const local = (r.conversationUrn && D.conversations[r.conversationUrn]) || conversationWith(r.urn);
+          if (local) addConversation(local, person);
+          else if (b.items.some((it) => (it.recipientUrn && it.recipientUrn === r.urn) || (r.conversationUrn && it.urn === r.conversationUrn))) b.note = r.name + " is already in the list.";
+          else if (r.kind === "conversation") b.items.push(SEND.createItems([{ urn: r.conversationUrn, name: r.name, person }], L.newOriginToken)[0]);
+          else if (r.kind === "new") b.items.push(SEND.createItems([{ recipientUrn: r.urn, name: r.name, person }], L.newOriginToken)[0]);
+          else b.left.push({ name: r.name, reason: r.reason, url: r.profileUrl });
+        } catch (e) {
+          if (e.code !== "not-found") throw e;
+          b.left.push({ name: id, reason: e.message, url: null });
+        }
+        b.pending.shift();
+        renderSendDialog();
+        if (b.pending.length) await sleep(1000);
+      }
+    } catch (e) {
+      // Signed out, rate limited or no LinkedIn tab: stop looking up and say why.
+      if (S.batch !== b) return;
+      b.error = (e.message || String(e)) + (b.pending.length > 1 ? " " + b.pending.length + " links were not looked up." : "");
+      b.pending.length = 0;
+      renderSendDialog();
+    }
+  }
+
+  function closeSendDialog() {
+    if (S.batch && S.batch.running) return;
+    if (els.sendDlg.open) els.sendDlg.close(); else finishSendDialog();
+  }
+
+  // After the dialog closes: conversations that got the message leave the selection, the rest stay selected.
+  function finishSendDialog() {
+    const b = S.batch;
+    if (!b || b.running) return;
+    if (b.phase === "done") for (const it of b.items) if (it.state === "sent") S.selected.delete(it.urn);
+    S.batch = null;
+    refresh();
+  }
+
+  function renderSendDialog() {
+    const b = S.batch;
+    const sd = els.sd;
+    if (!b) return;
+    const n = b.items.length;
+    const composing = b.phase === "compose";
+    sd.compose.hidden = !composing;
+    sd.progress.hidden = composing;
+    sd.close.hidden = b.running;
+    sd.error.textContent = b.error || "";
+    sd.error.hidden = !b.error;
+    const day = sentLastDay();
+    sd.log.textContent = day ? "Sent from the Inbox Manager in the last 24 hours: " + day : "";
+    if (composing) {
+      sd.title.textContent = !n ? "New message" : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
+      paint(sd.rcpts, b.items.map((i) => i.urn || i.recipientUrn).concat(["|"], b.pending).join("\u0001"), (el) => {
+        b.items.forEach((it) => el.append(h("li", { class: "rcpt" + (it.isNew ? " is-new" : ""), title: it.isNew ? "No conversation yet. Sending starts one." : null },
+          h("span", { class: "rcpt-name", text: it.name }),
+          it.isNew ? h("span", { class: "rcpt-tag", text: "new" }) : null,
+          h("button", { class: "chip-x", type: "button", "aria-label": "Remove " + it.name, onclick: () => { b.items = b.items.filter((x) => x !== it); renderSendDialog(); } }, icon("close")))));
+        b.pending.forEach((id) => el.append(h("li", { class: "rcpt is-pending" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "rcpt-name", text: "Looking up " + (id.length > 28 ? id.slice(0, 27) + "…" : id) }))));
+      });
+      sd.rcpts.hidden = !n && !b.pending.length;
+      sd.addNote.textContent = b.note || "";
+      sd.addNote.hidden = !b.note;
+      const extra = n - SEND.MAX_BATCH;
+      sd.over.hidden = extra <= 0;
+      if (extra > 0) {
+        clear(sd.over).append(
+          "A batch can hold up to " + SEND.MAX_BATCH + " conversations. Remove " + extra + ", or keep the first " + SEND.MAX_BATCH + " and send the rest in the next batch: they stay selected. ",
+          h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.slice(0, SEND.MAX_BATCH); renderSendDialog(); } }, "Keep the first " + SEND.MAX_BATCH));
+      }
+      sd.leftOut.hidden = !b.left.length;
+      paint(sd.leftOut, b.left.map((x) => x.name + x.reason).join("\u0001"), (el) => {
+        el.append(h("span", { class: "left-head", text: "Left out" }));
+        const list = h("ul", {});
+        b.left.forEach((x) => list.append(h("li", {}, h("strong", { text: x.name }), " ", x.reason, x.url ? " " : null,
+          x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", text: "Open in LinkedIn" }) : null)));
+        el.append(list);
+      });
+      const len = b.text.trim().length;
+      const over = len > L.MAX_MESSAGE_LENGTH;
+      sd.count.textContent = len > L.MAX_MESSAGE_LENGTH - 500 ? len.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
+      sd.count.classList.toggle("is-over", over);
+      sd.cancel.textContent = "Cancel";
+      sd.cancel.disabled = false;
+      sd.go.hidden = false;
+      sd.go.lastChild.textContent = S.busy === "sync" ? "Wait for the sync to finish" : b.pending.length ? "Looking up profiles" : !n ? "Send" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
+      sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0;
+      return;
+    }
+    // sending or done
+    const sum = SEND.summarize(b.items);
+    sd.title.textContent = b.running ? "Sending to " + n + (n === 1 ? " conversation" : " conversations") : "Finished sending";
+    sd.quote.textContent = b.text.trim();
+    clear(sd.list);
+    const label = {
+      waiting: () => "Waiting",
+      sending: () => "Sending",
+      sent: (it) => "Sent " + new Date(it.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+      failed: (it) => it.error || "Not sent",
+      unknown: (it) => it.error || "Not confirmed",
+      "not-sent": () => "Not sent",
+    };
+    for (const it of b.items) {
+      sd.list.append(h("li", { class: "send-item is-" + it.state },
+        h("span", { class: "send-name", text: it.name }),
+        h("span", { class: "send-state", text: label[it.state](it) })));
+    }
+    const parts = [];
+    if (sum.sent) parts.push(sum.sent + " sent");
+    if (sum.unknown) parts.push(sum.unknown + " not confirmed");
+    if (sum.failed) parts.push(sum.failed + " refused or failed");
+    if (sum.notSent) parts.push(sum.notSent + " not sent");
+    sd.summary.textContent = b.running ? (b.stop ? "Stopping after the message that is being sent." : parts.join(", ")) : parts.join(", ") + ".";
+    const again = sum.failed + sum.notSent;
+    if (b.running) {
+      sd.cancel.textContent = b.stop ? "Stopping" : "Stop sending";
+      sd.cancel.disabled = b.stop;
+      sd.go.hidden = true;
+    } else {
+      sd.cancel.disabled = false;
+      sd.cancel.textContent = "Close";
+      sd.go.hidden = !again;
+      sd.go.disabled = !!S.busy;
+      sd.go.lastChild.textContent = "Send to the " + again + " not sent";
+    }
+  }
+
+  async function startBatch() {
+    const b = S.batch;
+    if (!b || b.running || S.busy) return;
+    const text = b.text.trim();
+    if (!text || text.length > L.MAX_MESSAGE_LENGTH || !b.items.length || b.items.length > SEND.MAX_BATCH) return;
+    b.running = true;
+    b.stop = false;
+    b.error = "";
+    b.phase = "sending";
+    S.busy = "send";
+    S.stopRequested = false;
+    hideError();
+    renderSendDialog();
+    renderStatus();
+    updateComposer();
+    try {
+      // Confirms the LinkedIn tab is still signed in to the account these conversations belong to.
+      await ensureReady({ verify: true });
+      await SEND.runBatch(b.items, text, {
+        send: async (it, t, o) => {
+          const sent = it.isNew ? await client.sendToMember(it.recipientUrn, t, o) : await client.sendMessage(it.urn, t, o);
+          recordSent(it.urn || sent.conversationUrn, sent, it.person);
+          if (it.person) b.createdNew = true;
+          return sent;
+        },
+        shouldStop: () => b.stop || S.stopRequested,
+        onUpdate: () => {
+          const sum = SEND.summarize(b.items);
+          S.progress = "Sending: " + sum.sent + " of " + b.items.length + " sent";
+          renderSendDialog();
+          renderStatus();
+        },
+      });
+    } catch (e) {
+      b.error = e.message || String(e);
+      for (const it of b.items) if (it.state === "waiting") it.state = "not-sent";
+      if (e.code === "account-changed") showError(e);
+    } finally {
+      b.running = false;
+      // Nothing went out (for example LinkedIn was signed out): back to the draft, ready to try again.
+      if (b.items.some((it) => it.attempts > 0)) b.phase = "done";
+      else { b.phase = "compose"; b.items.forEach((it) => { it.state = "waiting"; }); }
+      S.busy = null;
+      S.progress = "";
+      renderSendDialog();
+      refresh({ keepFocus: true });
+      // Conversations started just now are read back from LinkedIn so they show with full details.
+      if (b.createdNew) { b.createdNew = false; sync("new"); }
+    }
+  }
+
+  // ---------- LinkedIn connection and sync ----------
+
+  // opts.verify: also ask LinkedIn which account is signed in (done before a sync and before
+  // a batch of messages), so data from two accounts is never mixed.
+  async function ensureReady(opts) {
+    const link = await env.connect();
+    if (!link) {
+      setConn("no-tab", "No LinkedIn tab is open");
+      throw new L.LinkedInError("no-tab", "Open LinkedIn in a Firefox tab so the Inbox Manager can reach it.");
+    }
+    if (!link.pong.signedIn) {
+      setConn("signed-out", "Signed out of LinkedIn");
+      throw new L.LinkedInError("signed-out", "Sign in to LinkedIn in Firefox, then try again.");
+    }
+    if (!D.me || (opts && opts.verify)) {
+      const me = await client.getMe();
+      if (D.me && D.me.urn !== me.urn) {
+        const e = new L.LinkedInError("account-changed", "LinkedIn is signed in as " + fullName(me) + ", but the conversations stored here belong to " + fullName(D.me) + ".");
+        e.me = me;
+        throw e;
+      }
+      D.me = me;
+      await store.save("me");
+    }
+    client.setMe(D.me.urn);
+    await store.reloadKey("queryIds");
+    client.setQueryIds(D.queryIds);
+    setConn("ok", "Connected to LinkedIn" + (D.me.first ? " as " + fullName(D.me) : ""));
+  }
+
+  function setConn(state, text) {
+    S.conn = { state, text };
+    renderStatus();
+  }
+
+  async function checkConnection() {
+    try {
+      const link = await env.connect();
+      if (!link) return setConn("no-tab", "No LinkedIn tab is open");
+      if (!link.pong.signedIn || link.pong.looksSignedIn === false) return setConn("signed-out", "Signed out of LinkedIn");
+      setConn("ok", "Connected to LinkedIn" + (D.me && D.me.first ? " as " + fullName(D.me) : ""));
+    } catch (e) {
+      setConn("no-tab", "No LinkedIn tab is open");
+    }
+  }
+
+  async function sync(mode) {
+    if (S.busy) return;
+    S.busy = "sync";
+    S.stopRequested = false;
+    hideError();
+    renderStatus();
+    const seen = new Set();
+    const walked = {};
+    try {
+      await ensureReady({ verify: true });
+      const folders = (D.prefs.syncFolders || []).filter((id) => L.FOLDER_BY_ID[id]);
+      for (const folderId of folders) {
+        if (S.stopRequested) break;
+        const prev = D.sync.folders[folderId] || {};
+        let stopBefore = 0;
+        if (mode !== "full" && prev.lastSyncAt) {
+          stopBefore = prev.lastSyncAt - OVERLAP_MS;
+          // Read back as far as the oldest conversation still marked unread here, so messages
+          // you have since read on LinkedIn stop showing as unread.
+          const floor = Date.now() - UNREAD_LOOKBACK_MS;
+          for (const c of Object.values(D.conversations)) {
+            if (c.folder === folderId && isUnread(c) && c.lastActivityAt >= floor && c.lastActivityAt < stopBefore) stopBefore = c.lastActivityAt;
+          }
+        }
+        const startedAt = Date.now();
+        const label = FOLDER_LABEL[folderId];
+        S.progress = "Syncing " + label;
+        renderStatus();
+        const res = await client.walkFolder(folderId, {
+          stopBefore,
+          shouldStop: () => S.stopRequested,
+          onPage: (convs, info) => {
+            for (const c of convs) { D.conversations[c.urn] = c; seen.add(c.urn); invalidate(c.urn); }
+            S.progress = "Syncing " + label + ": " + info.total + " conversations read";
+            store.save("conversations", 5000);
+            refresh({ keepFocus: true });
+          },
+        });
+        if (res.stopped || S.stopRequested) break;
+        D.sync.folders[folderId] = { lastSyncAt: startedAt, read: res.total };
+        walked[folderId] = res;
+      }
+      await reconcile(walked, seen);
+      D.sync.lastSyncAt = Date.now();
+      await store.save("conversations");
+      await store.save("sync");
+      await resolveUnknownStatus();
+      await store.flush();
+    } catch (e) {
+      showError(e);
+    } finally {
+      S.busy = null;
+      S.progress = "";
+      invalidate();
+      refresh({ keepFocus: true });
+      if (S.batch) renderSendDialog();
+    }
+  }
+
+  // Removes stored conversations that LinkedIn no longer lists. Only looks at the part of each
+  // folder this sync read from start to finish: a conversation stored there but missing from
+  // LinkedIn's list was deleted, or moved to a folder that is not synced.
+  async function reconcile(walked, seen) {
+    const local = Object.values(D.conversations);
+    const gone = [];
+    for (const c of local) {
+      if (seen.has(c.urn)) continue;
+      if (c.local && Date.now() - c.local < 10 * 60000) continue; // started here moments ago; LinkedIn's list may lag
+      const w = walked[c.folder];
+      if (!w) continue;
+      // An empty answer for a folder that had several conversations is more likely a hiccup than the truth.
+      if (!w.total && local.filter((x) => x.folder === c.folder).length >= 3) continue;
+      if (w.ended || c.lastActivityAt > w.oldest) gone.push(c);
+    }
+    if (!gone.length) return;
+    // A conversation that got a new message during the sync jumps to the top of its folder and
+    // can be missed. Read the newest page of each affected folder once more before removing anything.
+    for (const folderId of Array.from(new Set(gone.map((c) => c.folder)))) {
+      if (S.stopRequested) return;
+      await sleep(600);
+      const page = await client.listConversationsPage(folderId);
+      for (const c of page.conversations) { D.conversations[c.urn] = c; seen.add(c.urn); invalidate(c.urn); }
+    }
+    for (const c of gone) {
+      if (seen.has(c.urn)) continue;
+      delete D.conversations[c.urn];
+      invalidate(c.urn);
+    }
+  }
+
+  // When the newest message is a LinkedIn notice ("Message request accepted"), the thread shows
+  // who wrote last. Fetches a few of those threads after each sync.
+  async function resolveUnknownStatus() {
+    const todo = Object.values(D.conversations)
+      .filter((c) => c.last && c.last.system && (!D.threads[c.urn] || D.threads[c.urn].fetchedAt < c.lastActivityAt))
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+      .slice(0, 25);
+    for (let i = 0; i < todo.length; i++) {
+      if (S.stopRequested) break;
+      S.progress = "Checking who wrote last: " + (i + 1) + " of " + todo.length;
+      renderStatus();
+      try { await loadThread(todo[i].urn, { quiet: true }); } catch (e) { if (["rate-limited", "signed-out", "no-tab", "api-changed", "network"].includes(e.code)) throw e; }
+      await sleep(1200);
+    }
+  }
+
+  async function downloadThreads() {
+    if (S.busy) return;
+    S.busy = "threads";
+    S.stopRequested = false;
+    hideError();
+    try {
+      await ensureReady();
+      const todo = S.filtered.length ? S.filtered.slice() : Object.values(D.conversations);
+      const need = todo.filter((c) => !D.threads[c.urn] || D.threads[c.urn].fetchedAt < c.lastActivityAt);
+      for (let i = 0; i < need.length; i++) {
+        if (S.stopRequested) break;
+        S.progress = "Downloading message text: " + (i + 1) + " of " + need.length;
+        renderStatus();
+        await loadThread(need[i].urn, { quiet: true });
+        await sleep(1500);
+      }
+    } catch (e) {
+      showError(e);
+    } finally {
+      store.flush();
+      S.busy = null;
+      S.progress = "";
+      refresh({ keepFocus: true });
+    }
+  }
+
+  // Starts over with the account that is signed in to LinkedIn now. Tags and notes are kept.
+  async function switchAccount(me) {
+    hideError();
+    D.me = me;
+    D.conversations = {};
+    D.threads = {};
+    D.drafts = {};
+    D.sync = { lastSyncAt: 0, folders: {} };
+    S.selected.clear();
+    S.active = null;
+    invalidate();
+    await Promise.all(["me", "conversations", "threads", "drafts", "sync"].map((k) => store.save(k)));
+    refresh();
+    sync("new");
+  }
+
+  function showError(e) {
+    S.error = e;
+    clear(els.banner);
+    els.banner.hidden = false;
+    const detail = typeof e.detail === "string" && e.detail && e.detail.length < 160 && ["network", "no-tab", "storage"].includes(e.code) ? " (" + e.detail + ")" : "";
+    els.banner.append(h("span", { class: "banner-text", text: (e.message || String(e)) + detail }));
+    if (e.code === "no-tab") {
+      els.banner.append(h("button", { class: "btn", type: "button", onclick: async () => {
+        hideError();
+        setConn("unknown", "Opening LinkedIn");
+        const tab = await env.openLinkedIn();
+        if (tab) await checkConnection(); else setConn("no-tab", "LinkedIn did not finish loading");
+      } }, "Open LinkedIn"));
+    }
+    if (e.code === "account-changed" && e.me) {
+      els.banner.append(h("button", { class: "btn", type: "button", title: "Removes the stored conversations of the other account. Tags and notes are kept.", onclick: () => switchAccount(e.me) }, "Switch to " + fullName(e.me)));
+    }
+    els.banner.append(h("button", { class: "btn btn-quiet", type: "button", "aria-label": "Dismiss", onclick: hideError }, icon("close")));
+    if (e.code === "signed-out") setConn("signed-out", "Signed out of LinkedIn");
+    if (e.code === "no-tab") setConn("no-tab", "No LinkedIn tab is open");
+  }
+
+  function hideError() { S.error = null; els.banner.hidden = true; clear(els.banner); }
+
+  // ---------- status bar ----------
+
+  function renderStatus() {
+    clear(els.status);
+    const conn = h("span", { class: "st-conn st-" + S.conn.state }, h("span", { class: "st-dot", "aria-hidden": "true" }), S.conn.text);
+    if (S.conn.state === "no-tab") {
+      conn.append(h("button", { class: "linklike", type: "button", onclick: async () => {
+        setConn("unknown", "Opening LinkedIn");
+        const tab = await env.openLinkedIn();
+        if (tab) await checkConnection(); else setConn("no-tab", "LinkedIn did not finish loading");
+      } }, "Open LinkedIn"));
+    }
+    const prog = h("span", { class: "st-progress", "aria-live": "polite" });
+    if (S.busy) {
+      prog.append(h("span", { class: "spinner", "aria-hidden": "true" }), S.progress || "Working");
+      prog.append(h("button", { class: "linklike", type: "button", onclick: () => {
+        S.stopRequested = true;
+        if (S.batch && S.batch.running) { S.batch.stop = true; renderSendDialog(); }
+        S.progress = "Stopping after the current request";
+        renderStatus();
+      } }, "Stop"));
+    }
+    const rel = D.sync.lastSyncAt ? relTime(D.sync.lastSyncAt) : "";
+    const last = D.sync.lastSyncAt ? (rel === "now" ? "Synced just now" : /^\d+m$/.test(rel) ? "Synced " + rel + " ago" : "Synced " + rel) : "Not synced yet";
+    els.status.append(conn, prog, h("span", { class: "st-right", title: D.sync.lastSyncAt ? fullTime(D.sync.lastSyncAt) : "" }, last));
+    els.syncBtn.disabled = !!S.busy;
+  }
+
+  // ---------- refresh ----------
+
+  function refresh(opts) {
+    applyFilter();
+    renderSide();
+    renderList();
+    renderDetail();
+    renderStatus();
+    renderDiag();
+    if (opts && opts.keepFocus && document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("row")) focusRow();
+  }
+
+  // ---------- keyboard ----------
+
+  function onKey(ev) {
+    // Leave browser shortcuts (Ctrl+K, Ctrl+J, ...) and open dialogs alone.
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (els.help.open || els.sendDlg.open) return;
+    const t = ev.target;
+    const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    if (ev.key === "/" && !typing) { ev.preventDefault(); els.qinput.focus(); els.qinput.select(); return; }
+    if (ev.key === "?" && !typing) { ev.preventDefault(); els.help.showModal(); return; }
+    if (ev.key === "n" && !typing) { ev.preventDefault(); openSendDialog(false); return; }
+    if (typing) return;
+    const n = S.filtered.length;
+    if ((ev.key === "j" || ev.key === "ArrowDown") && n) { ev.preventDefault(); S.focus = Math.min(n - 1, S.focus + 1); updateRowFocus(); return; }
+    if ((ev.key === "k" || ev.key === "ArrowUp") && n) {
+      ev.preventDefault();
+      if (S.focus <= 0) { els.qinput.focus(); return; }
+      S.focus = S.focus - 1; updateRowFocus(); return;
+    }
+    if ((ev.key === "Enter" || ev.key === "o") && S.focus >= 0 && S.filtered[S.focus]) { ev.preventDefault(); openConversation(S.filtered[S.focus].urn); return; }
+    if (ev.key === "x" && S.focus >= 0 && S.filtered[S.focus]) {
+      ev.preventDefault();
+      const urn = S.filtered[S.focus].urn;
+      toggleSelect(urn, S.focus, ev.shiftKey, !S.selected.has(urn));
+      return;
+    }
+    if (ev.key === "Escape") {
+      if (S.selected.size) { S.selected.clear(); refresh(); return; }
+      if (S.active) { S.active = null; refresh(); return; }
+    }
+  }
+
+  function updateRowFocus() {
+    els.listBody.querySelectorAll("tr.row").forEach((r) => r.setAttribute("tabindex", r.dataset.index === String(S.focus) ? "0" : "-1"));
+    focusRow();
+  }
+
+  // ---------- start ----------
+
+  async function start(root) {
+    // Two open copies would overwrite each other's tags and notes.
+    const other = env.otherAppTab ? await env.otherAppTab() : null;
+    if (other) {
+      root.appendChild(h("div", { class: "empty" },
+        h("h2", { text: "The Inbox Manager is already open in another tab" }),
+        h("p", { text: "Use that tab so your tags, notes and drafts stay in one place." }),
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => env.focusTab(other) }, "Go to that tab")));
+      return;
+    }
+    await store.load();
+    client.setQueryIds(D.queryIds);
+    if (D.me) client.setMe(D.me.urn);
+    buildShell(root);
+    els.qinput.value = D.prefs.query || "";
+    els.qinput.addEventListener("input", onQueryInput);
+    els.qinput.addEventListener("keydown", onQueryKey);
+    els.qinput.addEventListener("scroll", syncScroll);
+    els.qinput.addEventListener("keyup", (ev) => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End") { renderDiag(); openSuggest(); } });
+    els.qinput.addEventListener("click", () => { renderDiag(); openSuggest(); });
+    els.qinput.addEventListener("focus", () => renderDiag());
+    els.qinput.addEventListener("blur", () => { setTimeout(closeSuggest, 120); renderDiag(); });
+    els.qclear.addEventListener("click", () => { setQuery(""); els.qinput.focus(); });
+    els.syncBtn.addEventListener("click", () => sync("new"));
+    els.helpBtn.addEventListener("click", () => els.help.showModal());
+    els.sideToggle.addEventListener("click", () => document.body.classList.toggle("side-open"));
+    document.addEventListener("keydown", onKey);
+    if (env.onStorageChanged) env.onStorageChanged((changes) => { if (changes.queryIds) { D.queryIds = changes.queryIds.newValue || {}; client.setQueryIds(D.queryIds); } });
+    // Write anything still waiting to be saved when the tab closes.
+    window.addEventListener("pagehide", () => { store.flush(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) store.flush(); });
+    window.addEventListener("beforeunload", (ev) => { if (S.batch && S.batch.running) { ev.preventDefault(); ev.returnValue = ""; } });
+    // Keeps "5m" and "Synced 5m ago" current.
+    setInterval(() => {
+      if (document.hidden) return;
+      renderStatus();
+      if (!S.busy && Date.now() - S.lastListRender > 5 * 60000) refresh({ keepFocus: true });
+    }, 60000);
+    renderQueryHighlight();
+    refresh();
+    await checkConnection();
+    if (!D.sync.lastSyncAt && S.conn.state === "ok") sync("new");
+  }
+
+  LIM.app = { start, sync, loadThread, _state: S, _data: D, _client: client, _store: store };
+})(window.LIM = window.LIM || {});
