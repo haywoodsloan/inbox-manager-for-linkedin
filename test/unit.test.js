@@ -1763,6 +1763,27 @@ t("tag macros: tags written as name: value", () => {
   same(Object.keys(shared), ["event"]);
   same(Object.keys(M.sharedFields([])), []);
 });
+t("macros: the filled-in text in parts, for the preview", () => {
+  const ctx = { fields: M.fieldsOf(["event: DevDays", "team: Docs"]) };
+  const fields = M.fieldsOf(["event: DevDays"]);
+  const parts = M.fillParts("Hi {first} {lastName}, {tag:event} {tag:team} {frstName} {", { first: "Contoso Careers", last: "" }, fields, ctx);
+  same(parts, [
+    { text: "Hi " },
+    { text: "Contoso Careers", raw: "{first}", missing: false, id: "firstName" },
+    { text: " " },
+    { text: "", raw: "{lastName}", missing: true, id: "lastName" },
+    { text: ", " },
+    { text: "DevDays", raw: "{tag:event}", missing: false, field: "event" },
+    { text: " " },
+    { text: "", raw: "{tag:team}", missing: true, field: "team" },
+    { text: " " },
+    { text: "{frstName}", error: true },
+    { text: " {" },
+  ], "a lone { is text");
+  assert.strictEqual(parts.map((x) => x.text).join(""), M.fill("Hi {first} {lastName}, {tag:event} {tag:team} {frstName} {", { first: "Contoso Careers", last: "" }, fields, ctx));
+  same(M.fillParts("", null, null), []);
+  same(M.fillParts("{firstName}", null, null), [{ text: "", raw: "{firstName}", missing: true, id: "firstName" }], "no one person: nothing to put in");
+});
 t("tag macros: {tag:...} never clashes with the name macros", () => {
   const ctx = { fields: M.fieldsOf(["event: DevDays", "Company name: Contoso", "name: Nick", "first: Uno"]) };
   const tm = (text) => M.parse(text, ctx).macros.map((m) => [m.raw, m.id, m.field, m.diag ? m.diag.message : null]);

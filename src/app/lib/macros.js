@@ -228,9 +228,22 @@
   // (fieldsOf its tags) for the tag macros. Unknown or unfinished macros are left as typed; the
   // dialog does not send while there are any.
   function fill(text, person, fields, ctx) {
+    return fillParts(text, person, fields, ctx).map((x) => x.text).join("");
+  }
+
+  // The filled-in text in parts, for a preview: { text } as typed, { text, error: true } for a
+  // mistake (left as typed), or { text, raw, id | field, missing } for a macro, where text is
+  // what it becomes and missing says it has nothing to put in for this conversation.
+  function fillParts(text, person, fields, ctx) {
     const names = namesOf(person);
-    return parse(text, ctx || { fields: fields || Object.create(null) }).tokens
-      .map((t) => (t.type !== "macro" || t.diag ? t.raw : t.id ? names[t.id] : valueOf(fields, t.field))).join("");
+    return parse(text, ctx || { fields: fields || Object.create(null) }).tokens.map((t) => {
+      if (t.type !== "macro") return { text: t.raw };
+      if (t.diag) return { text: t.raw, error: true };
+      const value = t.id ? names[t.id] : valueOf(fields, t.field);
+      const out = { text: value || "", raw: t.raw, missing: !value };
+      if (t.id) out.id = t.id; else out.field = t.field;
+      return out;
+    });
   }
 
   // The macros in `text` that would be empty for this conversation, as labels.
@@ -283,5 +296,5 @@
     return { level: "info", text: s };
   }
 
-  LIM.macros = { MACROS, IDS, ALIASES, parse, fill, missing, namesOf, fieldsOf, sharedFields, valueOf, suggest, describe, label, keyOf };
+  LIM.macros = { MACROS, IDS, ALIASES, parse, fill, fillParts, missing, namesOf, fieldsOf, sharedFields, valueOf, suggest, describe, label, keyOf };
 })(window.LIM = window.LIM || {});

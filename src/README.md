@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, send one message to several conversations, and archive or delete them. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.10.0. Not affiliated with LinkedIn.
+Version 0.11.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.10.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.11.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -130,7 +130,9 @@ For example, `Hi {firstName}, ...` reaches Ana Ruiz as `Hi Ana, ...` and Bo Chen
 Macros work the same in every box you write a message in: the message and the InMail subject of the **New message** dialog, and the reply box under a conversation, where they are filled in for that conversation. A draft keeps its macros as you typed them.
 
 - Type `{` in a message box to pick a macro from a list (arrows and `Tab` or `Enter`; `Esc` closes the list). Other ways of writing them work too: `{first}`, `{first_name}`, `{last}`, `{name}`, `{{firstName}}`, in any case.
-- Macros are colored in the box. Hover over one, or put the cursor in it, to see what it becomes for the conversation you reply to, or for the first person in the **To** box. With the cursor elsewhere, the line under the box shows the whole message as that person gets it. In the dialog, that line speaks for the subject while the cursor is in the subject.
+- Macros are colored in the box. Hover over one, or put the cursor in it, to see what it becomes. The line under the box says what the macro at the cursor does, or what is wrong with it; in the dialog it speaks for the subject while the cursor is in the subject.
+- While a message has macros, a **Preview** under the box shows the whole message, and the InMail subject, as it will be sent, with the filled-in parts marked. A long message scrolls inside the preview.
+- With several people in the **To** box, pick whose message the preview shows from the dropdown next to **Preview**. Each name in it says what is missing for them, such as "no “event: …” tag". Hovering over a macro in the box then also says what it becomes for that person. In the preview, a macro with nothing to put in for them stays as typed, in red, and a name LinkedIn doesn't have shows as "no last name".
 - Macros work for everyone you can send separate messages to: your conversations, connections, message requests and InMail, in any mix. InMail subjects can have macros too.
 - A misspelled or unfinished macro, such as `{frstName}` or `{first`, is underlined in red with what it probably should be, and nothing is sent until it is fixed. Braces that don't look like a macro name, like `{ }` or `:-{)`, are sent as typed.
 - Name macros can't go in a new group conversation, where everyone sees the same message, or into a group conversation you already have, which has no one name to use, whether you reply to it or pick it in the dialog. The dialog says so and offers to send separate messages or to take those conversations out. Tag macros (below) work there.

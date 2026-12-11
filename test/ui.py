@@ -893,6 +893,13 @@ def run(pw):
         pg.wait_for_function("!document.querySelector('.rcpt.is-pending') && !(LIM.app._state.batch && LIM.app._state.batch.creditsBusy)", timeout=timeout); time.sleep(0.15)
     def profile(slug): return "https://www.linkedin.com/in/%s/" % slug
     def conv_urn(cid): return "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,%s)" % cid
+    # The preview under a message box: whose it is, the dropdown, the subject, the text and its marked parts.
+    def preview(pg, pid="mx-preview"):
+        return pg.evaluate("""id => { const r = document.getElementById(id); if (!r || r.hidden) return null;
+            const s = r.querySelector('.pv-select'), sub = r.querySelector('.pv-subject');
+            return { who: r.querySelector('.pv-who').textContent, options: s.hidden ? [] : [...s.options].map(o => o.textContent), picked: s.hidden ? '' : s.selectedOptions[0].textContent,
+                     subject: sub.hidden ? null : sub.querySelector('.pv-subject-text').textContent, body: r.querySelector('.pv-body').textContent,
+                     marks: [...r.querySelectorAll('.pv-body [class^=pv-]')].map(e => e.className.replace(/^pv-/, '').replace(' is-tag', '+tag') + ':' + e.textContent) }; }""", pid)
     def selected(pg): return pg.evaluate("[...LIM.app._state.selected].sort()")
     def filtered(pg): return pg.evaluate("LIM.app._state.filtered.map(c => c.urn)")
     def sync_now(pg):
@@ -1446,7 +1453,9 @@ def run(pw):
         write("Hi {firstName},\nA note for {fullName} ({lastName}) about the style guide.")
         check("macros: fixed, the message can go out", not pg.locator(go).is_disabled() and marks() == ["{firstName}", "{fullName}", "{lastName}"], marks())
         pg.locator(".dlg-text").evaluate("e => e.blur()"); time.sleep(0.2)
-        check("macros: away from the box, the line shows how the first person gets it", diag() == "Ana Ruiz gets: Hi Ana, A note for Ana Ruiz (Ruiz) about the style guide.", diag())
+        pv = preview(pg)
+        check("macros: the preview shows the whole message as the first person gets it", pv and pv["who"] == "for" and pv["picked"] == "Ana Ruiz" and pv["body"] == "Hi Ana,\nA note for Ana Ruiz (Ruiz) about the style guide." and pv["marks"] == ["fill:Ana", "fill:Ana Ruiz", "fill:Ruiz"], pv)
+        check("macros: the line under the box no longer repeats it", "gets:" not in diag(), diag())
         check("macros: a missing last name is pointed out, without stopping the send", "LinkedIn has no last name for Contoso Careers, so {lastName} will be blank" in warn() and not pg.locator(go).is_disabled(), warn())
         pg.fill(".subject-input", "For {first}: the style guide")
         pg.screenshot(path=OUT + "/30-macros.png")
@@ -1490,7 +1499,7 @@ def run(pw):
         check("macros: a group conversation has no one name, so it can't be sent with macros", "can't be filled in for the group conversation Docs writers weekly" in w and pg.locator(go).is_disabled(), [w, group_name])
         pg.click(".mx-warn .linklike"); time.sleep(0.2)
         check("macros: one click takes the group conversation out", "Docs writers weekly" not in " ".join(chips()) and len(chips()) == 2 and not pg.locator(go).is_disabled() and warn() == "", [chips(), warn()])
-        check("macros: a name made of markup shows as text in the preview", pg.evaluate("window.__xss === undefined && !document.querySelector('.mx-diag *, .mx-hl img, .mx-hl script, .mx-hl svg')"))
+        check("macros: a name made of markup shows as text in the preview", pg.evaluate("window.__xss === undefined && !document.querySelector('.mx-diag *, .mx-hl img, .mx-hl script, .mx-hl svg, .mx-preview img, .mx-preview script, .mx-preview svg')"))
         # LinkedIn stops the batch after the first; the rest still get their own names later
         pg.evaluate("(() => { let n = 0; __li.hook = e => e.method === 'POST' && /createMessage/.test(e.path) && n++ === 1 ? {status: 429} : null; })()")
         n0 = len(posts(pg))
@@ -1509,7 +1518,8 @@ def run(pw):
         pg.check(".send-mode input[value=group]"); time.sleep(0.15)
         write("Hi {firstName}")
         check("macros: a new group conversation can't have macros", "Everyone in a group conversation sees the same message" in warn() and pg.locator(go).is_disabled(), warn())
-        check("macros: and the box does not show one person's version", "gets:" not in diag(), diag())
+        pv = preview(pg)
+        check("macros: and the preview shows everyone's message, with the name it can't fill in", pv and pv["who"] == "for everyone in the group" and pv["options"] == [] and pv["marks"] == ["missing:{firstName}"], pv)
         pg.click(".mx-warn .linklike"); time.sleep(0.2)
         check("macros: switching to separate messages makes it sendable", pg.is_checked(".send-mode input[value=separate]") and warn() == "" and not pg.locator(go).is_disabled())
         pg.check(".send-mode input[value=group]"); time.sleep(0.15)
@@ -1553,7 +1563,8 @@ def run(pw):
         anais = pg.evaluate("LIM.app._state.batch.items[0].recipientUrn")
         write("Bonjour {firstName} {lastName}, {fullName}")
         pg.locator(".dlg-text").evaluate("e => e.blur()"); time.sleep(0.2)
-        check("macros: the preview uses the picked connection's name", diag() == "Anaïs Moreau gets: Bonjour Anaïs Moreau, Anaïs Moreau", diag())
+        pv = preview(pg)
+        check("macros: the preview uses the picked connection's name", pv and pv["picked"] == "Anaïs Moreau" and pv["body"] == "Bonjour Anaïs Moreau, Anaïs Moreau", pv)
         n0 = len(posts(pg))
         pg.click(go); finished(pg)
         p = got(posts(pg)[n0:])
@@ -1610,7 +1621,12 @@ def run(pw):
         tag("2-G1", "company: Microsoft", "event: DevDays")
         write("See you at {tag:event}! From the {tag:company} docs team")
         blur()
-        check("tag macros: once it is tagged, it can go out, and the group conversation is shown first", warn() == "" and not pg.locator(go).is_disabled() and diag() == "Docs writers weekly gets: See you at DevDays! From the Microsoft docs team", [warn(), diag()])
+        pv = preview(pg)
+        check("tag macros: once it is tagged, it can go out, and the group conversation is shown first", warn() == "" and not pg.locator(go).is_disabled() and pv["picked"] == "Docs writers weekly" and pv["body"] == "See you at DevDays! From the Microsoft docs team" and pv["marks"] == ["fill+tag:DevDays", "fill+tag:Microsoft"], [warn(), pv])
+        pg.select_option("#mx-preview-who", conv_urn("2-T1")); time.sleep(0.15)
+        pv = preview(pg)
+        check("tag macros: picking Bo in the preview shows his own tag's value", pv["picked"] == "Bo Chen" and pv["body"] == "See you at Build! From the Microsoft docs team", pv)
+        pg.select_option("#mx-preview-who", GROUP); time.sleep(0.1)
         n0 = len(posts(pg))
         pg.click(go); finished(pg)
         p = got(posts(pg)[n0:])
@@ -1645,7 +1661,8 @@ def run(pw):
         check("tag macros: a value they don't all have is named", "No “company: …” tag on Ana Ruiz" in warn() and pg.locator(go).is_disabled(), warn())
         write("Meet at {tag:event}")
         blur()
-        check("tag macros: with a value everyone shares, the group message can go", warn() == "" and not pg.locator(go).is_disabled() and diag() == "Everyone gets: Meet at DevDays", [warn(), diag()])
+        pv = preview(pg)
+        check("tag macros: with a value everyone shares, the group message can go", warn() == "" and not pg.locator(go).is_disabled() and pv["who"] == "for everyone in the group" and pv["body"] == "Meet at DevDays", [warn(), pv])
         write("Hi {firstName}, meet at {tag:event}")
         check("tag macros: name macros are still refused in a new group", "Everyone in a group conversation sees the same message" in warn() and pg.locator(go).is_disabled(), warn())
         write("Meet at {tag:event}")
@@ -1708,7 +1725,7 @@ def run(pw):
 
         # a one-to-one conversation: the same box as in the new message dialog
         check("reply macros: opened Ana's conversation", open_conv('name:"Ana Ruiz" -is:group', "2-T0"))
-        check("reply macros: no line under the box while there are no macros", diag() == "" and pg.locator("#mx-reply-diag").is_hidden())
+        check("reply macros: no line or preview under the box while there are no macros", diag() == "" and pg.locator("#mx-reply-diag").is_hidden() and preview(pg, "mx-reply-preview") is None)
         pg.click(box); pg.keyboard.type("Hi {"); time.sleep(0.15)
         pg.screenshot(path=OUT + "/31-reply-macros.png")
         check("reply macros: { lists the macros", sugg()[:3] == ["{firstName}", "{lastName}", "{fullName}"], sugg())
@@ -1723,7 +1740,8 @@ def run(pw):
         check("reply macros: the line says what it becomes", "For Ana Ruiz: Ana" in diag(), diag())
         check("reply macros: the draft keeps the macro as typed", pg.evaluate("u => LIM.app._data.drafts[u]", ANA) == "Hi {firstName}")
         blur()
-        check("reply macros: away from the box, the line shows the reply as Ana gets it", diag() == "Ana Ruiz gets: Hi Ana", diag())
+        pv = preview(pg, "mx-reply-preview")
+        check("reply macros: the preview shows the reply as Ana gets it", pv and pv["who"] == "for Ana Ruiz" and pv["options"] == [] and pv["body"] == "Hi Ana" and pv["marks"] == ["fill:Ana"], pv)
         b = pg.locator("#mx-reply-hl .mx").first.bounding_box()
         pg.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2); time.sleep(0.1)
         check("reply macros: hovering over a macro says what it is", "their first name" in (pg.get_attribute(box, "title") or ""), pg.get_attribute(box, "title"))
@@ -1764,7 +1782,8 @@ def run(pw):
         tag("2-G1", "event: Build")
         write("See everyone at {tag:event}")
         blur()
-        check("reply macros: a tag macro works in a group conversation", not pg.locator(send).is_disabled() and diag() == "Docs writers weekly gets: See everyone at Build", [status(), diag()])
+        pv = preview(pg, "mx-reply-preview")
+        check("reply macros: a tag macro works in a group conversation", not pg.locator(send).is_disabled() and pv["who"] == "for Docs writers weekly" and pv["body"] == "See everyone at Build", [status(), pv])
         n0 = len(posts(pg))
         pg.click(send); wait_sent(n0)
         p = posts(pg)[n0:]
@@ -1785,7 +1804,8 @@ def run(pw):
         check("reply macros: opened the conversation with a hostile name", open_conv("onerror", "2-X1"))
         write("Dear {fullName}")
         blur()
-        check("reply macros: a hostile name shows as text in the preview", "<img src=x" in diag() and pg.evaluate("window.__xss === undefined && !document.querySelector('#mx-reply-diag *, #mx-reply-hl img, #mx-reply-hl script')"), diag())
+        pv = preview(pg, "mx-reply-preview")
+        check("reply macros: a hostile name shows as text in the preview", "<img src=x" in pv["body"] and pg.evaluate("window.__xss === undefined && !document.querySelector('#mx-reply-diag *, #mx-reply-hl img, #mx-reply-hl script, #mx-reply-preview img, #mx-reply-preview script')"), pv)
         write("")
 
         # the InMail subject in the dialog works the same way
@@ -1806,7 +1826,8 @@ def run(pw):
         blur(".subject-input")
         check("reply macros: away from the subject, the line is the message's again", pg.inner_text("#mx-diag") == "", pg.inner_text("#mx-diag"))
         pg.fill(".dlg-text", "Hello {firstName}"); time.sleep(0.1); blur(".dlg-text")
-        check("reply macros: the message's preview is back", pg.inner_text("#mx-diag") == "Victor Hale gets: Hello Victor", pg.inner_text("#mx-diag"))
+        pv = preview(pg)
+        check("reply macros: the preview shows the InMail's subject and message", pv and pv["who"] == "for Victor Hale" and pv["subject"] == "For Victor from Docs" and pv["body"] == "Hello Victor", pv)
         b = pg.locator("#mx-subject-hl .mx").first.bounding_box()
         pg.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2); time.sleep(0.1)
         check("reply macros: hovering over a subject macro says what it is", "their first name" in (pg.get_attribute(".subject-input", "title") or ""), pg.get_attribute(".subject-input", "title"))
@@ -1821,8 +1842,102 @@ def run(pw):
         check("no console errors (reply macros)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    def previewing():
+        pg = page(gap=300)
+        go = ".dlg-foot .btn-primary"
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent)")
+        def add_by_name(name):
+            pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2)
+            pg.locator(".add-option").filter(has=pg.locator(".add-name", has_text=re.compile("^" + re.escape(name) + "$"))).first.dispatch_event("mousedown"); time.sleep(0.2)
+        def pick(key): pg.select_option("#mx-preview-who", key); time.sleep(0.15)
+        def tag(cid, *names): pg.evaluate("([u, n]) => { LIM.app._data.tags[u] = n; }", [conv_urn(cid), list(names)])
+        def tip_on(sel_hl, box, i=0):
+            b = pg.locator(sel_hl + " .mx").nth(i).bounding_box()
+            pg.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2); time.sleep(0.1)
+            t = pg.get_attribute(box, "title") or ""
+            pg.mouse.move(5, 5); time.sleep(0.05)
+            return t
+        ANA, BO, ORG, GROUP = conv_urn("2-T0"), conv_urn("2-T1"), conv_urn("2-X2"), conv_urn("2-G1")
+        VIC = "urn:li:fsd_profile:ACoAAVICT_4"
+        tag("2-T0", "event: DevDays"); tag("2-T1", "event: Build")
+        lines = "\n".join("Line %d of the plan, long enough to wrap in the preview box when the window is narrow." % i for i in range(1, 41))
+        text = "Hi {firstName},\n" + lines + "\nSee you at {tag:event}, {fullName}."
+        def filled(first, full, event): return "Hi %s,\n%s\nSee you at %s, %s." % (first, lines, event, full)
+
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        add_by_name("Ana Ruiz"); add_by_name("Bo Chen"); add_by_name("Contoso Careers"); add_by_name("Docs writers weekly")
+        paste_into(pg, profile("victor-hale")); lookups_done(pg)
+        check("preview: five recipients of four kinds", chips() == ["Ana Ruiz", "Bo Chen", "Contoso Careers", "Docs writers weekly", "Victor Hale"], chips())
+        pg.fill(".dlg-text", "No macros here"); time.sleep(0.15)
+        check("preview: none while the message has no macros", preview(pg) is None)
+        pg.fill(".dlg-text", text); time.sleep(0.2)
+        pv = preview(pg)
+        check("preview: a dropdown names everyone, with what is missing for whom", pv and pv["who"] == "for" and pv["options"] == ["Ana Ruiz", "Bo Chen", "Contoso Careers · no “event: …” tag", "Docs writers weekly · no one name", "Victor Hale · no “event: …” tag"], pv and pv["options"])
+        check("preview: it starts with the first in the To box", pv["picked"] == "Ana Ruiz" and pv["body"] == filled("Ana", "Ana Ruiz", "DevDays"), pv["picked"])
+        g = pg.evaluate("(() => { const b = document.querySelector('#mx-preview-body'); return [b.scrollHeight > b.clientHeight, getComputedStyle(b).overflowY]; })()")
+        check("preview: a long message scrolls inside the preview", g == [True, "auto"], g)
+        pg.evaluate("(() => { const b = document.querySelector('#mx-preview-body'); b.scrollTop = b.scrollHeight; })()"); time.sleep(0.1)
+        g = pg.evaluate("(() => { const b = document.querySelector('#mx-preview-body'), r = b.getBoundingClientRect(), last = [...b.querySelectorAll('.pv-fill')].pop().getBoundingClientRect(); return last.top >= r.top && last.bottom <= r.bottom + 1; })()")
+        check("preview: scrolled down, the end of the message is there", g)
+        pg.fill(".add-input", "x"); time.sleep(0.15); pg.fill(".add-input", ""); time.sleep(0.15)
+        check("preview: it keeps its place while the dialog redraws", pg.evaluate("(() => { const b = document.querySelector('#mx-preview-body'); return b.scrollTop > 0; })()"))
+        pg.locator("#mx-preview").evaluate("e => e.scrollIntoView({ block: 'end' })"); time.sleep(0.1)
+        pg.screenshot(path=OUT + "/32-preview.png")
+
+        # picking someone else
+        pick(BO)
+        pv = preview(pg)
+        check("preview: picking Bo shows his message", pv["picked"] == "Bo Chen" and pv["body"] == filled("Bo", "Bo Chen", "Build") and pv["marks"] == ["fill:Bo", "fill+tag:Build", "fill:Bo Chen"], pv["marks"])
+        pg.locator(".dlg-text").evaluate("e => { e.scrollTop = 0; e.dispatchEvent(new Event('scroll')); }"); time.sleep(0.1)
+        check("preview: the macros' tips follow the pick", "For Bo Chen: Bo" in tip_on("#mx-hl", ".dlg-text"), tip_on("#mx-hl", ".dlg-text"))
+        pick(ORG)
+        pv = preview(pg)
+        check("preview: Contoso Careers is missing the tag, shown in red", pv["marks"] == ["fill:Contoso Careers", "missing:{tag:event}", "fill:Contoso Careers"], pv["marks"])
+        check("preview: the red part says why", "No “event: …” tag on Contoso Careers" in pg.get_attribute("#mx-preview-body .pv-missing", "title"), pg.get_attribute("#mx-preview-body .pv-missing", "title"))
+        pick(GROUP)
+        pv = preview(pg)
+        check("preview: a group conversation can't fill in names", pv["marks"] == ["missing:{firstName}", "missing:{tag:event}", "missing:{fullName}"] and "can't be filled in for Docs writers weekly" in pg.get_attribute("#mx-preview-body .pv-missing", "title"), [pv["marks"], pg.get_attribute("#mx-preview-body .pv-missing", "title")])
+        tag("2-G1", "event: DevDays")
+        pg.fill(".dlg-text", text + " "); time.sleep(0.15)
+        check("preview: tagging it fills its tag in", preview(pg)["marks"] == ["missing:{firstName}", "fill+tag:DevDays", "missing:{fullName}"], preview(pg)["marks"])
+        # InMail: the subject is previewed for whoever gets InMail
+        pg.fill(".subject-input", "Plan for {firstName}"); time.sleep(0.15)
+        check("preview: no subject for someone who doesn't get InMail", preview(pg)["subject"] is None)
+        pick(VIC)
+        pv = preview(pg)
+        check("preview: Victor's InMail shows its subject", pv["picked"].startswith("Victor Hale") and pv["subject"] == "Plan for Victor" and "missing:{tag:event}" in pv["marks"], pv)
+        check("preview: the subject's tips follow the pick too", "For Victor Hale: Victor" in tip_on("#mx-subject-hl", ".subject-input"), tip_on("#mx-subject-hl", ".subject-input"))
+        # the one picked leaves the To box: back to the first
+        pg.click(".rcpt:has-text('Victor Hale') .chip-x"); time.sleep(0.2)
+        pv = preview(pg)
+        check("preview: when the person picked is taken out, it goes back to the first", pv["picked"] == "Ana Ruiz" and pv["subject"] is None, pv["picked"])
+        # with one person left, no dropdown
+        for n in ["Bo Chen", "Contoso Careers", "Docs writers weekly"]:
+            pg.click(".rcpt:has-text('%s') .chip-x" % n); time.sleep(0.15)
+        pv = preview(pg)
+        check("preview: one person, no dropdown", pv["who"] == "for Ana Ruiz" and pv["options"] == [] and pg.locator("#mx-preview-who").is_hidden(), pv)
+        pg.fill(".dlg-text", "{lastName}"); time.sleep(0.15)
+        pg.evaluate("u => { LIM.app._state.batch.items[0].person = { urn: 'x', first: 'Ana', last: '', name: 'Ana' }; }", ANA)
+        pg.fill(".dlg-text", "Hi {firstName} {lastName}"); time.sleep(0.15)
+        pv = preview(pg)
+        check("preview: a name LinkedIn doesn't have shows as left out", pv["marks"] == ["fill:Ana", "blank:no last name"], pv["marks"])
+        pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
+
+        # the reply box shows the whole reply too
+        setq(pg, 'name:"Ana Ruiz" -is:group'); pg.locator("tr.row").first.click(); time.sleep(0.6)
+        pg.fill(".composer .composer-input", text); time.sleep(0.2)
+        pv = preview(pg, "mx-reply-preview")
+        check("preview: the reply box previews the whole reply", pv and pv["who"] == "for Ana Ruiz" and pv["body"] == filled("Ana", "Ana Ruiz", "DevDays"), pv and pv["body"][:80])
+        g = pg.evaluate("(() => { const b = document.querySelector('#mx-reply-preview-body'), c = document.querySelector('.composer').getBoundingClientRect(); return [b.scrollHeight > b.clientHeight, c.bottom <= innerHeight + 1, c.top > 0]; })()")
+        check("preview: a long reply scrolls in its preview, and the reply box stays on screen", g == [True, True, True], [g, pg.evaluate("(() => { const q = s => { const e = document.querySelector(s); return e ? Math.round(e.getBoundingClientRect().height) : null; }; return { inner: innerHeight, detail: q('.detail'), head: q('.d-head'), actions: q('.d-actions'), fixed: q('.d-fixed'), scroll: q('.d-scroll'), composer: q('.composer'), ta: q('.composer .composer-input'), pv: q('#mx-reply-preview'), diag: q('#mx-reply-diag'), dtop: Math.round(document.querySelector('.detail').getBoundingClientRect().top) }; })()")])
+        pg.screenshot(path=OUT + "/33-reply-preview.png")
+        pg.fill(".composer .composer-input", ""); pg.locator(".composer .composer-input").dispatch_event("input"); time.sleep(0.15)
+        check("preview: emptied, the reply box's preview goes away", preview(pg, "mx-reply-preview") is None)
+        check("no console errors (preview)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

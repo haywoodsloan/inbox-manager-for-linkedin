@@ -1125,7 +1125,8 @@
       },
       busy: () => !!(S.sendState[urn] && S.sendState[urn].sending),
     });
-    c.form = h("div", { class: "composer-form" }, c.mx.field, c.mx.diag, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
+    c.preview = buildPreview("mx-reply-preview");
+    c.form = h("div", { class: "composer-form" }, c.mx.field, c.mx.diag, c.preview.root, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
     c.picker.dropZone(c.form, c.input);
     c.root = h("footer", { class: "composer" }, c.blocked, c.form);
     c.input.addEventListener("input", () => {
@@ -1162,6 +1163,7 @@
     const batchRunning = !!(S.batch && S.batch.running);
     c.input.readOnly = !!st.sending; // read-only, not disabled: a disabled box would lose the cursor
     c.mx.refresh();
+    renderPreview(c.preview, replyPreview(d.urn, c.input.value));
     c.picker.render();
     c.btn.disabled = (!len && !files.length) || over || !!mx.problem || !!st.sending || batchRunning;
     c.btn.lastChild.textContent = st.sending ? "Sending" : "Send";
@@ -1268,6 +1270,7 @@
       over: h("p", { class: "dlg-warn", role: "alert" }),
       text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
       mxWarn: h("div", { class: "dlg-warn mx-warn", role: "alert", hidden: true }),
+      preview: buildPreview("mx-preview"),
       howNote: h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }),
       count: h("span", { class: "composer-count" }),
       progress: h("div", { class: "dlg-part", hidden: true }),
@@ -1302,7 +1305,7 @@
     const composing = () => !!(S.batch && S.batch.phase === "compose");
     sd.mx = macroEditor(sd.text, { id: "mx", sample: (p) => macroSample(S.batch, p), enabled: composing, hint: (ctx) => macroHint(S.batch, ctx) });
     sd.subjectMx = macroEditor(sd.subject, {
-      id: "mx-subject", line: true, diag: sd.mx.diag, home: sd.mx, prefix: "Subject: ", gets: (who) => "Subject for " + who + ": ",
+      id: "mx-subject", line: true, diag: sd.mx.diag, home: sd.mx, prefix: "Subject: ",
       sample: (p) => subjectSample(S.batch, p), enabled: composing,
     });
     sd.compose.append(
@@ -1310,7 +1313,7 @@
       sd.mode, sd.groupWarn,
       sd.reqNote, sd.inNote, sd.addNote, sd.over, sd.credits, sd.leftOut,
       sd.subjectHead, sd.subjectMx.field,
-      h("h3", { text: "Message" }), sd.mx.field, sd.mx.diag, sd.mxWarn, sd.picker.list, sd.picker.input, sd.fileNote,
+      h("h3", { text: "Message" }), sd.mx.field, sd.mx.diag, sd.mxWarn, sd.preview.root, sd.picker.list, sd.picker.input, sd.fileNote,
       h("div", { class: "dlg-under" }, sd.picker.btn, sd.howNote, sd.count));
     sd.picker.dropZone(sd.compose, sd.text);
     sd.progress.append(sd.sentSubject, sd.quote, sd.sentFiles, sd.list, sd.summary);
@@ -1643,14 +1646,14 @@
   // text a second time underneath, with each macro colored, the same way the search bar does; the
   // box's own text is transparent, and the caret and selection are its own. Typing { lists the
   // macros, hovering over one says what it becomes, and the line under the box (diag) says what
-  // the macro at the cursor does, the first mistake, or how the message reads once filled in.
+  // the macro at the cursor does, or the first mistake. The preview (buildPreview) shows the whole
+  // message as it will be sent.
   //   o.id        names the list of suggestions and the line under the box (id-suggest, id-diag)
   //   o.sample(p) whose version to show: { who, person, fields } (see macroSample), or null
   //   o.enabled() whether suggestions may open (not while the message is going out)
   //   o.hint(ctx) what the line says while there are no macros, if anything
   //   o.diag      a line shared with another box; the box with the focus writes it, else o.home
   //   o.prefix    put before what the line says about this box ("Subject: ")
-  //   o.gets(who) how a preview starts ("Ana Ruiz gets: ")
   //   o.line      a one-line box: no new lines, and it grows to show the whole text
   //   o.hideEmpty hide the line while it has nothing to say
   function macroEditor(input, o) {
@@ -1728,11 +1731,6 @@
       let d = document.activeElement === input && input.selectionStart === input.selectionEnd ? M.describe(text, input.selectionStart || 0, s, ctx) : null;
       if (d) d = { level: d.level, text: (o.prefix || "") + d.text };
       if (!d && p.errors.length) d = { level: "error", text: (o.prefix || "") + p.errors[0].diag.message };
-      // How the message reads, when everything in it can be filled in.
-      if (!d && (p.used.length || p.fields.length) && s && !(p.used.length && !s.person) && p.fields.every((k) => M.valueOf(s.fields, k))) {
-        const filled = M.fill(text, s.person, s.fields, ctx).trim().replace(/\s+/g, " ");
-        d = { level: "preview", text: (o.gets ? o.gets(s.who) : s.who + " gets: ") + (filled.length > 160 ? filled.slice(0, 159) + "…" : filled) };
-      }
       if (!d && !p.used.length && !p.fields.length && o.hint) {
         const hint = o.hint(ctx);
         if (hint) d = { level: "hint", text: hint };
@@ -1870,6 +1868,122 @@
     return ed;
   }
 
+  // ---- the preview: the whole message as one person gets it, macros filled in ----
+
+  // Shown under a message box while the message (or InMail subject) has macros. Its head names
+  // whose message it is; with several people in the To box, a dropdown picks whose. Filled-in
+  // parts are marked, and a macro with nothing to put in for that person is shown as typed, in red.
+  function buildPreview(id) {
+    const pv = {
+      who: h("span", { class: "pv-who" }),
+      select: h("select", { class: "pv-select", id: id + "-who", "aria-label": "Whose message to preview" }),
+      subject: h("div", { class: "pv-subject" }),
+      body: h("div", { class: "pv-body", id: id + "-body", tabindex: "0", role: "document", "aria-label": "The message, as it will be sent" }),
+      onPick: null,
+    };
+    pv.root = h("section", { class: "mx-preview", id, hidden: true, "aria-label": "Preview" },
+      h("div", { class: "pv-head" }, h("span", { class: "pv-label", text: "Preview" }), pv.who, pv.select), pv.subject, pv.body);
+    pv.select.addEventListener("change", () => { if (pv.onPick) pv.onPick(pv.select.value); });
+    return pv;
+  }
+
+  // m: null (nothing to preview) or { who, person, fields, ctx, parts, subject (parts or null),
+  // choices ([{ key, label }], several people only), key (the one shown), onPick, group }.
+  function renderPreview(pv, m) {
+    pv.root.hidden = !m;
+    if (!m) return;
+    const many = !!(m.choices && m.choices.length > 1);
+    pv.who.textContent = many ? "for" : "for " + m.who;
+    pv.select.hidden = !many;
+    pv.onPick = m.onPick || null;
+    if (many) {
+      paint(pv.select, JSON.stringify(m.choices), (el) => m.choices.forEach((c) => el.append(h("option", { value: c.key, text: c.label }))));
+      if (pv.select.value !== m.key) pv.select.value = m.key;
+    }
+    // Drawn again only when something in it changes, so a scrolled preview stays where it is.
+    const sig = JSON.stringify([m.who, !!m.person, m.group, m.fields]);
+    pv.subject.hidden = !m.subject;
+    paint(pv.subject, m.subject ? JSON.stringify([sig, m.subject]) : "", (el) => {
+      if (!m.subject) return;
+      el.append(h("span", { class: "pv-subject-label", text: "Subject: " }));
+      previewInto(el.appendChild(h("span", { class: "pv-subject-text" })), m.subject, m);
+    });
+    paint(pv.body, JSON.stringify([sig, m.parts]), (el) => previewInto(el, m.parts, m));
+  }
+
+  function previewInto(el, parts, m) {
+    for (const x of parts) {
+      if (x.error) { el.append(h("span", { class: "pv-error", title: "Fix this macro to send the message.", text: x.text })); continue; }
+      if (!x.raw) { el.append(x.text); continue; }
+      if (!x.missing) { el.append(h("span", { class: "pv-fill" + (x.field ? " is-tag" : ""), title: x.raw, text: x.text })); continue; }
+      // Nothing to put in. A name LinkedIn doesn't have is left out; anything else stops the send.
+      if (x.id && m.person) {
+        el.append(h("span", { class: "pv-blank", title: "LinkedIn has no " + MACRO_WORD[x.id] + " for " + m.who + ", so " + x.raw + " is left out.", text: "no " + MACRO_WORD[x.id] }));
+        continue;
+      }
+      const f = x.field ? m.fields[x.field] : null;
+      const why = x.id ? x.raw + " needs one person's name, so it can't be filled in for " + (m.group ? "a group conversation." : m.who + ".")
+        : f ? m.who + " has more than one " + tagWord(x.field, m.ctx) + " tag (" + f.values.join(", ") + "), so " + x.raw + " isn't clear."
+        : "No " + tagWord(x.field, m.ctx) + " tag on " + m.who + ", so " + x.raw + " can't be filled in.";
+      el.append(h("span", { class: "pv-missing", title: why, text: x.raw }));
+    }
+    // An empty last line still shows.
+    if (!el.textContent) el.append(h("span", { class: "pv-empty", text: "Nothing to send" }));
+  }
+
+  // The key that picks a person in the dialog's preview.
+  const itemKey = (it) => it.urn || it.recipientUrn || it.name;
+
+  // Whose message the dialog shows: the one picked in the preview, else the first in the To box
+  // (with name macros, the first who has one name).
+  function previewItem(b, parsed) {
+    if (!b || !b.items.length) return null;
+    const picked = b.previewKey ? b.items.find((it) => itemKey(it) === b.previewKey) : null;
+    return picked || (parsed && parsed.used.length && b.items.find((it) => macroPerson(it))) || b.items[0];
+  }
+
+  // The dialog's preview, from what macroCheck found.
+  function dialogPreview(b, mc) {
+    if (b.phase !== "compose" || !b.items.length || (!mc.used.length && !mc.fields.length)) return null;
+    const ctx = mc.ctx;
+    const text = b.text.trim();
+    if (isGroupSend(b)) {
+      const fields = M.sharedFields(b.items.map((it) => macroFields(it, b)));
+      return { who: "everyone in the group", person: null, fields, ctx, group: true, parts: M.fillParts(text, null, fields, ctx), subject: null };
+    }
+    const pick = previewItem(b, M.parse(b.text, ctx));
+    const person = macroPerson(pick);
+    const fields = macroFields(pick, b);
+    // Each name in the dropdown says what is missing for them.
+    const note = (it) => {
+      if (mc.noPerson.includes(it)) return "no one name";
+      const t = mc.noTag.find((x) => x.items.includes(it));
+      if (t) return "no " + tagWord(t.key, ctx) + " tag";
+      const u = mc.unclear.find((x) => x.it === it);
+      if (u) return "two " + tagWord(u.key, ctx) + " tags";
+      const bl = mc.blank.find((x) => x.it === it);
+      if (bl) return "no " + nameList(bl.ids.map((id) => MACRO_WORD[id]));
+      return "";
+    };
+    return {
+      who: pick.name, person, fields, ctx, group: false, key: itemKey(pick),
+      choices: b.items.map((it) => { const n = note(it); return { key: itemKey(it), label: it.name + (n ? " · " + n : "") }; }),
+      onPick: (key) => { b.previewKey = key; renderSendDialog(); },
+      parts: M.fillParts(text, person, fields, ctx),
+      subject: pick.isInmail && b.subject.trim() ? M.fillParts(b.subject.trim(), person, fields, ctx) : null,
+    };
+  }
+
+  // The reply box's preview: the conversation's version.
+  function replyPreview(urn, raw) {
+    const ctx = macroCtx();
+    const p = M.parse(raw, ctx);
+    if (!p.used.length && !p.fields.length) return null;
+    const s = replySample(urn);
+    const conv = D.conversations[urn];
+    return { who: s.who, person: s.person, fields: s.fields, ctx, group: !!(conv && conv.group), parts: M.fillParts(raw.trim(), s.person, s.fields, ctx), subject: null };
+  }
+
   // An example tag macro, from the tags there are.
   function exampleTag(ctx) {
     const keys = Object.keys(ctx.fields).sort();
@@ -1907,7 +2021,7 @@
   function macroSample(b, parsed) {
     if (!b || !b.items.length) return null;
     if (isGroupSend(b)) return { who: "Everyone", person: null, fields: M.sharedFields(b.items.map((it) => macroFields(it, b))), shared: true };
-    const pick = (parsed && parsed.used.length && b.items.find((it) => macroPerson(it))) || b.items[0];
+    const pick = previewItem(b, parsed);
     return { who: pick.name, person: macroPerson(pick), fields: macroFields(pick, b) };
   }
 
@@ -1915,7 +2029,8 @@
   function subjectSample(b, parsed) {
     const ins = b ? b.items.filter((it) => it.isInmail) : [];
     if (!ins.length) return null;
-    const pick = (parsed && parsed.used.length && ins.find((it) => macroPerson(it))) || ins[0];
+    const shown = previewItem(b, parsed);
+    const pick = shown && shown.isInmail ? shown : (parsed && parsed.used.length && ins.find((it) => macroPerson(it))) || ins[0];
     return { who: pick.name, person: macroPerson(pick), fields: macroFields(pick, b) };
   }
 
@@ -2166,6 +2281,7 @@
       // Macros: names filled in per person. The longest message anyone gets counts for the limit.
       const mc = macroCheck(b);
       renderMacroWarn(b, mc);
+      renderPreview(sd.preview, dialogPreview(b, mc));
       sd.subjectMx.refresh();
       sd.mx.refresh();
       const len = b.text.trim().length;
