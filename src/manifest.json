@@ -1,11 +1,12 @@
 {
   "manifest_version": 2,
   "name": "Inbox Manager for LinkedIn",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Search, sort, filter and reply to your LinkedIn conversations in one place. Runs locally in Firefox and uses the LinkedIn session you are already signed in to. Not affiliated with LinkedIn.",
   "browser_specific_settings": {
     "gecko": {
       "id": "linkedin-inbox-manager@local",
+      "update_url": "https://haywoodsloan.github.io/inbox-manager-for-linkedin/updates.json",
       "strict_min_version": "142.0",
       "data_collection_permissions": {
         "required": [

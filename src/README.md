@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.6.0. Not affiliated with LinkedIn.
+Version 0.6.1. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.6.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.6.1.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -20,7 +20,11 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 From a terminal instead, in the unzipped folder: `npx web-ext sign --channel=unlisted --api-key=… --api-secret=…` (create the key and secret at https://addons.mozilla.org/developers/addon/api/key/).
 
-To update later, raise `version` in `manifest.json`, upload the new zip as a new version of the same add-on, and install the new `.xpi` over the old one. Your data is kept. Do not change the add-on ID in `manifest.json`: Firefox and Mozilla use it to recognize the extension.
+### Updates
+
+From version 0.6.1 on, Firefox updates the extension by itself. About once a day it checks the update file named by `update_url` in `manifest.json` and installs any newer signed version listed there. Your data is kept. If a new version needs more permissions, Firefox asks you first. To check right away, open `about:addons`, select the gear menu, then **Check for Updates**. Versions before 0.6.1 do not update: install 0.6.1 or later by hand once, over the old one.
+
+Do not change the add-on ID or `update_url` in `manifest.json`: Firefox uses the ID to recognize the extension and the `update_url` of the installed version to find new ones.
 
 ### Quick test without signing (removed when Firefox restarts)
 
