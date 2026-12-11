@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.8.0. Not affiliated with LinkedIn.
+Version 0.8.1. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.8.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.8.1.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.

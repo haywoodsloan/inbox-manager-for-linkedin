@@ -112,6 +112,8 @@
       c.messages.push(msg(c, fromMe, texts[(i + k) % texts.length], c.created + (k * (last - c.created)) / Math.max(1, n - 1)));
     }
     if (i === 3) c.messages.push(msg(c, false, "Message request accepted", last + 1000, { format: "SYSTEM" }));
+    // As on LinkedIn, the message that opens a request names its sender and has no actor.
+    if (i === 7) Object.assign(c.messages[0], { sender: c.otherP, actor: null });
     c.unread = i % 6 === 1 ? 1 : 0;
   });
   // a group conversation

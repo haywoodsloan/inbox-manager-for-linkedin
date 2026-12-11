@@ -91,6 +91,23 @@ t("normalize: only https LinkedIn links and pictures are kept", () => {
   const c = L.normConversation({ entityUrn: CONV, conversationUrl: "javascript:alert(1)" }, ME);
   assert.strictEqual(c.url, null);
 });
+t("normalize: a received message is named after its sender, as LinkedIn shows it", () => {
+  const person = (urn, first, last) => ({ hostIdentityUrn: urn, participantType: { member: { firstName: { text: first }, lastName: { text: last } }, agent: null, custom: null, organization: null } });
+  const ana = person("urn:li:fsd_profile:ANA", "Ana", "Ruiz");
+  const bo = person("urn:li:fsd_profile:BO", "Bo", "Chen");
+  const msg = (o) => L.normMessage(Object.assign({ entityUrn: "m", deliveredAt: 5, body: { text: "hi" } }, o), ME);
+  const who = (m) => [m.fromMe, m.senderUrn, m.senderName];
+  // A message request's first message comes with a sender and no actor.
+  assert.deepStrictEqual(who(msg({ sender: ana })), [false, ana.hostIdentityUrn, "Ana Ruiz"]);
+  assert.deepStrictEqual(who(msg({ sender: ana, actor: null })), [false, ana.hostIdentityUrn, "Ana Ruiz"]);
+  // LinkedIn names the sender even when someone else acted for them.
+  assert.deepStrictEqual(who(msg({ sender: ana, actor: bo })), [false, ana.hostIdentityUrn, "Ana Ruiz"]);
+  // A sender with no details falls back to the actor, then to no name (the app looks it up).
+  assert.deepStrictEqual(who(msg({ sender: { hostIdentityUrn: ana.hostIdentityUrn }, actor: ana })), [false, ana.hostIdentityUrn, "Ana Ruiz"]);
+  assert.deepStrictEqual(who(msg({ sender: { hostIdentityUrn: ana.hostIdentityUrn } })), [false, ana.hostIdentityUrn, ""]);
+  const company = { hostIdentityUrn: "urn:li:fsd_company:1", participantType: { organization: { name: { text: "Contoso Careers" } } } };
+  assert.strictEqual(msg({ sender: company }).senderName, "Contoso Careers");
+});
 t("normalize: message kinds, folders, reply switch", () => {
   const msg = (o) => L.normMessage(Object.assign({ entityUrn: "m", deliveredAt: 5, body: { text: "hi" }, sender: { hostIdentityUrn: ME } }, o), ME);
   assert.strictEqual(msg({}).fromMe, true);

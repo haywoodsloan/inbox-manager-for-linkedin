@@ -89,6 +89,16 @@
 
   // ---------- derived data ----------
 
+  // Who sent a message that you received. Messages saved by 0.8.0 and earlier can have no name;
+  // then the sender is found among the conversation's people, and in a conversation with one
+  // other person it can only be them.
+  function senderOf(conv, m) {
+    if (m.senderName) return m.senderName;
+    const ps = conv.participants || [];
+    const p = (m.senderUrn && ps.find((x) => x.urn === m.senderUrn)) || (!conv.group && ps.length === 1 ? ps[0] : null);
+    return p ? p.name : "";
+  }
+
   function view(conv) {
     let v = S.views.get(conv.urn);
     if (v) return v;
@@ -613,7 +623,7 @@
     const preview = h("div", { class: "preview" + (last && last.system ? " is-system" : "") });
     if (last) {
       if (last.fromMe && !last.system) preview.append(h("span", { class: "preview-you", text: "You: " }));
-      else if (conv.group && last.senderName && !last.system) preview.append(h("span", { class: "preview-you", text: last.senderName.split(" ")[0] + ": " }));
+      else if (conv.group && senderOf(conv, last) && !last.system) preview.append(h("span", { class: "preview-you", text: senderOf(conv, last).split(" ")[0] + ": " }));
       const text = last.recalled ? "Message deleted" : (last.text || (last.files && last.files.length ? "Attachment: " + last.files.join(", ") : last.attachments ? "Attachment" : ""));
       preview.append(highlightInto(h("span", {}), text.replace(/\s+/g, " ").slice(0, 240), terms));
     }
@@ -770,8 +780,8 @@
           const day = new Date(m.at).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
           if (day !== lastDay) { list.append(h("li", { class: "msg-day", text: day })); lastDay = day; }
           if (m.system) { list.append(h("li", { class: "msg msg-system", text: m.text })); continue; }
-          if (m.recalled) { list.append(h("li", { class: "msg msg-system", text: (m.fromMe ? "You" : m.senderName || "They") + " deleted a message" })); continue; }
-          const who = m.fromMe ? "You" : m.senderName || "Them";
+          const who = m.fromMe ? "You" : senderOf(conv, m) || "LinkedIn member";
+          if (m.recalled) { list.append(h("li", { class: "msg msg-system", text: who + " deleted a message" })); continue; }
           list.append(h("li", { class: "msg" + (m.fromMe ? " msg-me" : "") },
             h("div", { class: "msg-meta" }, h("span", { class: "msg-who", text: who }), h("time", { title: fullTime(m.at), text: new Date(m.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) + (m.edited ? " (edited)" : "") })),
             m.subject ? h("div", { class: "msg-subject", text: m.subject }) : null,

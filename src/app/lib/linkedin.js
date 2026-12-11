@@ -129,10 +129,15 @@
     return { urn, first: "", last: "", name: "LinkedIn member", headline: "", distance: null, profileUrl: null, photo: null };
   }
 
+  // The name of a message's sender or actor, when LinkedIn sent who they are.
+  function nameOf(p) {
+    const pt = p && p.participantType;
+    return pt && (pt.member || pt.organization) ? normParticipant(p).name : "";
+  }
+
   function normMessage(e, meUrn) {
     const m = e || {};
     const senderUrn = (m.sender && m.sender.hostIdentityUrn) || (m.actor && m.actor.hostIdentityUrn) || "";
-    const actor = m.actor ? normParticipant(m.actor) : null;
     const format = typeof m.messageBodyRenderFormat === "string" ? m.messageBodyRenderFormat : "DEFAULT";
     const out = {
       urn: m.entityUrn || m.backendUrn || "",
@@ -142,7 +147,9 @@
       system: format === "SYSTEM",
       fromMe: !!meUrn && senderUrn === meUrn,
       senderUrn,
-      senderName: actor ? actor.name : "",
+      // LinkedIn shows a message under its sender. The actor, who may have sent it for them,
+      // is left out of some messages, such as the first one of a message request.
+      senderName: nameOf(m.sender) || nameOf(m.actor),
       attachments: Array.isArray(m.renderContent) ? m.renderContent.length : 0,
     };
     const files = (Array.isArray(m.renderContent) ? m.renderContent : []).map((r) => (r && r.file && typeof r.file.name === "string" ? r.file.name.trim().slice(0, 200) : "")).filter(Boolean);
