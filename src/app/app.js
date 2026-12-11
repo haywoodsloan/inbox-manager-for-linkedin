@@ -1106,6 +1106,8 @@
     const c = {};
     c.input = h("textarea", { class: "composer-input", rows: "3", placeholder: "Write a message", "aria-label": "Message" });
     c.input.value = D.drafts[urn] || "";
+    // Macros work here as in the new message dialog, filled in for this conversation.
+    c.mx = macroEditor(c.input, { id: "mx-reply", sample: () => replySample(urn), enabled: () => !(S.sendState[urn] && S.sendState[urn].sending), hideEmpty: true });
     c.count = h("span", { class: "composer-count" });
     c.status = h("p", { class: "composer-status", role: "status" });
     c.btn = h("button", { class: "btn btn-primary", type: "button", title: "Send (Ctrl+Enter)" }, icon("send"), h("span", { text: "Send" }));
@@ -1123,7 +1125,7 @@
       },
       busy: () => !!(S.sendState[urn] && S.sendState[urn].sending),
     });
-    c.form = h("div", { class: "composer-form" }, c.input, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
+    c.form = h("div", { class: "composer-form" }, c.mx.field, c.mx.diag, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
     c.picker.dropZone(c.form, c.input);
     c.root = h("footer", { class: "composer" }, c.blocked, c.form);
     c.input.addEventListener("input", () => {
@@ -1150,29 +1152,37 @@
     c.form.hidden = !ok.ok;
     if (!ok.ok) { c.blocked.textContent = ok.reason + " Use Open in LinkedIn to reply."; return; }
     const st = S.sendState[d.urn] || {};
-    const len = c.input.value.trim().length;
+    const raw = c.input.value.trim();
+    // With macros, the length that counts is the reply's once they are filled in.
+    const mx = replyMacros(d.urn, raw);
+    const len = mx.text.trim().length;
     const files = S.files[d.urn] || [];
     const over = len > L.MAX_MESSAGE_LENGTH;
+    const emptied = !!raw && !len && !files.length && !mx.problem;
     const batchRunning = !!(S.batch && S.batch.running);
     c.input.readOnly = !!st.sending; // read-only, not disabled: a disabled box would lose the cursor
+    c.mx.refresh();
     c.picker.render();
-    c.btn.disabled = (!len && !files.length) || over || !!st.sending || batchRunning;
+    c.btn.disabled = (!len && !files.length) || over || !!mx.problem || !!st.sending || batchRunning;
     c.btn.lastChild.textContent = st.sending ? "Sending" : "Send";
     c.count.textContent = len > L.MAX_MESSAGE_LENGTH - 500 ? len.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
     c.count.classList.toggle("is-over", over);
-    const text = st.error || (over ? "Shorten the message to send it." : batchRunning ? "Waiting for the batch to finish." : st.note || "");
+    const problem = mx.problem || (emptied ? "With the macros filled in, the message is empty." : "");
+    const text = st.error || (over ? "Shorten the message to send it." : problem || (batchRunning ? "Waiting for the batch to finish." : st.note || mx.note));
     c.status.textContent = text;
-    c.status.className = "composer-status" + (st.error || over ? " is-error" : "");
+    c.status.className = "composer-status" + (st.error || over || problem ? " is-error" : "");
   }
 
   async function sendFromComposer(urn) {
     const d = els.d;
     if (!d || d.urn !== urn) return;
     const st = (S.sendState[urn] = S.sendState[urn] || {});
-    const text = d.composer.input.value.trim();
+    // Macros are filled in for this conversation; the draft keeps them as typed.
+    const mx = replyMacros(urn, d.composer.input.value.trim());
+    const text = mx.text.trim();
     const files = (S.files[urn] || []).slice();
     // The flag is set before anything else happens, so a double click cannot send twice.
-    if (st.sending || (!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH || (S.batch && S.batch.running)) return;
+    if (st.sending || mx.problem || (!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH || (S.batch && S.batch.running)) return;
     st.sending = true;
     st.error = "";
     st.note = "";
@@ -1249,14 +1259,15 @@
       inNote: h("p", { class: "dlg-note in-note", role: "note" }),
       credits: h("p", { class: "dlg-warn credit-warn", role: "alert" }),
       subjectHead: h("h3", { text: "Subject" }),
-      subject: h("input", { class: "subject-input", type: "text", autocomplete: "off", maxlength: String(L.MAX_SUBJECT_LENGTH), "aria-label": "InMail subject", placeholder: "Subject (optional)" }),
+      subject: h("textarea", { class: "subject-input", rows: "1", autocomplete: "off", maxlength: String(L.MAX_SUBJECT_LENGTH), "aria-label": "InMail subject", placeholder: "Subject (optional)" }),
       mode: h("fieldset", { class: "send-mode" }, h("legend", { text: "Send as" })),
       groupWarn: h("div", { class: "group-warn", role: "alert" }),
       fileNote: h("p", { class: "dlg-warn file-note", role: "alert" }),
       sentFiles: h("p", { class: "send-files" }),
       leftOut: h("div", { class: "dlg-note left-out" }),
       over: h("p", { class: "dlg-warn", role: "alert" }),
-      text: h("textarea", { class: "composer-input dlg-text mx-input", rows: "7", "aria-label": "Message", placeholder: "Write your message", "aria-autocomplete": "list", "aria-controls": "mx-suggest", "aria-describedby": "mx-diag" }),
+      text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
+      mxWarn: h("div", { class: "dlg-warn mx-warn", role: "alert", hidden: true }),
       howNote: h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }),
       count: h("span", { class: "composer-count" }),
       progress: h("div", { class: "dlg-part", hidden: true }),
@@ -1287,13 +1298,19 @@
       changed: (note) => { if (S.batch) { S.batch.fileNote = note; renderSendDialog(); } },
       busy: () => !S.batch || S.batch.phase !== "compose",
     });
-    buildMacroBox(sd);
+    // Macros in the message and in the InMail subject. They share the line under the message box.
+    const composing = () => !!(S.batch && S.batch.phase === "compose");
+    sd.mx = macroEditor(sd.text, { id: "mx", sample: (p) => macroSample(S.batch, p), enabled: composing, hint: (ctx) => macroHint(S.batch, ctx) });
+    sd.subjectMx = macroEditor(sd.subject, {
+      id: "mx-subject", line: true, diag: sd.mx.diag, home: sd.mx, prefix: "Subject: ", gets: (who) => "Subject for " + who + ": ",
+      sample: (p) => subjectSample(S.batch, p), enabled: composing,
+    });
     sd.compose.append(
       h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList),
       sd.mode, sd.groupWarn,
       sd.reqNote, sd.inNote, sd.addNote, sd.over, sd.credits, sd.leftOut,
-      sd.subjectHead, sd.subject,
-      h("h3", { text: "Message" }), sd.mx.field, sd.mx.diag, sd.mx.warn, sd.picker.list, sd.picker.input, sd.fileNote,
+      sd.subjectHead, sd.subjectMx.field,
+      h("h3", { text: "Message" }), sd.mx.field, sd.mx.diag, sd.mxWarn, sd.picker.list, sd.picker.input, sd.fileNote,
       h("div", { class: "dlg-under" }, sd.picker.btn, sd.howNote, sd.count));
     sd.picker.dropZone(sd.compose, sd.text);
     sd.progress.append(sd.sentSubject, sd.quote, sd.sentFiles, sd.list, sd.summary);
@@ -1301,7 +1318,7 @@
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
       h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
-    sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } sd.mx.index = 0; renderMacroBox(); openMacroSuggest(); });
+    sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
     sd.subject.addEventListener("input", () => { if (S.batch) { S.batch.subject = sd.subject.value; renderSendDialog(); } });
     sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
     sd.add.addEventListener("keydown", onAddKey);
@@ -1329,7 +1346,7 @@
     // Esc must not close the dialog while messages are going out. With macro suggestions open,
     // it closes those instead.
     dlg.addEventListener("cancel", (ev) => {
-      if (!sd.mx.suggest.hidden || sd.mx.escaped) { ev.preventDefault(); closeMacroSuggest(); return; }
+      if (sd.mx.suggesting() || sd.subjectMx.suggesting()) { ev.preventDefault(); sd.mx.close(); sd.subjectMx.close(); return; }
       if (S.batch && S.batch.running) ev.preventDefault();
     });
     dlg.addEventListener("close", () => finishSendDialog());
@@ -1603,7 +1620,8 @@
     if (!b || b.running) return;
     if (b.phase === "done") for (const it of b.items) if (it.state === "sent") { S.selected.delete(it.urn); it.covers.forEach((u) => S.selected.delete(u)); }
     S.batch = null;
-    closeMacroSuggest();
+    els.sd.mx.close();
+    els.sd.subjectMx.close();
     refresh();
   }
 
@@ -1618,37 +1636,244 @@
     }[S.busy] || "";
   }
 
-  // ---- macros in the message: {firstName}, {lastName}, {fullName} and {tag:...} ----
+  // ---- macros in a message: {firstName}, {lastName}, {fullName} and {tag:...} ----
 
-  // The message box draws its text a second time underneath, with each macro colored, the same
-  // way the search bar does. The box's own text is transparent; the caret and selection are its own.
-  function buildMacroBox(sd) {
-    const mx = {
-      hl: h("div", { class: "mx-hl", "aria-hidden": "true" }),
-      suggest: h("ul", { class: "q-suggest mx-suggest", id: "mx-suggest", role: "listbox", hidden: true }),
-      diag: h("p", { class: "mx-diag", id: "mx-diag", "aria-live": "polite" }),
-      warn: h("div", { class: "dlg-warn mx-warn", role: "alert", hidden: true }),
+  // Every box a message is typed in has macros, and they work the same in each: the reply box of a
+  // conversation, and the message and InMail subject of the new message dialog. The box draws its
+  // text a second time underneath, with each macro colored, the same way the search bar does; the
+  // box's own text is transparent, and the caret and selection are its own. Typing { lists the
+  // macros, hovering over one says what it becomes, and the line under the box (diag) says what
+  // the macro at the cursor does, the first mistake, or how the message reads once filled in.
+  //   o.id        names the list of suggestions and the line under the box (id-suggest, id-diag)
+  //   o.sample(p) whose version to show: { who, person, fields } (see macroSample), or null
+  //   o.enabled() whether suggestions may open (not while the message is going out)
+  //   o.hint(ctx) what the line says while there are no macros, if anything
+  //   o.diag      a line shared with another box; the box with the focus writes it, else o.home
+  //   o.prefix    put before what the line says about this box ("Subject: ")
+  //   o.gets(who) how a preview starts ("Ana Ruiz gets: ")
+  //   o.line      a one-line box: no new lines, and it grows to show the whole text
+  //   o.hideEmpty hide the line while it has nothing to say
+  function macroEditor(input, o) {
+    const ed = {
+      input,
+      hl: h("div", { class: "mx-hl", id: o.id + "-hl", "aria-hidden": "true" }),
+      suggest: h("ul", { class: "q-suggest mx-suggest", id: o.id + "-suggest", role: "listbox", hidden: true }),
+      diag: o.diag || h("p", { class: "mx-diag", id: o.id + "-diag", "aria-live": "polite" }),
       open: null,     // the suggestions on show: { from, to, items }
       index: 0,
-      drawn: null,    // the text the copy underneath shows
-      escaped: false, // Esc just closed the suggestions, so it must not close the dialog too
+      drawn: null,    // what the copy underneath was drawn from
+      escaped: false, // Esc just closed the suggestions, so it must not close a dialog too
     };
-    mx.field = h("div", { class: "mx-field" }, mx.hl, sd.text, mx.suggest);
-    sd.mx = mx;
-    const ta = sd.text;
-    ta.addEventListener("scroll", syncMacroScroll);
-    ta.addEventListener("keydown", onMacroKey);
-    ta.addEventListener("keyup", (ev) => { if (/^(Arrow|Home|End|Page)/.test(ev.key)) { renderMacroDiag(); openMacroSuggest(); } });
-    ta.addEventListener("click", () => { renderMacroDiag(); openMacroSuggest(); });
-    ta.addEventListener("focus", () => renderMacroDiag());
-    ta.addEventListener("blur", () => { setTimeout(closeMacroSuggest, 120); renderMacroDiag(); });
-    // Hovering over a macro says what it is, or what is wrong with it.
-    ta.addEventListener("mousemove", (ev) => {
-      const tip = macroTipAt(ev.clientX, ev.clientY);
-      if (tip) { if (ta.title !== tip) ta.title = tip; } else if (ta.hasAttribute("title")) ta.removeAttribute("title");
+    ed.field = h("div", { class: "mx-field" + (o.line ? " is-line" : "") }, ed.hl, input, ed.suggest);
+    input.classList.add("mx-input");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", ed.suggest.id);
+    input.setAttribute("aria-describedby", ed.diag.id);
+    input.setAttribute("aria-expanded", "false");
+    const sample = (p) => o.sample(p);
+
+    // The colored copy of the text under the box. Drawn again only when the text, whose version
+    // it shows, or the tags change.
+    ed.render = (force) => {
+      const text = input.value;
+      const ctx = macroCtx();
+      const parsed = M.parse(text, ctx);
+      const smp = sample(parsed);
+      const key = JSON.stringify([text, smp, Object.keys(ctx.fields)]);
+      if (force || key !== ed.drawn) {
+        const hl = clear(ed.hl);
+        for (const t of parsed.tokens) {
+          if (t.type === "text") { hl.append(t.raw); continue; }
+          const span = h("span", { class: "mx" + (t.diag ? " mx-error" : t.field ? " mx-tag" : ""), text: t.raw });
+          const d = t.diag ? { text: t.diag.message } : M.describe(text, t.start + 1, smp, ctx);
+          span.tip = d ? d.text : "";
+          hl.append(span);
+        }
+        // A last empty line still takes up a line in the box.
+        hl.append("​");
+        ed.drawn = key;
+      }
+      ed.sync();
+      ed.renderDiag(parsed, ctx, smp);
+    };
+    ed.refresh = () => ed.render(false);
+
+    ed.sync = () => {
+      const cs = getComputedStyle(input);
+      const px = (v) => parseFloat(v) || 0;
+      // A box that grows with its text: one line, or as many as the text wraps to.
+      if (o.line && input.offsetParent !== null) {
+        input.style.height = "auto";
+        input.style.height = input.scrollHeight + px(cs.borderTopWidth) + px(cs.borderBottomWidth) + "px";
+      }
+      // The copy lays its text out exactly as the box does. A scroll bar takes width from the
+      // box's text, so the copy leaves the same room.
+      const bar = Math.max(0, input.offsetWidth - input.clientWidth - px(cs.borderLeftWidth) - px(cs.borderRightWidth));
+      ed.hl.style.paddingTop = cs.paddingTop;
+      ed.hl.style.paddingBottom = cs.paddingBottom;
+      ed.hl.style.paddingLeft = cs.paddingLeft;
+      ed.hl.style.paddingRight = px(cs.paddingRight) + bar + "px";
+      ed.hl.style.lineHeight = cs.lineHeight;
+      ed.hl.scrollTop = input.scrollTop;
+    };
+
+    // The line under the box.
+    ed.renderDiag = (parsed, context, smp) => {
+      const line = ed.diag;
+      if (o.diag ? line.owner !== ed : line.owner && line.owner !== ed) return;
+      const text = input.value;
+      const ctx = context || macroCtx();
+      const p = parsed || M.parse(text, ctx);
+      const s = smp !== undefined ? smp : sample(p);
+      let d = document.activeElement === input && input.selectionStart === input.selectionEnd ? M.describe(text, input.selectionStart || 0, s, ctx) : null;
+      if (d) d = { level: d.level, text: (o.prefix || "") + d.text };
+      if (!d && p.errors.length) d = { level: "error", text: (o.prefix || "") + p.errors[0].diag.message };
+      // How the message reads, when everything in it can be filled in.
+      if (!d && (p.used.length || p.fields.length) && s && !(p.used.length && !s.person) && p.fields.every((k) => M.valueOf(s.fields, k))) {
+        const filled = M.fill(text, s.person, s.fields, ctx).trim().replace(/\s+/g, " ");
+        d = { level: "preview", text: (o.gets ? o.gets(s.who) : s.who + " gets: ") + (filled.length > 160 ? filled.slice(0, 159) + "…" : filled) };
+      }
+      if (!d && !p.used.length && !p.fields.length && o.hint) {
+        const hint = o.hint(ctx);
+        if (hint) d = { level: "hint", text: hint };
+      }
+      line.className = "mx-diag" + (d ? " is-" + d.level : "");
+      line.textContent = d ? d.text : "";
+      line.title = d ? d.text : "";
+      if (o.hideEmpty) line.hidden = !d;
+    };
+
+    // Where the character at `pos` is drawn, from the copy under the box.
+    function charBox(pos) {
+      const walker = document.createTreeWalker(ed.hl, NodeFilter.SHOW_TEXT);
+      let n, at = 0;
+      while ((n = walker.nextNode())) {
+        const len = n.data.length;
+        if (pos < at + len) {
+          const r = document.createRange();
+          r.setStart(n, pos - at);
+          r.setEnd(n, pos - at + 1);
+          return r.getBoundingClientRect();
+        }
+        at += len;
+      }
+      return null;
+    }
+
+    function tipAt(x, y) {
+      for (const span of ed.hl.querySelectorAll(".mx")) {
+        for (const r of span.getClientRects()) if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return span.tip || "";
+      }
+      return "";
+    }
+
+    ed.openSuggest = () => {
+      const ctx = macroCtx();
+      const s = o.enabled() && document.activeElement === input && input.selectionStart === input.selectionEnd ? M.suggest(input.value, input.selectionStart, ctx) : null;
+      if (!s) { ed.close(); return; }
+      ed.open = s;
+      ed.index = Math.max(0, Math.min(ed.index, s.items.length - 1));
+      const smp = sample({ used: ["firstName"] });
+      const names = smp && smp.person ? M.namesOf(smp.person) : null;
+      clear(ed.suggest);
+      s.items.forEach((it, i) => ed.suggest.append(h("li", {
+        id: o.id + "-sugg-" + i,
+        role: "option",
+        class: "q-option" + (i === ed.index ? " is-active" : ""),
+        "aria-selected": i === ed.index ? "true" : "false",
+        onmousedown: (ev) => { ev.preventDefault(); ed.accept(i); },
+      }, h("span", { class: "q-option-label", text: it.label }), h("span", { class: "q-option-detail", text: names && names[it.id] ? it.detail + ", like " + names[it.id] : it.detail }))));
+      // Under the line being typed, lined up with the {. Above it when there is no room below,
+      // as at the foot of a conversation.
+      ed.suggest.hidden = false;
+      const box = charBox(s.from);
+      const field = ed.field.getBoundingClientRect();
+      if (box) {
+        ed.suggest.style.left = Math.max(0, Math.min(box.left - field.left, ed.field.clientWidth - ed.suggest.offsetWidth)) + "px";
+        const below = Math.min(box.bottom - field.top, input.offsetHeight) + 4;
+        const tall = ed.suggest.offsetHeight;
+        const above = box.top - field.top - tall - 4;
+        ed.suggest.style.top = (field.top + below + tall > window.innerHeight - 4 && field.top + above >= 4 ? above : below) + "px";
+      }
+      input.setAttribute("aria-expanded", "true");
+      input.setAttribute("aria-activedescendant", o.id + "-sugg-" + ed.index);
+    };
+
+    ed.close = () => {
+      ed.open = null;
+      ed.index = 0;
+      ed.suggest.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    };
+
+    ed.suggesting = () => !ed.suggest.hidden || ed.escaped;
+
+    // Puts the chosen macro in, as if it had been typed, so the box's owner hears about it.
+    ed.accept = (i) => {
+      const s = ed.open;
+      if (!s || !s.items[i]) return;
+      const next = input.value.slice(0, s.from) + s.items[i].insert + input.value.slice(s.to);
+      const caret = s.from + s.items[i].insert.length;
+      input.value = next;
+      input.setSelectionRange(caret, caret);
+      ed.close();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    input.addEventListener("input", () => {
+      // A one-line box (a subject) takes pasted lines as one.
+      if (o.line && /[\r\n]/.test(input.value)) {
+        const at = input.selectionStart;
+        input.value = input.value.replace(/\r\n?|\n/g, " ");
+        input.setSelectionRange(at, at);
+      }
+      ed.index = 0;
+      ed.render();
+      ed.openSuggest();
     });
-    ta.addEventListener("mouseleave", () => ta.removeAttribute("title"));
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => syncMacroScroll()).observe(ta);
+    input.addEventListener("keydown", (ev) => {
+      const open = ed.open && !ed.suggest.hidden;
+      const plain = !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      if (open) {
+        const n = ed.open.items.length;
+        const move = (k) => { ev.preventDefault(); ed.index = (ed.index + k + n) % n; ed.openSuggest(); };
+        if (ev.key === "ArrowDown") return move(1);
+        if (ev.key === "ArrowUp") return move(-1);
+        if ((ev.key === "Tab" || ev.key === "Enter") && plain) { ev.preventDefault(); ed.accept(ed.index); return; }
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ed.close();
+          ed.escaped = true;
+          setTimeout(() => { ed.escaped = false; }, 0);
+          return;
+        }
+      }
+      if (o.line && ev.key === "Enter") ev.preventDefault();
+    });
+    input.addEventListener("scroll", () => ed.sync());
+    input.addEventListener("keyup", (ev) => { if (/^(Arrow|Home|End|Page)/.test(ev.key)) { ed.renderDiag(); ed.openSuggest(); } });
+    input.addEventListener("click", () => { ed.renderDiag(); ed.openSuggest(); });
+    input.addEventListener("focus", () => { if (o.diag) ed.diag.owner = ed; ed.renderDiag(); });
+    input.addEventListener("blur", () => {
+      setTimeout(ed.close, 120);
+      if (o.diag && ed.diag.owner === ed) { ed.diag.owner = null; if (o.home) { o.home.renderDiag(); return; } }
+      ed.renderDiag();
+    });
+    // Hovering over a macro says what it is, or what is wrong with it.
+    input.addEventListener("mousemove", (ev) => {
+      const tip = tipAt(ev.clientX, ev.clientY);
+      if (tip) { if (input.title !== tip) input.title = tip; } else if (input.hasAttribute("title")) input.removeAttribute("title");
+    });
+    input.addEventListener("mouseleave", () => input.removeAttribute("title"));
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => ed.sync()).observe(input);
+    return ed;
+  }
+
+  // An example tag macro, from the tags there are.
+  function exampleTag(ctx) {
+    const keys = Object.keys(ctx.fields).sort();
+    return keys.length ? tagLabel(keys[0], ctx) : "{tag:event}";
   }
 
   // The one person whose name fills in the name macros for an entry: the other person in a
@@ -1684,6 +1909,56 @@
     if (isGroupSend(b)) return { who: "Everyone", person: null, fields: M.sharedFields(b.items.map((it) => macroFields(it, b))), shared: true };
     const pick = (parsed && parsed.used.length && b.items.find((it) => macroPerson(it))) || b.items[0];
     return { who: pick.name, person: macroPerson(pick), fields: macroFields(pick, b) };
+  }
+
+  // The InMail subject's version: the first who gets InMail (with name macros, the first with a name).
+  function subjectSample(b, parsed) {
+    const ins = b ? b.items.filter((it) => it.isInmail) : [];
+    if (!ins.length) return null;
+    const pick = (parsed && parsed.used.length && ins.find((it) => macroPerson(it))) || ins[0];
+    return { who: pick.name, person: macroPerson(pick), fields: macroFields(pick, b) };
+  }
+
+  // What the line under the dialog's message box says while there are no macros, when the
+  // message goes to two or more conversations.
+  function macroHint(b, ctx) {
+    if (!b || b.items.length < 2) return "";
+    return isGroupSend(b) ? "Type { for a tag macro everyone shares, like " + exampleTag(ctx) + "."
+      : "Type { to put in each person's own name, like {firstName}, or a tag macro, like " + exampleTag(ctx) + ".";
+  }
+
+  // The reply box's version: the conversation's one person (none in a group conversation) and its tags.
+  function replySample(urn) {
+    const conv = D.conversations[urn];
+    return { who: conv ? view(conv).displayName : "They", person: macroPerson({ urn }), fields: macroFields({ urn }) };
+  }
+
+  // What the macros in a reply need before it can go out. text: the reply, filled in. problem:
+  // why it can't go out. note: names LinkedIn doesn't have, left blank.
+  function replyMacros(urn, raw) {
+    const ctx = macroCtx();
+    const p = M.parse(raw, ctx);
+    const res = { text: raw, problem: "", note: "" };
+    if (!p.used.length && !p.fields.length && !p.errors.length) return res;
+    if (p.errors.length) { res.problem = p.errors.length === 1 ? "Fix the macro marked in red to send this." : "Fix the macros marked in red to send this."; return res; }
+    const s = replySample(urn);
+    const conv = D.conversations[urn];
+    if (p.used.length && !s.person) {
+      res.problem = M.label(p.used[0]) + " needs one person's name, so it can't be filled in " + (conv && conv.group ? "in a group conversation" : "here") + ". Tag macros such as " + exampleTag(ctx) + " work " + (conv && conv.group ? "in group conversations." : "here.");
+      return res;
+    }
+    for (const key of p.fields) {
+      const f = s.fields[key];
+      if (!f) { res.problem = "This conversation has no " + tagWord(key, ctx) + " tag, so " + tagLabel(key, ctx) + " can't be filled in. Tag it to send this."; return res; }
+      if (f.values.length > 1) { res.problem = "This conversation has more than one " + tagWord(key, ctx) + " tag (" + f.values.join(", ") + "). Keep one, so " + tagLabel(key, ctx) + " is clear."; return res; }
+    }
+    if (p.used.length) {
+      const names = M.namesOf(s.person);
+      const empty = p.used.filter((id) => !names[id]);
+      if (empty.length) res.note = "LinkedIn has no " + nameList(empty.map((id) => MACRO_WORD[id])) + " for " + s.who + ", so " + nameList(empty.map(M.label)) + " will be blank.";
+    }
+    res.text = M.fill(raw, s.person, s.fields, ctx);
+    return res;
   }
 
   const MACRO_WORD = { firstName: "first name", lastName: "last name", fullName: "name" };
@@ -1750,12 +2025,12 @@
     const sig = JSON.stringify([mc.groupNames, mc.used, mc.noPerson.map((it) => it.name), mc.noTag.map((x) => [x.key, x.items.map((it) => it.name)]),
       mc.unclear.map((x) => [x.key, x.it.name, x.values]), mc.differ, mc.blank.map((x) => [x.it.name, x.ids]), mc.subjectErrors.map((t) => t.diag.message), Object.keys(ctx.fields)]);
     const show = mc.groupNames || mc.noPerson.length || mc.noTag.length || mc.unclear.length || mc.differ.length || mc.blank.length || mc.subjectErrors.length;
-    sd.mx.warn.hidden = !show;
+    sd.mxWarn.hidden = !show;
     const remove = (its, what) => h("button", { class: "linklike", type: "button", onclick: () => { const gone = new Set(its); b.items = b.items.filter((x) => !gone.has(x)); renderSendDialog(); } },
       its.length === 1 ? "Remove " + its[0].name : "Remove these " + its.length + " " + what);
     const separate = () => h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead");
-    const example = Object.keys(ctx.fields).length ? tagLabel(Object.keys(ctx.fields).sort()[0], ctx) : "{tag:event}";
-    paint(sd.mx.warn, sig, (el) => {
+    const example = exampleTag(ctx);
+    paint(sd.mxWarn, sig, (el) => {
       if (!show) return;
       const first = M.label(mc.used[0] || "firstName");
       if (mc.groupNames) {
@@ -1790,164 +2065,6 @@
         }
       }
     });
-  }
-
-  // The colored copy of the text under the message box.
-  function renderMacroBox() {
-    const sd = els.sd;
-    if (!sd) return;
-    const text = sd.text.value;
-    const ctx = macroCtx();
-    const parsed = M.parse(text, ctx);
-    const sample = macroSample(S.batch, parsed);
-    const hl = clear(sd.mx.hl);
-    for (const t of parsed.tokens) {
-      if (t.type === "text") { hl.append(t.raw); continue; }
-      const span = h("span", { class: "mx" + (t.diag ? " mx-error" : t.field ? " mx-tag" : ""), text: t.raw });
-      const d = t.diag ? { text: t.diag.message } : M.describe(text, t.start + 1, sample, ctx);
-      span.tip = d ? d.text : "";
-      hl.append(span);
-    }
-    // A last empty line still takes up a line in the box.
-    hl.append("​");
-    sd.mx.drawn = text;
-    syncMacroScroll();
-    renderMacroDiag(parsed, ctx);
-  }
-
-  function syncMacroScroll() {
-    const sd = els.sd;
-    if (!sd) return;
-    const ta = sd.text;
-    const hl = sd.mx.hl;
-    // A scroll bar takes width from the box's text; the copy underneath leaves the same room.
-    const cs = getComputedStyle(ta);
-    const borders = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
-    const bar = Math.max(0, ta.offsetWidth - ta.clientWidth - borders);
-    hl.style.paddingRight = (parseFloat(cs.paddingRight) || 0) + bar + "px";
-    hl.scrollTop = ta.scrollTop;
-  }
-
-  // The line under the message box: what the macro at the caret does, the first mistake, or how
-  // the message reads for the first person (or, for a new group, for everyone).
-  function renderMacroDiag(parsed, context) {
-    const sd = els.sd;
-    const b = S.batch;
-    if (!sd || !b) return;
-    const text = sd.text.value;
-    const ctx = context || macroCtx();
-    const p = parsed || M.parse(text, ctx);
-    const sample = macroSample(b, p);
-    const group = isGroupSend(b);
-    let d = document.activeElement === sd.text && sd.text.selectionStart === sd.text.selectionEnd ? M.describe(text, sd.text.selectionStart || 0, sample, ctx) : null;
-    if (!d && p.errors.length) d = { level: "error", text: p.errors[0].diag.message };
-    if (!d && (p.used.length || p.fields.length) && sample && !(group && p.used.length)) {
-      const filled = M.fill(text, sample.person, sample.fields, ctx).trim().replace(/\s+/g, " ");
-      d = { level: "preview", text: sample.who + " gets: " + (filled.length > 160 ? filled.slice(0, 159) + "…" : filled) };
-    }
-    if (!d && !p.used.length && !p.fields.length && b.items.length > 1) {
-      const tag = Object.keys(ctx.fields).length ? tagLabel(Object.keys(ctx.fields).sort()[0], ctx) : "{tag:event}";
-      d = { level: "hint", text: group ? "Type { for a tag macro everyone shares, like " + tag + "." : "Type { to put in each person's own name, like {firstName}, or a tag macro, like " + tag + "." };
-    }
-    sd.mx.diag.className = "mx-diag" + (d ? " is-" + d.level : "");
-    sd.mx.diag.textContent = d ? d.text : "";
-    sd.mx.diag.title = d ? d.text : "";
-  }
-
-  // Where the character at `pos` is drawn, from the copy under the box.
-  function macroCharBox(pos) {
-    const hl = els.sd.mx.hl;
-    const walker = document.createTreeWalker(hl, NodeFilter.SHOW_TEXT);
-    let n, at = 0;
-    while ((n = walker.nextNode())) {
-      const len = n.data.length;
-      if (pos < at + len) {
-        const r = document.createRange();
-        r.setStart(n, pos - at);
-        r.setEnd(n, pos - at + 1);
-        return r.getBoundingClientRect();
-      }
-      at += len;
-    }
-    return null;
-  }
-
-  function macroTipAt(x, y) {
-    for (const span of els.sd.mx.hl.querySelectorAll(".mx")) {
-      for (const r of span.getClientRects()) if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return span.tip || "";
-    }
-    return "";
-  }
-
-  function openMacroSuggest() {
-    const sd = els.sd;
-    const mx = sd.mx;
-    const ta = sd.text;
-    const ctx = macroCtx();
-    const s = S.batch && S.batch.phase === "compose" && document.activeElement === ta && ta.selectionStart === ta.selectionEnd ? M.suggest(ta.value, ta.selectionStart, ctx) : null;
-    if (!s) { closeMacroSuggest(); return; }
-    mx.open = s;
-    mx.index = Math.max(0, Math.min(mx.index, s.items.length - 1));
-    const sample = macroSample(S.batch, { used: ["firstName"] });
-    const names = sample && sample.person ? M.namesOf(sample.person) : null;
-    clear(mx.suggest);
-    s.items.forEach((it, i) => mx.suggest.append(h("li", {
-      id: "mx-sugg-" + i,
-      role: "option",
-      class: "q-option" + (i === mx.index ? " is-active" : ""),
-      "aria-selected": i === mx.index ? "true" : "false",
-      onmousedown: (ev) => { ev.preventDefault(); acceptMacroSuggest(i); },
-    }, h("span", { class: "q-option-label", text: it.label }), h("span", { class: "q-option-detail", text: names && names[it.id] ? it.detail + ", like " + names[it.id] : it.detail }))));
-    // Under the line being typed, lined up with the {.
-    mx.suggest.hidden = false;
-    const box = macroCharBox(s.from);
-    const field = mx.field.getBoundingClientRect();
-    if (box) {
-      mx.suggest.style.left = Math.max(0, Math.min(box.left - field.left, mx.field.clientWidth - mx.suggest.offsetWidth)) + "px";
-      mx.suggest.style.top = Math.min(box.bottom - field.top, ta.offsetHeight) + 4 + "px";
-    }
-    ta.setAttribute("aria-expanded", "true");
-    ta.setAttribute("aria-activedescendant", "mx-sugg-" + mx.index);
-  }
-
-  function closeMacroSuggest() {
-    const sd = els.sd;
-    if (!sd) return;
-    sd.mx.open = null;
-    sd.mx.index = 0;
-    sd.mx.suggest.hidden = true;
-    sd.text.setAttribute("aria-expanded", "false");
-    sd.text.removeAttribute("aria-activedescendant");
-  }
-
-  function acceptMacroSuggest(i) {
-    const sd = els.sd;
-    const s = sd.mx.open;
-    if (!s || !s.items[i]) return;
-    const ta = sd.text;
-    const next = ta.value.slice(0, s.from) + s.items[i].insert + ta.value.slice(s.to);
-    const caret = s.from + s.items[i].insert.length;
-    ta.value = next;
-    ta.setSelectionRange(caret, caret);
-    closeMacroSuggest();
-    if (S.batch) { S.batch.text = next; renderSendDialog(); }
-    renderMacroBox();
-  }
-
-  function onMacroKey(ev) {
-    const mx = els.sd.mx;
-    if (!mx.open || mx.suggest.hidden) return;
-    const n = mx.open.items.length;
-    const move = (k) => { ev.preventDefault(); mx.index = (mx.index + k + n) % n; openMacroSuggest(); };
-    if (ev.key === "ArrowDown") return move(1);
-    if (ev.key === "ArrowUp") return move(-1);
-    if ((ev.key === "Tab" || ev.key === "Enter") && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { ev.preventDefault(); acceptMacroSuggest(mx.index); return; }
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      closeMacroSuggest();
-      mx.escaped = true;
-      setTimeout(() => { mx.escaped = false; }, 0);
-    }
   }
 
   function renderSendDialog() {
@@ -2026,7 +2143,7 @@
           "You have " + plural(b.credits, "InMail credit") + " left, and InMail to " + nameList(paid.map((it) => it.name)) + " needs " + need + ". ",
           h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.filter((x) => !(x.isInmail && !x.free)); b.error = ""; renderSendDialog(); } }, paid.length === 1 ? "Remove " + paid[0].name : "Remove these " + paid.length + " people"));
       }
-      sd.subjectHead.hidden = sd.subject.hidden = !ins.length;
+      sd.subjectHead.hidden = sd.subjectMx.field.hidden = !ins.length;
       sd.credits.hidden = sd.credits.hidden || group;
       sd.subjectHead.textContent = ins.length === n ? "Subject" : "InMail subject";
       sd.subject.placeholder = ins.length === n ? "Subject (optional)" : "Optional. Only InMail has a subject; the others get the message without it.";
@@ -2049,7 +2166,8 @@
       // Macros: names filled in per person. The longest message anyone gets counts for the limit.
       const mc = macroCheck(b);
       renderMacroWarn(b, mc);
-      if (sd.mx.drawn !== sd.text.value) renderMacroBox(); else renderMacroDiag();
+      sd.subjectMx.refresh();
+      sd.mx.refresh();
       const len = b.text.trim().length;
       const longest = mc.longest;
       const over = longest > L.MAX_MESSAGE_LENGTH;

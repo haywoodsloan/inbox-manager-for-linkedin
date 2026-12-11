@@ -37,15 +37,20 @@
 
   // ---- tag macros ----
 
+  // Spaces nobody sees, which a pasted tag can bring along.
+  const INVISIBLE = /[\u200b-\u200d\u2060\ufeff]/g;
+
   // The tag macros in a list of tags: { key: { name, values } }, key compared like macro names.
+  // Spaces around the colon and the value don't count, so "event:DevDays", "event: DevDays" and
+  // "event: DevDays " all give DevDays (and runs of spaces inside a value count as one).
   // A key with two values ("event: A" and "event: B") is unclear; the dialog says so.
   function fieldsOf(tags) {
     const out = Object.create(null);
     for (const t of Array.isArray(tags) ? tags : []) {
-      const m = typeof t === "string" ? FIELD_TAG.exec(t.trim()) : null;
+      const m = typeof t === "string" ? FIELD_TAG.exec(t.replace(INVISIBLE, "").trim()) : null;
       if (!m || m[1].length > 24) continue;
       const key = keyOf(m[1]);
-      const value = m[2].trim();
+      const value = m[2].replace(/\s+/g, " ").trim();
       const f = out[key] || (out[key] = { name: m[1], values: [] });
       if (!f.values.includes(value)) f.values.push(value);
     }

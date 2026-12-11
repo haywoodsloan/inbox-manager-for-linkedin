@@ -1748,6 +1748,13 @@ t("tag macros: tags written as name: value", () => {
   same(Object.keys(f).sort(), ["companyname", "constructor", "event", "name"], "a tag name starts with a letter");
   same([f.event.name, f.event.values, f.companyname.name, f.companyname.values, f.name.values, f.constructor.values], ["event", ["DevDays"], "Company name", ["Contoso"], ["Nick"], ["c"]]);
   same(M.fieldsOf(["event: A", "Event: B"]).event.values, ["A", "B"], "two values: unclear");
+  // spaces around the colon and the value never count, so these are all one value
+  const spaced = M.fieldsOf(["event:DevDays", "event: DevDays", "event: DevDays ", " event :  DevDays", "Event:\tDevDays\n", "event:\u00a0DevDays\u00a0", "\u200bevent:\u200b DevDays\ufeff"]);
+  same([Object.keys(spaced), spaced.event.values, M.valueOf(spaced, "event")], [["event"], ["DevDays"], "DevDays"]);
+  same(M.fieldsOf(["city: New   York ", "city:New York"]).city.values, ["New York"], "runs of spaces inside a value count as one");
+  same(Object.keys(M.fieldsOf(["event:   ", "event:\u200b"])), [], "no value, no macro");
+  assert.strictEqual(M.fill("At {tag:event}!", null, M.fieldsOf(["event:DevDays  "]), { fields: spaced }), "At DevDays!");
+  same(Object.keys(M.sharedFields([M.fieldsOf(["event:DevDays"]), M.fieldsOf(["event: DevDays "]), M.fieldsOf([" event : DevDays"])])), ["event"], "people tagged with different spacing share the value");
   assert.strictEqual(M.valueOf(M.fieldsOf(["event: A", "Event: B"]), "event"), "");
   assert.strictEqual(M.valueOf(M.fieldsOf([]), "toString"), "");
   same(Object.keys(M.fieldsOf(undefined)), []);

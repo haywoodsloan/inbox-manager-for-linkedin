@@ -630,6 +630,11 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .dlg-text { min-height: 140px; }
 .dlg-under { display: flex; gap: 12px; align-items: center; margin-top: 6px; }
 .mx-field ~ .files { margin-top: 6px; }
+/* The InMail subject: one line that grows to show a long subject, so its macros stay in line. */
+.mx-field.is-line { margin-bottom: 8px; }
+textarea.subject-input { display: block; height: auto; min-height: 36px; margin-bottom: 0; padding: 7px 10px; line-height: 20px; resize: none; overflow: hidden; }
+/* The reply box: the line under it only shows while there are macros. */
+.composer .mx-diag { margin-top: -6px; padding-top: 0; }
 
 /* Macros in the message box. The text is drawn a second time underneath with each macro colored,
    and the box's own text is transparent. Nothing here may change the width of a letter. */
@@ -637,6 +642,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .mx-field .mx-input { position: relative; display: block; background: transparent; color: transparent; caret-color: var(--ink); }
 .mx-field .mx-input::placeholder { color: var(--faint); }
 .mx-field .mx-input::selection { background: rgba(11, 122, 117, 0.25); color: transparent; }
+.mx-field:has(.mx-input:read-only) .mx-hl { color: var(--graphite); }
 .mx-hl {
   position: absolute;
   inset: 0;
