@@ -1,6 +1,6 @@
 # Inbox Manager for LinkedIn
 
-A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, and send one message to several conversations, including message requests and InMail to people outside your connections. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
+A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, and send one message to several conversations or start a group conversation, with a file attached if you like, including message requests and InMail to people outside your connections. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
 
 How to install and use it: [src/README.md](src/README.md). That file ships inside the extension package.
 
@@ -35,7 +35,7 @@ npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `download`, `resend`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `download`, `resend`, `attach`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
 
 ## Release
 
@@ -48,4 +48,4 @@ Keep the add-on ID in `src/manifest.json` unchanged: Mozilla and Firefox use it 
 
 ## How it reaches LinkedIn
 
-The extension uses LinkedIn's internal web API, the same requests linkedin.com makes. Requests go out from a linkedin.com tab through `bridge.js`, so they carry your existing session and LinkedIn's CSRF token. Reads are limited to `/voyager/api/` paths; the only write the bridge relays is sending a message. LinkedIn changes the version IDs of its messaging queries from time to time; the extension reads the current ones from LinkedIn's own script when a query is rejected.
+The extension uses LinkedIn's internal web API, the same requests linkedin.com makes. Requests go out from a linkedin.com tab through `bridge.js`, so they carry your existing session and LinkedIn's CSRF token. Reads are limited to `/voyager/api/` paths; the only writes the bridge makes are sending a message and uploading a file for one (it registers the upload with LinkedIn, then puts the file only at the address LinkedIn returns, on LinkedIn's own hosts). LinkedIn changes the version IDs of its messaging queries from time to time; the extension reads the current ones from LinkedIn's own script when a query is rejected.

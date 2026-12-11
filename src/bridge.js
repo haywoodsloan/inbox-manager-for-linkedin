@@ -2,6 +2,8 @@
 // they go out from linkedin.com itself, with your normal session, exactly like the LinkedIn
 // website's own requests. It also notes which version of LinkedIn's messaging API the
 // website is using, so the Inbox Manager keeps working after LinkedIn updates.
+// The only requests that change anything: sending a message, and uploading a file that a
+// message will carry.
 (function () {
   "use strict";
 
@@ -15,6 +17,12 @@
   // The only request that changes anything on LinkedIn: sending a message.
   const WRITE_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
   const WRITE_ACTION = "createMessage";
+  // Uploading a file for a message: LinkedIn says where to put it, then takes it there.
+  const UPLOAD_PATH = "/voyager/api/voyagerVideoDashMediaUploadMetadata?action=upload";
+  const UPLOAD_TYPES = ["MESSAGING_FILE_ATTACHMENT", "MESSAGING_PHOTO_ATTACHMENT"];
+  const MAX_UPLOAD = 20 * 1024 * 1024; // LinkedIn's limit for a file in a message
+  const ASSET_URN = /^urn:li:digitalmediaAsset:[A-Za-z0-9_-]+$/;
+  const NORMALIZED = "application/vnd.linkedin.normalized+json+2.1";
   const hasBrowser = typeof browser !== "undefined" && browser && browser.runtime;
 
   function csrfToken() {
@@ -108,6 +116,78 @@
       redirected: !!res.redirected && !finalPath.startsWith(API_PREFIX),
       contentType: (res.headers && res.headers.get && res.headers.get("content-type")) || "",
     };
+  }
+
+  // ---------- uploading a file for a message ----------
+
+  // Where LinkedIn may ask for the file to go: this site (www.linkedin.com), or another https
+  // host of LinkedIn's own.
+  function uploadTarget(u) {
+    if (typeof u !== "string") return null;
+    let p;
+    try { p = new URL(u); } catch (e) { return null; }
+    if (p.username || p.password) return null;
+    if (p.origin === location.origin) return p;
+    if (p.protocol !== "https:") return null;
+    const host = p.hostname.toLowerCase();
+    return ["linkedin.com", "licdn.com"].some((d) => host === d || host.endsWith("." + d)) ? p : null;
+  }
+
+  const isBuffer = (x) => Object.prototype.toString.call(x) === "[object ArrayBuffer]";
+
+  // msg: { data (ArrayBuffer), name, mediaType, size, uploadType }. Registers the upload with
+  // LinkedIn, then puts the file at the address LinkedIn gives, never anywhere else. Returns
+  // { status, urn } (urn names the uploaded file for the message), or { status, stage, ... }
+  // when LinkedIn turns it down. invalid: true when the request was refused here.
+  async function handleUpload(msg) {
+    const m = msg || {};
+    const refuse = (error) => ({ status: 0, invalid: true, error });
+    if (!isBuffer(m.data)) return refuse("the file is missing.");
+    const size = m.data.byteLength;
+    if (!UPLOAD_TYPES.includes(m.uploadType)) return refuse("this kind of upload is not allowed.");
+    if (typeof m.name !== "string" || !m.name.trim() || m.name.length > 255 || /[\u0000-\u001f\u007f]/.test(m.name)) return refuse("the file name is not allowed.");
+    if (typeof m.mediaType !== "string" || !/^[a-z]+\/[a-z0-9.+-]+$/i.test(m.mediaType)) return refuse("the file type is not allowed.");
+    if (!size || size > MAX_UPLOAD || m.size !== size) return refuse("the file is empty or larger than 20 MB.");
+    const token = csrfToken();
+    if (!token) return { status: 401, error: "Not signed in to LinkedIn in this tab." };
+    const reg = {
+      method: "POST",
+      credentials: "include",
+      headers: { "csrf-token": token, accept: NORMALIZED, "content-type": "application/json; charset=UTF-8", "x-restli-protocol-version": "2.0.0" },
+      body: JSON.stringify({ mediaUploadType: m.uploadType, fileSize: size, filename: m.name }),
+    };
+    let res;
+    try {
+      res = await apiFetch(location.origin + UPLOAD_PATH, reg, false);
+    } catch (e) {
+      return { status: 0, stage: "register", error: String((e && e.message) || e) };
+    }
+    let finalPath = "";
+    try { finalPath = new URL(res.url || location.origin + UPLOAD_PATH).pathname; } catch (e) {}
+    if (res.redirected && !finalPath.startsWith(API_PREFIX)) return { status: res.status, stage: "register", redirected: true };
+    if (!res.ok) return { status: res.status, stage: "register" };
+    let j = null;
+    try { j = JSON.parse(await res.text()); } catch (e) {}
+    const v = (j && j.data && j.data.value) || (j && j.value) || {};
+    const urn = typeof v.urn === "string" && ASSET_URN.test(v.urn) ? v.urn : null;
+    const target = uploadTarget(v.singleUploadUrl);
+    if (!urn || !target) return { status: 0, invalid: true, stage: "register", error: "LinkedIn did not say where to put the file." };
+    const same = target.origin === location.origin;
+    const headers = { "content-type": m.mediaType };
+    const extra = v.singleUploadHeaders;
+    if (extra && typeof extra === "object") {
+      for (const k of Object.keys(extra).slice(0, 20)) if (/^[A-Za-z0-9-]+$/.test(k) && typeof extra[k] === "string") headers[k.toLowerCase()] = extra[k];
+    }
+    // The session token only goes to LinkedIn's own site.
+    if (same) headers["csrf-token"] = token;
+    const put = { method: "PUT", credentials: same || /(^|\.)linkedin\.com$/.test(target.hostname) ? "include" : "omit", headers, body: m.data };
+    try {
+      res = await apiFetch(target.href, put, false);
+    } catch (e) {
+      return { status: 0, stage: "upload", error: String((e && e.message) || e) };
+    }
+    if (!res.ok) return { status: res.status, stage: "upload", redirected: !!res.redirected };
+    return { status: res.status, urn };
   }
 
   // ---------- which query versions is LinkedIn using? ----------
@@ -210,7 +290,7 @@
     return { ok: true, signedIn: !!csrfToken(), looksSignedIn: looksSignedIn(), href: location.href };
   }
 
-  const api = { handleApi, discover, fromRequests, fromScriptText, apiUrl, csrfToken, ping };
+  const api = { handleApi, handleUpload, uploadTarget, discover, fromRequests, fromScriptText, apiUrl, csrfToken, ping };
 
   if (!hasBrowser) {
     // Loaded outside the extension (tests): expose the handlers only.
@@ -222,6 +302,7 @@
     if (!msg || typeof msg !== "object") return undefined;
     if (sender && sender.id && sender.id !== browser.runtime.id) return undefined;
     if (msg.kind === "li-api") return handleApi(msg);
+    if (msg.kind === "li-upload") return handleUpload(msg);
     if (msg.kind === "li-ping") return Promise.resolve(ping());
     if (msg.kind === "li-discover") return discover(true);
     return undefined;

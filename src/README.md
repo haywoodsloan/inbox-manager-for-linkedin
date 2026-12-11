@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.5.0. Not affiliated with LinkedIn.
+Version 0.6.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.5.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.6.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -68,6 +68,17 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 
 Open a conversation, write in the box under the thread, and select **Send** or press `Ctrl+Enter`. What you have typed is kept as a draft for that conversation until you send it.
 
+### Attach a file
+
+Select **Attach file** under the message box (in a reply, or in the message dialog), drop a file on it, or paste a picture. A message can carry one file of up to 20 MB, with or without text. Picking another file replaces the one attached.
+
+- File kinds LinkedIn takes in messages: PDF, Word (DOC, DOCX), Excel (XLS, XLSX), PowerPoint (PPT, PPTX), text (TXT), pictures (JPEG, PNG, GIF, BMP) and videos (MP4, MOV). Other kinds are refused before anything is sent.
+- Files work with every kind of message: replies, new conversations, message requests, InMail and group conversations.
+- When one message goes to several conversations, each one gets its own copy of the file: it is uploaded to LinkedIn again before each message, the same as sending it by hand.
+- The file is uploaded first and the message is sent only once LinkedIn has taken it. If LinkedIn does not take the file, nothing is sent and the batch stops.
+- Attached files are not saved with drafts. They stay attached until you send, remove them, or close the Inbox Manager tab.
+- Messages with files show the file name in the thread. Open the conversation in LinkedIn to open the file.
+
 ### New message, or one message to several conversations
 
 1. Start either way:
@@ -76,7 +87,10 @@ Open a conversation, write in the box under the thread, and select **Send** or p
 2. Add or remove people in the **To** box:
    - Type a name to pick from your stored conversations.
    - Paste one or more LinkedIn profile links (`https://www.linkedin.com/in/…`). Each link is looked up on LinkedIn, one per second.
-3. Write the text and select **Send**. Each conversation gets the text as its own message. The dialog shows the result for each one. When someone in the list gets InMail, a **Subject** box appears above the message (optional, up to 200 characters). Only InMail has a subject; everyone else gets the message without it.
+3. With two or more people in the list, choose how to send under **Send as**:
+   - **Separate messages** (the default): each person gets the message in their own conversation.
+   - **One group conversation**: everyone gets one message in a new group conversation and can see who else is in it. See [Group conversations](#group-conversations).
+4. Write the text, attach a file if you like, and select **Send**. With separate messages, each conversation gets the text as its own message. The dialog shows the result for each one. When someone in the list gets InMail, a **Subject** box appears above the message (optional, up to 200 characters). Only InMail has a subject; everyone else gets the message without it.
 
 Who can be added from a profile link:
 
@@ -85,6 +99,15 @@ Who can be added from a profile link:
 - Someone you are not connected to but share a company or group with: marked **request**. LinkedIn delivers the message to each of them as a separate message request, which they can accept or decline. Several of them can go in one batch, alongside your conversations and connections.
 - Someone else LinkedIn offers InMail for: marked **InMail**. Each of them gets the message as a separate InMail, which uses one of your InMail credits. The dialog shows how many credits you have, checks again just before sending, and sends nothing if there are not enough. LinkedIn gives the credit back when the person responds within 90 days. Someone with an Open Profile is marked **free InMail** and uses no credit. InMail can go in the same batch as anyone else.
 - Anyone else is left out, with the reason and a link to their profile, for example when LinkedIn only lets you reach them with InMail and your account does not include it. Send those from LinkedIn.
+
+### Group conversations
+
+Choose **One group conversation** to start a new group conversation with everyone in the **To** box, in one message, as when you add several names in LinkedIn.
+
+- LinkedIn starts group conversations with your 1st-degree connections only. People marked **request** or **InMail**, stored conversations with someone who is not a connection, and existing group conversations can't be in a new group. The dialog names them, and offers to take them out or to send separate messages instead.
+- A group started here can have up to 10 people besides you.
+- To write into a group conversation you already have, select it like any other conversation and send separate messages (or reply to it).
+- When the group is started from selected conversations, those conversations leave the selection.
 
 Limits and safeguards:
 
@@ -123,7 +146,8 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 ## Privacy
 
 - Permissions: `storage`, `unlimitedStorage`, `tabs`, and access to `www.linkedin.com` only.
-- Data collection declared to Firefox: **personal communications**, because messages you write here are sent to LinkedIn. Nothing is sent to anyone else, and there is no analytics.
+- Data collection declared to Firefox: **personal communications**, because messages you write here, and files you attach to them, are sent to LinkedIn. Nothing is sent to anyone else, and there is no analytics.
+- Attached files are read only when a message is sent, and are uploaded only to the place LinkedIn gives for them, on LinkedIn's own site. They are not stored by the extension.
 - Conversations, downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`. Removing the extension deletes them.
 - The extension uses LinkedIn's internal web API, the same one linkedin.com uses. It is not an official API, and LinkedIn can change it at any time.
 - Text and links from LinkedIn are always inserted as plain text. Only `https` links and pictures on LinkedIn's own hosts are used.
@@ -134,7 +158,8 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 manifest.json      Extension manifest (Manifest V2, Firefox 142 or later)
 background.js      Opens the Inbox Manager tab from the toolbar button
 bridge.js          Content script on linkedin.com; relays API requests with your session.
-                   Reads are allowed for LinkedIn API paths only; the only write is sending a message.
+                   Reads are allowed for LinkedIn API paths only; the only writes are sending a message
+                   and uploading a file that a message carries.
 app/               The Inbox Manager page
   app.js           Interface: list, details, reply box, send dialog, sync
   lib/linkedin.js  LinkedIn messaging client and data clean-up

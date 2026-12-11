@@ -496,6 +496,9 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .msg-who { font-weight: 680; }
 .msg-subject { font-weight: 680; margin-bottom: 4px; }
 .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 72ch; }
+.msg-body:empty { display: none; }
+.msg-files { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 8px; border: 1px solid var(--rule-strong); border-radius: var(--radius); font-size: var(--small); font-weight: 560; overflow-wrap: anywhere; }
+.msg-files .icon { width: 14px; height: 14px; color: var(--graphite); }
 
 /* ---------- writing a message ---------- */
 
@@ -520,6 +523,27 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .composer-count { font-size: var(--small); color: var(--faint); font-variant-numeric: tabular-nums; }
 .composer-count.is-over { color: var(--alert); font-weight: 650; }
 .composer-blocked { font-size: var(--small); color: var(--graphite); }
+
+/* ---------- attached files ---------- */
+
+.attach-btn { flex: none; }
+.files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: 13px;
+}
+.file > .icon { color: var(--graphite); width: 14px; height: 14px; }
+.file-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { flex: none; color: var(--graphite); font-size: var(--small); font-variant-numeric: tabular-nums; }
+.file .chip-x { color: var(--graphite); }
+.composer-form.is-drop, .dlg-part.is-drop { outline: 2px dashed var(--teal); outline-offset: 4px; border-radius: var(--radius); }
 
 /* ---------- one message to several conversations ---------- */
 
@@ -594,11 +618,23 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .left-out a { color: var(--teal); font-weight: 600; }
 .left-head { font-weight: 650; color: var(--ink); }
 .dlg-text { min-height: 140px; }
-.dlg-under { display: flex; gap: 12px; align-items: flex-start; margin-top: 6px; }
+.dlg-under { display: flex; gap: 12px; align-items: center; margin-top: 6px; }
+.dlg-text + .files { margin-top: 6px; }
+.send-mode { display: flex; flex-direction: column; gap: 4px; margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.send-mode legend { padding: 0; margin: 0 0 6px; font-size: var(--small); font-weight: 620; color: var(--faint); }
+.mode-option { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+.mode-option:has(input:checked) { border-color: var(--teal); background: var(--teal-wash); }
+.mode-option input { margin-top: 3px; accent-color: var(--teal); }
+.mode-text { display: flex; flex-direction: column; }
+.mode-label { font-weight: 620; }
+.mode-detail { font-size: var(--small); color: var(--graphite); }
+.group-warn ul { margin: 4px 0; padding-left: 18px; font-weight: 450; }
+.group-warn .linklike { margin: 0 12px 0 0; }
+.send-files { margin: -4px 0 12px; font-size: var(--small); font-weight: 600; overflow-wrap: anywhere; }
 .dlg-under .dlg-note { flex: 1; margin: 0; }
 .dlg-note { font-size: var(--small); color: var(--graphite); margin-top: 8px; max-width: 68ch; }
-.dlg-warn { margin-top: 8px; padding: 8px 10px; border-radius: var(--radius); background: var(--amber-wash); color: var(--amber); font-size: 13px; font-weight: 540; }
-.dlg-warn .linklike { margin-left: 4px; color: inherit; }
+.dlg-warn, .group-warn { margin-top: 8px; padding: 8px 10px; border-radius: var(--radius); background: var(--amber-wash); color: var(--amber); font-size: 13px; font-weight: 540; }
+.dlg-warn .linklike, .group-warn .linklike { margin-left: 4px; color: inherit; }
 .dlg-foot { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
 .dlg-log { flex: 1; font-size: var(--small); color: var(--faint); }
 .send-subject { margin: 12px 0 -6px; font-weight: 650; overflow-wrap: anywhere; }

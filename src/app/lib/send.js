@@ -7,7 +7,8 @@
   const GAP_MS = 10000;   // pause between two sends
 
   // Problems that affect every send. The batch stops instead of repeating the same failure.
-  const STOPS_BATCH = ["rate-limited", "signed-out", "no-tab", "network", "unconfirmed", "no-me", "account-changed"];
+  // file-refused: LinkedIn did not take the attached file, so it would refuse it for everyone.
+  const STOPS_BATCH = ["rate-limited", "signed-out", "no-tab", "network", "unconfirmed", "no-me", "account-changed", "file-refused"];
 
   // Can the Inbox Manager send to this conversation? Returns { ok, reason }.
   function eligibility(conv) {
@@ -24,15 +25,22 @@
   // (requestContextUrn), or someone reached by InMail (inmail; free when LinkedIn says it uses
   // no credit). Every entry is sent on its own, so message requests and InMail can share a batch
   // with anyone else. Each keeps its own message ID so a repeat can be recognized by LinkedIn.
+  // A group entry (group: true, recipientUrns, people, covers) is one message that starts a
+  // group conversation with all of them; covers lists the conversations it stands in for.
   function createItems(list, newToken) {
     return list.map((x) => {
-      const isRequest = !x.urn && !!x.recipientUrn && !!x.requestContextUrn;
-      const isInmail = !x.urn && !!x.recipientUrn && !isRequest && !!x.inmail;
+      const isGroup = !x.urn && !!x.group && Array.isArray(x.recipientUrns) && x.recipientUrns.length > 1;
+      const isRequest = !isGroup && !x.urn && !!x.recipientUrn && !!x.requestContextUrn;
+      const isInmail = !isGroup && !x.urn && !!x.recipientUrn && !isRequest && !!x.inmail;
       return {
         urn: x.urn || null,
-        recipientUrn: x.recipientUrn || null,
+        recipientUrn: (!isGroup && x.recipientUrn) || null,
+        recipientUrns: isGroup ? x.recipientUrns.slice() : null,
         requestContextUrn: (isRequest && x.requestContextUrn) || null,
-        isNew: !x.urn && !!x.recipientUrn,
+        isNew: isGroup || (!x.urn && !!x.recipientUrn),
+        isGroup,
+        people: isGroup && Array.isArray(x.people) ? x.people.slice() : null,
+        covers: isGroup && Array.isArray(x.covers) ? x.covers.filter(Boolean) : [],
         isRequest,
         isInmail,
         free: isInmail && x.free === true,
@@ -46,6 +54,28 @@
         at: 0,
       };
     });
+  }
+
+  // Can this recipient be in a new group conversation? LinkedIn starts group conversations with
+  // your 1st-degree connections only. `conv` is the stored conversation for an entry that has
+  // one. Returns { ok, urn (the person's profile), person, reason }.
+  function groupMember(item, conv) {
+    const no = (reason) => ({ ok: false, urn: null, person: null, reason });
+    const notConnected = "Not one of your connections. LinkedIn only starts group conversations with connections.";
+    if (!item) return no("Not in the list.");
+    if (item.isGroup) return no("Already a group message.");
+    if (item.isRequest || item.isInmail) return no(notConnected);
+    if (item.urn) {
+      if (!conv) return no("This conversation is no longer in your inbox.");
+      if (conv.group) return no("Already a group conversation. Send separately to write into it.");
+      const ps = Array.isArray(conv.participants) ? conv.participants : [];
+      const p = ps.length === 1 ? ps[0] : null;
+      if (!p || !/^urn:li:fsd_profile:[A-Za-z0-9_-]+$/.test(p.urn || "")) return no("Not a person LinkedIn can add to a group conversation.");
+      if (p.distance && p.distance !== "DISTANCE_1") return no(notConnected);
+      return { ok: true, urn: p.urn, person: p, reason: "" };
+    }
+    if (item.isNew && item.recipientUrn) return { ok: true, urn: item.recipientUrn, person: item.person || null, reason: "" };
+    return no("Not a person LinkedIn can add to a group conversation.");
   }
 
   // InMail credits the entries still to be sent would use. Free InMail uses none.
@@ -105,6 +135,6 @@
     return Object.assign(summarize(items), { halted, stopped: stopNow() });
   }
 
-  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, creditsNeeded, summarize, requeue, runBatch };
+  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, groupMember, creditsNeeded, summarize, requeue, runBatch };
   LIM.send = api;
 })(window.LIM = window.LIM || {});

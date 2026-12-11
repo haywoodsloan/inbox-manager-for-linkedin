@@ -21,6 +21,8 @@
     convs: [],
     credits: 3,       // InMail credits
     inmailsSent: 0,
+    uploads: {},      // files uploaded for messages, by asset URN: { type, size, name, mediaType, received, used }
+    groupsStarted: 0,
   });
 
   const people = [
@@ -174,13 +176,13 @@
   const urnOf = (c) => "urn:li:msg_conversation:(" + c.owner + "," + c.id + ")";
 
   function element(c) {
-    const parts = c.group ? [meP(), member(people[0], "urn:li:fsd_profile:P0"), member(people[1], "urn:li:fsd_profile:P1"), member(people[2], "urn:li:fsd_profile:P2")]
+    const parts = c.group ? [meP()].concat(c.members || [member(people[0], "urn:li:fsd_profile:P0"), member(people[1], "urn:li:fsd_profile:P1"), member(people[2], "urn:li:fsd_profile:P2")])
       : c.alone ? [meP()] : [c.otherP, meP()];
     const lastMsg = lastOf(c);
     return {
       entityUrn: urnOf(c),
       conversationUrl: c.url || "https://www.linkedin.com/messaging/thread/" + c.id + "/",
-      title: c.group ? { text: "Docs writers weekly" } : null,
+      title: c.group && !c.members ? { text: "Docs writers weekly" } : null,
       groupChat: !!c.group,
       conversationParticipants: parts,
       categories: ["INBOX", c.cat].concat(c.extraCats),
@@ -208,7 +210,8 @@
     const c = addConv({ id: "2-J1", other: "urn:li:fsd_profile:P2", otherP: member(people[2], "urn:li:fsd_profile:P2"), created: NOW - 2 * D });
     c.messages = [msg(c, false, "Hello Jordan", NOW - D)];
   };
-  li.posts = () => li.log.filter((e) => e.method === "POST");
+  // Messages sent (createMessage requests); file uploads are in li.uploads.
+  li.posts = () => li.log.filter((e) => e.method === "POST" && /action=createMessage/.test(e.path));
 
   // ---- the fake API ----
   const reply = (r) => {
@@ -239,6 +242,7 @@
     try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
     const keys = (o) => Object.keys(o || {}).join(",");
     const toPerson = Array.isArray(b.hostRecipientUrns);
+    const toGroup = toPerson && b.hostRecipientUrns.length > 1;
     // The LinkedIn website's InMail form adds exactly this, and may add a subject.
     const INMAIL = JSON.stringify({ "com.linkedin.voyager.dash.messaging.MessageCreateContent": { messageCreateContentUnion: { premiumInMail: {} } } });
     const inmail = "hostMessageCreateContent" in b;
@@ -248,13 +252,26 @@
       if (inmail && JSON.stringify(b.hostMessageCreateContent) !== INMAIL) return bad("InMail content: " + JSON.stringify(b.hostMessageCreateContent));
       if (keys(b.message) !== (inmail && "subject" in b.message ? "body,subject,originToken,renderContentUnions" : "body,originToken,renderContentUnions")) return bad("message keys: " + keys(b.message));
       if ("subject" in b.message && (typeof b.message.subject !== "string" || !b.message.subject || b.message.subject.length > 200 || /[\r\n]/.test(b.message.subject) || b.message.subject !== b.message.subject.trim())) return bad("subject");
-      if (b.hostRecipientUrns.length !== 1 || !/^urn:li:fsd_profile:[A-Za-z0-9_-]+$/.test(b.hostRecipientUrns[0])) return bad("recipients");
+      if (!b.hostRecipientUrns.length || b.hostRecipientUrns.some((u) => !/^urn:li:fsd_profile:[A-Za-z0-9_-]+$/.test(u)) || new Set(b.hostRecipientUrns).size !== b.hostRecipientUrns.length) return bad("recipients");
+      if (toGroup && (inmail || b.messageRequestContextByRecipient || "subject" in b.message)) return bad("group with InMail, subject or message request");
     } else {
       if (keys(b) !== "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken") return bad("top-level keys: " + keys(b));
       if (keys(b.message) !== "body,renderContentUnions,conversationUrn,originToken") return bad("message keys: " + keys(b.message));
     }
-    if (keys(b.message.body) !== "text,attributes" || typeof b.message.body.text !== "string" || !b.message.body.text) return bad("message body");
     if (!Array.isArray(b.message.body.attributes) || !Array.isArray(b.message.renderContentUnions)) return bad("arrays");
+    // Files: each one uploaded here first, received in full, and used by one message only.
+    const files = [];
+    for (const rc of b.message.renderContentUnions) {
+      if (keys(rc) !== "file" || keys(rc.file) !== "assetUrn,byteSize,mediaType,name") return bad("render content: " + JSON.stringify(rc));
+      const up = li.uploads[rc.file.assetUrn];
+      if (!up || !up.received) return bad("file was not uploaded: " + rc.file.assetUrn);
+      if (up.used) return bad("one uploaded file used by two messages");
+      if (up.size !== rc.file.byteSize || up.name !== rc.file.name || up.mediaType !== rc.file.mediaType) return bad("file details do not match the upload");
+      files.push(rc.file);
+    }
+    if (files.length > 1) return bad("more than one file in a message");
+    // A message needs text, unless it carries a file.
+    if (keys(b.message.body) !== "text,attributes" || typeof b.message.body.text !== "string" || (!b.message.body.text && !files.length)) return bad("message body");
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(b.message.originToken)) return bad("originToken");
     const hex = b.message.originToken.replace(/-/g, "");
     let tracking = "";
@@ -263,7 +280,14 @@
     if (typeof b.dedupeByClientGeneratedToken !== "boolean") return bad("dedupe flag");
     if (b.mailboxUrn !== li.me.urn) return reply({ status: 403, json: { message: "mailbox does not belong to the signed-in member" } });
     let c;
-    if (toPerson) {
+    if (toGroup) {
+      // LinkedIn starts group conversations with connections only.
+      const ds = b.hostRecipientUrns.map(personBy);
+      if (ds.some((d) => !d)) return reply({ status: 404, json: {} });
+      if (ds.some((d) => d.p[3] !== "DISTANCE_1")) { li.nonConnectionAttempts = (li.nonConnectionAttempts || 0) + 1; return reply({ status: 403, json: { message: "group members must be connections" } }); }
+      li.groupsStarted++;
+      c = addConv({ id: "2-GN" + li.convs.length, group: true, members: ds.map((d) => member(d.p, d.urn)), other: ds[0].urn, otherP: member(ds[0].p, ds[0].urn), created: Date.now() });
+    } else if (toPerson) {
       const d = personBy(b.hostRecipientUrns[0]);
       if (!d) return reply({ status: 404, json: {} });
       const mr = b.messageRequestContextByRecipient;
@@ -295,15 +319,47 @@
     const existing = c.messages.find((m) => m.originToken === b.message.originToken);
     if (existing && b.dedupeByClientGeneratedToken) return reply({ json: { value: { entityUrn: existing.entityUrn, deliveredAt: existing.deliveredAt, originToken: existing.originToken } } });
     if (existing) li.duplicates++;
-    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken, subject: b.message.subject });
+    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken, subject: b.message.subject, renderContent: files.map((f) => ({ file: Object.assign({ url: "https://www.linkedin.com/dms/" + f.assetUrn.split(":").pop() + "/messaging-attachmentFile/0" }, f) })) });
     c.messages.push(m);
+    files.forEach((f) => { li.uploads[f.assetUrn].used = true; });
     return reply({ json: { value: { entityUrn: m.entityUrn, deliveredAt: m.deliveredAt, originToken: m.originToken, conversationUrn: urnOf(c) } } });
+  }
+
+  // Uploading a file for a message: LinkedIn hands out an asset and a place to put the file.
+  let assetSeq = 0;
+  function registerUpload(entry) {
+    const bad = (why) => { li.sendProblems.push("upload: " + why); return reply({ status: 400, json: { message: why } }); };
+    if (entry.headers["content-type"] !== "application/json; charset=UTF-8") return bad("content-type " + entry.headers["content-type"]);
+    let b;
+    try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
+    if (Object.keys(b).join(",") !== "mediaUploadType,fileSize,filename") return bad("keys " + Object.keys(b).join(","));
+    if (!["MESSAGING_FILE_ATTACHMENT", "MESSAGING_PHOTO_ATTACHMENT"].includes(b.mediaUploadType)) return bad("type " + b.mediaUploadType);
+    if (!(b.fileSize > 0 && b.fileSize <= 20 * 1024 * 1024) || typeof b.filename !== "string" || !b.filename) return bad("size or name");
+    const id = "D4E06AQ" + "F".repeat(3) + assetSeq++;
+    const urn = "urn:li:digitalmediaAsset:" + id;
+    li.uploads[urn] = { type: b.mediaUploadType, size: b.fileSize, name: b.filename, mediaType: null, received: false, used: false };
+    return reply({ json: { data: { value: { urn, singleUploadUrl: (li.uploadOrigin || location.origin) + "/dms-uploads/sp/v2/" + id + "/messaging-attachmentFile/0?ca=vector_feedshare&cn=uploads&sync=0&v=beta", type: "SINGLE", singleUploadHeaders: {} }, $type: "com.linkedin.mediauploader.MediaUploadMetadata" }, included: [] } });
+  }
+  function receiveUpload(u, entry) {
+    const id = (u.pathname.match(/^\/dms-uploads\/sp\/v2\/([A-Za-z0-9]+)\//) || [])[1];
+    const up = id && li.uploads["urn:li:digitalmediaAsset:" + id];
+    if (!up || up.received) { li.sendProblems.push("upload to an unknown or used place"); return reply({ status: 404, body: "" }); }
+    const body = entry.body;
+    const isBuf = Object.prototype.toString.call(body) === "[object ArrayBuffer]";
+    if (!isBuf || body.byteLength !== up.size) { li.sendProblems.push("upload body is not the whole file"); return reply({ status: 400, body: "" }); }
+    const ct = entry.headers["content-type"] || "";
+    if (!ct) li.sendProblems.push("upload without a content type");
+    if (up.type === "MESSAGING_PHOTO_ATTACHMENT" && !/^image\//.test(ct)) li.sendProblems.push("photo upload with type " + ct);
+    up.mediaType = ct;
+    up.received = true;
+    up.firstBytes = Array.from(new Uint8Array(body.slice(0, 8)));
+    return reply({ status: 201, body: "" });
   }
 
   async function linkedIn(u, init) {
     const headers = {};
     Object.keys(init.headers || {}).forEach((k) => { headers[k.toLowerCase()] = init.headers[k]; });
-    const entry = { method: (init.method || "GET").toUpperCase(), path: u.pathname + u.search, body: init.body == null ? null : init.body, headers, at: Date.now(), credentials: init.credentials };
+    const entry = { method: (init.method || "GET").toUpperCase(), path: u.pathname + u.search, body: init.body == null ? null : init.body, headers, at: Date.now(), credentials: init.credentials, host: u.host };
     li.log.push(entry);
     await wait(li.delay);
     if (li.hook) {
@@ -350,6 +406,8 @@
       return reply({ status: 400, json: { message: "Unknown queryId" } });
     }
     if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerMessages" && u.searchParams.get("action") === "createMessage" && entry.method === "POST") return createMessage(entry);
+    if (u.pathname === "/voyager/api/voyagerVideoDashMediaUploadMetadata" && u.searchParams.get("action") === "upload" && entry.method === "POST") return registerUpload(entry);
+    if (u.pathname.startsWith("/dms-uploads/") && entry.method === "PUT") return receiveUpload(u, entry);
     return reply({ status: 404, json: {} });
   }
 
@@ -362,7 +420,7 @@
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, init) => {
     const u = new URL(url, location.origin);
-    if (u.origin === location.origin && u.pathname.startsWith("/voyager/api/")) return linkedIn(u, init || {});
+    if (u.origin === location.origin && (u.pathname.startsWith("/voyager/api/") || u.pathname.startsWith("/dms-uploads/"))) return linkedIn(u, init || {});
     if (u.hostname === "static.licdn.com") { li.log.push({ method: "GET", path: u.href, static: true, at: Date.now(), headers: {} }); return reply({ body: u.href === SDK ? sdkText() : "" }); }
     return realFetch(url, init);
   };
@@ -417,7 +475,9 @@
       sendMessage: async (id, msg) => {
         const tab = fake.tabs.find((t) => t.id === id);
         if (!tab || tab.noBridge) throw new Error("Could not establish connection. Receiving end does not exist.");
-        const copy = JSON.parse(JSON.stringify(msg));
+        // Firefox copies extension messages with the structured clone algorithm, so a file's
+        // bytes (an ArrayBuffer) arrive whole.
+        const copy = structuredClone(msg);
         let answer;
         for (const fn of fake.bridgeListeners) {
           const r = fn(copy, { id: "linkedin-inbox-manager@local" });

@@ -22,6 +22,31 @@
   const CREDITS_PATH = "/voyager/api/voyagerMessagingDashCredits";
   const MAX_MESSAGE_LENGTH = 8000; // LinkedIn's limit for messages and for InMail
   const MAX_SUBJECT_LENGTH = 200;  // InMail subject
+  const MAX_FILE_BYTES = 20 * 1024 * 1024; // LinkedIn's limit for a file in a message (20 MB)
+  // Files per message. The LinkedIn website attaches one file to a message; this is the only
+  // form that has been seen to work, so a message carries at most one.
+  const MAX_ATTACHMENTS = 1;
+  const MAX_GROUP = 49; // people in a group conversation besides you (LinkedIn allows 50 members)
+  // The kinds of file LinkedIn's help lists for messages, and how each is sent.
+  const FILE_TYPES = {
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    txt: "text/plain",
+    gif: "image/gif",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    bmp: "image/bmp",
+    mp4: "video/mp4",
+    mov: "video/quicktime",
+  };
+  const FILE_KINDS = "PDF, Word, Excel, PowerPoint and text files, pictures (JPEG, PNG, GIF, BMP) and videos (MP4, MOV)";
+  const ASSET_URN = /^urn:li:digitalmediaAsset:[A-Za-z0-9_-]+$/;
   const NORMALIZED = "application/vnd.linkedin.normalized+json+2.1";
   const PROFILE_DECORATION = "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93";
   const PROFILE_URN = /^urn:li:fsd_profile:[A-Za-z0-9_-]+$/;
@@ -115,6 +140,8 @@
       senderName: actor ? actor.name : "",
       attachments: Array.isArray(m.renderContent) ? m.renderContent.length : 0,
     };
+    const files = (Array.isArray(m.renderContent) ? m.renderContent : []).map((r) => (r && r.file && typeof r.file.name === "string" ? r.file.name.trim().slice(0, 200) : "")).filter(Boolean);
+    if (files.length) out.files = files.slice(0, 10);
     if (format === "RECALLED") out.recalled = true;
     if (format === "EDITED") out.edited = true;
     return out;
@@ -224,6 +251,37 @@
     return out;
   }
 
+  // "820 bytes", "48 KB", "3.4 MB".
+  function formatBytes(n) {
+    const b = Number(n) || 0;
+    if (b < 1024) return b + (b === 1 ? " byte" : " bytes");
+    if (b < 1024 * 1024) return Math.max(1, Math.round(b / 1024)) + " KB";
+    const mb = b / (1024 * 1024);
+    return (mb < 10 ? Math.round(mb * 10) / 10 : Math.round(mb)) + " MB";
+  }
+
+  // Can this file go with a message? Takes a File (or anything with name and size). Returns
+  // { ok, reason, name, size, mediaType, uploadType }: pictures are uploaded as photos, every
+  // other file as a document, the same way the LinkedIn website does.
+  function checkFile(f) {
+    const name = f && typeof f.name === "string" ? f.name.trim() : "";
+    const size = f && typeof f.size === "number" && isFinite(f.size) ? f.size : -1;
+    const ext = (name.match(/\.([A-Za-z0-9]+)$/) || [])[1];
+    const mediaType = ext ? FILE_TYPES[ext.toLowerCase()] || "" : "";
+    const out = { ok: false, reason: "", name, size, mediaType, uploadType: /^image\//.test(mediaType) ? "MESSAGING_PHOTO_ATTACHMENT" : "MESSAGING_FILE_ATTACHMENT" };
+    const label = name || "This file";
+    if (!name || /[\u0000-\u001f\u007f]/.test(name)) out.reason = "This file has no usable name.";
+    else if (name.length > 255) out.reason = "The file name is too long for LinkedIn. Rename the file to under 255 characters.";
+    else if (!mediaType) out.reason = label + ": LinkedIn does not take this kind of file in messages. It takes " + FILE_KINDS + ".";
+    else if (size <= 0) out.reason = label + " is empty.";
+    else if (size > MAX_FILE_BYTES) out.reason = label + " is " + formatBytes(size) + ". LinkedIn takes files up to " + formatBytes(MAX_FILE_BYTES) + ".";
+    else out.ok = true;
+    return out;
+  }
+
+  // An uploaded file as a message carries it.
+  const fileContent = (a) => ({ file: { assetUrn: a.assetUrn, byteSize: a.byteSize, mediaType: a.mediaType, name: a.name } });
+
   // What the LinkedIn website adds to a first message to make it an InMail.
   const PREMIUM_INMAIL_CONTENT = { "com.linkedin.voyager.dash.messaging.MessageCreateContent": { messageCreateContentUnion: { premiumInMail: {} } } };
 
@@ -232,19 +290,21 @@
     return typeof s === "string" ? s.replace(/\s*[\r\n\t]+\s*/g, " ").trim() : "";
   }
 
-  // The same request body the LinkedIn website sends for a text message: into an existing
+  // The same request body the LinkedIn website sends for a message: into an existing
   // conversation (o.conversationUrn), as the first message to a connection (o.recipientUrn),
-  // as a message request to someone else (o.recipientUrn + o.requestContextUrn), or as InMail
-  // (o.recipientUrn + o.inmail, with an optional o.subject).
+  // as a message request to someone else (o.recipientUrn + o.requestContextUrn), as InMail
+  // (o.recipientUrn + o.inmail, with an optional o.subject), or to start a group conversation
+  // with several connections (o.recipientUrns). o.attachments: files already uploaded.
   function buildSendBody(o) {
-    if (o.recipientUrn) {
+    const files = (Array.isArray(o.attachments) ? o.attachments : []).map(fileContent);
+    if (o.recipientUrn || o.recipientUrns) {
       const subject = o.inmail ? cleanSubject(o.subject) : "";
       const body = {
-        message: { body: { text: o.text, attributes: [] }, subject: subject || undefined, originToken: o.originToken, renderContentUnions: [] },
+        message: { body: { text: o.text, attributes: [] }, subject: subject || undefined, originToken: o.originToken, renderContentUnions: files },
         mailboxUrn: o.mailboxUrn,
         trackingId: trackingIdFor(o.originToken),
         dedupeByClientGeneratedToken: !!o.dedupe,
-        hostRecipientUrns: [o.recipientUrn],
+        hostRecipientUrns: o.recipientUrns ? o.recipientUrns.slice() : [o.recipientUrn],
       };
       if (o.requestContextUrn) body.messageRequestContextByRecipient = [{ contextEntityUrn: o.requestContextUrn, hostRecipientUrn: o.recipientUrn }];
       else if (o.inmail) body.hostMessageCreateContent = PREMIUM_INMAIL_CONTENT;
@@ -253,7 +313,7 @@
     return JSON.stringify({
       message: {
         body: { text: o.text, attributes: [] },
-        renderContentUnions: [],
+        renderContentUnions: files,
         conversationUrn: o.conversationUrn,
         originToken: o.originToken,
       },
@@ -424,27 +484,70 @@
       return (Array.isArray(c.elements) ? c.elements : []).map((m) => normMessage(m, meUrn)).sort((a, b) => a.at - b.at);
     }
 
-    // Sends one text message. Never repeats the request by itself. To repeat a send whose
-    // result is unknown, pass the same originToken with dedupe: true, which is how the LinkedIn
-    // website asks LinkedIn to drop a duplicate.
+    // Uploads one file for a message, the way the LinkedIn website does: LinkedIn says where
+    // to put it, then takes the file there. Both steps happen inside the LinkedIn tab. Nothing is
+    // sent to anyone; the file only reaches a person with the message that carries it.
+    async function uploadFile(f) {
+      const chk = checkFile(f);
+      if (!chk.ok) throw new LinkedInError("file-refused", chk.reason);
+      const label = "The file " + chk.name;
+      let data;
+      try {
+        data = typeof f.arrayBuffer === "function" ? await f.arrayBuffer() : f.data;
+      } catch (e) {
+        throw new LinkedInError("file-refused", label + " could not be read. Attach it again.", String((e && e.message) || e));
+      }
+      if (!data || data.byteLength !== chk.size) throw new LinkedInError("file-refused", label + " changed or could not be read. Attach it again.");
+      let res;
+      try {
+        res = await transport({ kind: "li-upload", method: "POST", data, name: chk.name, mediaType: chk.mediaType, size: chk.size, uploadType: chk.uploadType });
+      } catch (e) {
+        if (e && e.notDelivered) throw new LinkedInError("no-tab", MSG.noTab, String(e.message || e));
+        throw new LinkedInError("network", label + " did not reach LinkedIn. Nothing was sent. Check your connection, then try again.", String((e && e.message) || e));
+      }
+      if (!res || typeof res.status !== "number") throw new LinkedInError("no-tab", MSG.noTab, "No answer from the LinkedIn tab.");
+      if (res.status === 0) {
+        if (res.invalid) throw new LinkedInError("file-refused", label + " could not be uploaded: " + (res.error || "the LinkedIn tab refused it") + " Nothing was sent.");
+        throw new LinkedInError("network", label + " did not reach LinkedIn. Nothing was sent. Check your connection, then try again.", res.error || null);
+      }
+      if (res.redirected || res.status === 401) throw new LinkedInError("signed-out", MSG.signedOut);
+      if (res.status === 429 || res.status === 999) throw new LinkedInError("rate-limited", MSG.rateLimited, { status: res.status });
+      if (res.status < 200 || res.status >= 300) throw new LinkedInError("file-refused", "LinkedIn did not take the file " + chk.name + " (error " + res.status + "). Nothing was sent.", { status: res.status, stage: res.stage || "" });
+      if (typeof res.urn !== "string" || !ASSET_URN.test(res.urn)) throw new LinkedInError("file-refused", "LinkedIn did not confirm the upload of " + chk.name + ". Nothing was sent.");
+      return { assetUrn: res.urn, byteSize: chk.size, mediaType: chk.mediaType, name: chk.name };
+    }
+
+    // Sends one message, with any files in p.files (uploaded first, each time: every message
+    // gets its own copy). Never repeats the send by itself. To repeat a send whose result is
+    // unknown, pass the same originToken with dedupe: true, which is how the LinkedIn website
+    // asks LinkedIn to drop a duplicate.
     async function post(target, text, o) {
       if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
       const p = o || {};
       const body = typeof text === "string" ? text.trim() : "";
-      if (!body) throw new LinkedInError("rejected", "Write a message first.");
+      const files = p.files == null ? [] : p.files;
+      if (!Array.isArray(files)) throw new LinkedInError("rejected", "The attachment could not be read.");
+      if (!body && !files.length) throw new LinkedInError("rejected", "Write a message first.");
       if (body.length > MAX_MESSAGE_LENGTH) throw new LinkedInError("rejected", "LinkedIn messages can be up to " + MAX_MESSAGE_LENGTH.toLocaleString("en-US") + " characters.");
+      if (files.length > MAX_ATTACHMENTS) throw new LinkedInError("rejected", MAX_ATTACHMENTS === 1 ? "A message can carry one file." : "A message can carry up to " + MAX_ATTACHMENTS + " files.");
+      for (const f of files) { const chk = checkFile(f); if (!chk.ok) throw new LinkedInError("rejected", chk.reason); }
       if (target.inmail && cleanSubject(target.subject).length > MAX_SUBJECT_LENGTH) throw new LinkedInError("rejected", "An InMail subject can be up to " + MAX_SUBJECT_LENGTH + " characters.");
       const originToken = p.originToken || newOriginToken();
+      const attachments = [];
+      for (const f of files) attachments.push(await uploadFile(f));
       const j = await request({
         method: "POST",
         path: SEND_PATH,
         accept: "application/json",
         contentType: "text/plain;charset=UTF-8",
-        body: buildSendBody(Object.assign({ text: body, originToken, mailboxUrn: meUrn, dedupe: !!p.dedupe }, target)),
+        body: buildSendBody(Object.assign({ text: body, originToken, mailboxUrn: meUrn, dedupe: !!p.dedupe, attachments }, target)),
       });
       const v = (j && j.value && typeof j.value === "object" ? j.value : j) || {};
       const conv = typeof v.conversationUrn === "string" && CONVERSATION_URN.test(v.conversationUrn) ? v.conversationUrn : target.conversationUrn || null;
-      return { originToken, text: body, subject: target.inmail ? cleanSubject(target.subject) : "", urn: v.entityUrn || v.backendUrn || "", at: Number(v.deliveredAt) || Date.now(), conversationUrn: conv };
+      return {
+        originToken, text: body, subject: target.inmail ? cleanSubject(target.subject) : "", urn: v.entityUrn || v.backendUrn || "", at: Number(v.deliveredAt) || Date.now(), conversationUrn: conv,
+        files: attachments.map((a) => a.name),
+      };
     }
 
     // Into an existing conversation.
@@ -467,6 +570,16 @@
         return post({ recipientUrn: profileUrn, inmail: true, subject: p.subject || "" }, text, o);
       }
       return post(ctx ? { recipientUrn: profileUrn, requestContextUrn: ctx } : { recipientUrn: profileUrn }, text, o);
+    }
+
+    // Starts a group conversation with two or more of your connections: one message that
+    // everyone in the group sees, as when you add several names on the LinkedIn website.
+    function sendToGroup(profileUrns, text, o) {
+      const urns = Array.isArray(profileUrns) ? profileUrns : [];
+      const ok = urns.length >= 2 && urns.length <= MAX_GROUP && new Set(urns).size === urns.length
+        && urns.every((u) => typeof u === "string" && PROFILE_URN.test(u) && u !== meUrn);
+      if (!ok) return Promise.reject(new LinkedInError("rejected", "A group conversation needs two or more different people, up to " + MAX_GROUP + "."));
+      return post({ recipientUrns: urns.slice() }, text, o);
     }
 
     // How many InMail credits the account has, as the LinkedIn website shows it next to its
@@ -519,11 +632,12 @@
       return Object.assign(person, composeKind((c && c.data) || c, meUrn));
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, resolveRecipient, getInMailCredits, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, getInMailCredits, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {
     createClient, normConversation, normMessage, normParticipant, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
-    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, SEND_PATH, CREDITS_PATH, LinkedInError,
+    checkFile, formatBytes,
+    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, LinkedInError,
   };
 })(window.LIM = window.LIM || {});

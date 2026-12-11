@@ -27,6 +27,7 @@
   const SEND_LOG_MAX = 500;
   // Problems that affect every request: a run of reads stops instead of repeating them.
   const STOPS_READING = ["rate-limited", "signed-out", "no-tab", "api-changed", "network", "account-changed"];
+  const ACCEPT = Object.keys(L.FILE_TYPES).map((e) => "." + e).join(",");
 
   const FOLDER_LABEL = Object.fromEntries(L.FOLDERS.map((f) => [f.id, f.label]));
   const DEGREE_LABEL = { 1: "1st-degree connection", 2: "2nd-degree connection", 3: "3rd-degree or outside your network" };
@@ -65,6 +66,7 @@
     suggestIndex: 0,
     threadState: {},
     sendState: {},
+    files: {},    // files attached in the reply box, by conversation; kept in memory only
     batch: null,
     lastListRender: 0,
   };
@@ -185,6 +187,7 @@
       close: "M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5Z",
       menu: "M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z",
       send: "M3 20.5 21.5 12 3 3.5v6.6l11 1.9-11 1.9v6.6Z",
+      attach: "M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z",
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -609,7 +612,7 @@
     if (last) {
       if (last.fromMe && !last.system) preview.append(h("span", { class: "preview-you", text: "You: " }));
       else if (conv.group && last.senderName && !last.system) preview.append(h("span", { class: "preview-you", text: last.senderName.split(" ")[0] + ": " }));
-      const text = last.recalled ? "Message deleted" : (last.text || (last.attachments ? "Attachment" : ""));
+      const text = last.recalled ? "Message deleted" : (last.text || (last.files && last.files.length ? "Attachment: " + last.files.join(", ") : last.attachments ? "Attachment" : ""));
       preview.append(highlightInto(h("span", {}), text.replace(/\s+/g, " ").slice(0, 240), terms));
     }
     // One line of tags per row; the rest collapse into a count with the full list on hover.
@@ -770,7 +773,8 @@
           list.append(h("li", { class: "msg" + (m.fromMe ? " msg-me" : "") },
             h("div", { class: "msg-meta" }, h("span", { class: "msg-who", text: who }), h("time", { title: fullTime(m.at), text: new Date(m.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) + (m.edited ? " (edited)" : "") })),
             m.subject ? h("div", { class: "msg-subject", text: m.subject }) : null,
-            highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms)));
+            highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments && !(m.files && m.files.length) ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms),
+            m.files && m.files.length ? h("div", { class: "msg-files", title: "Open the conversation in LinkedIn to see the file" }, icon("attach"), h("span", { text: m.files.join(", ") })) : null));
         }
         el.append(list);
         if (msgs.length >= 20) el.append(h("p", { class: "d-note", text: "Showing the latest " + msgs.length + " messages. Open the conversation in LinkedIn for older ones." }));
@@ -816,6 +820,70 @@
     }
   }
 
+  // ---------- attaching files ----------
+
+  const hasFiles = (ev) => !!(ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files"));
+
+  // A paperclip button with a file picker, and the list of attached files. Attached files are
+  // kept in memory only: they are not saved with drafts, and are gone when this tab closes.
+  // o: { get() -> files, set(files), changed(note), busy() -> true while sending }
+  function attachPicker(o) {
+    const input = h("input", { class: "file-input", type: "file", accept: ACCEPT, multiple: L.MAX_ATTACHMENTS > 1 || null, tabindex: "-1", "aria-hidden": "true" });
+    input.hidden = true;
+    const btn = h("button", { class: "btn btn-quiet attach-btn", type: "button", title: "Attach a file up to " + L.formatBytes(L.MAX_FILE_BYTES) + ": " + L.FILE_KINDS }, icon("attach"), h("span", { text: "Attach file" }));
+    const list = h("ul", { class: "files", "aria-label": "Attached files", hidden: true });
+    btn.addEventListener("click", () => { if (!o.busy()) input.click(); });
+    input.addEventListener("change", () => { const picked = Array.from(input.files || []); input.value = ""; add(picked); });
+    function add(picked) {
+      if (o.busy() || !picked.length) return;
+      let files = o.get().slice();
+      const notes = [];
+      let taken = 0;
+      for (const f of picked) {
+        const chk = L.checkFile(f);
+        if (!chk.ok) { notes.push(chk.reason); continue; }
+        taken++;
+        // With room for one file, a new one takes the place of the one attached before.
+        if (L.MAX_ATTACHMENTS === 1) files = [f];
+        else if (files.length < L.MAX_ATTACHMENTS) files.push(f);
+        else { notes.push("A message can carry up to " + L.MAX_ATTACHMENTS + " files."); break; }
+      }
+      if (L.MAX_ATTACHMENTS === 1 && taken > 1) notes.push("A message can carry one file, so only " + files[0].name + " is attached.");
+      o.set(files);
+      o.changed(notes.join(" "));
+    }
+    function render() {
+      const files = o.get();
+      const busy = o.busy();
+      paint(list, files.map((f) => f.name + "\u0002" + f.size).join("\u0001") + (busy ? "\u0001busy" : ""), (el) => files.forEach((f) => el.append(h("li", { class: "file" },
+        icon("attach"),
+        h("span", { class: "file-name", text: f.name, title: f.name }),
+        h("span", { class: "file-size", text: L.formatBytes(f.size) }),
+        busy ? null : h("button", { class: "chip-x", type: "button", "aria-label": "Remove " + f.name, onclick: () => { o.set(o.get().filter((x) => x !== f)); o.changed(""); } }, icon("close"))))));
+      list.hidden = !files.length;
+      btn.disabled = busy;
+      btn.lastChild.textContent = files.length >= L.MAX_ATTACHMENTS ? (L.MAX_ATTACHMENTS === 1 ? "Replace file" : "Attach file") : "Attach file";
+    }
+    // Files dropped on `zone`, or pasted into `box`, are attached too.
+    function dropZone(zone, box) {
+      zone.addEventListener("dragover", (ev) => { if (hasFiles(ev) && !o.busy()) { ev.preventDefault(); zone.classList.add("is-drop"); } });
+      zone.addEventListener("dragleave", (ev) => { if (!ev.relatedTarget || !zone.contains(ev.relatedTarget)) zone.classList.remove("is-drop"); });
+      zone.addEventListener("drop", (ev) => {
+        zone.classList.remove("is-drop");
+        if (!hasFiles(ev)) return;
+        ev.preventDefault();
+        add(Array.from(ev.dataTransfer.files || []));
+      });
+      if (box) box.addEventListener("paste", (ev) => {
+        const files = Array.from((ev.clipboardData && ev.clipboardData.files) || []);
+        if (!files.length || (ev.clipboardData.getData("text") || "").trim()) return;
+        ev.preventDefault();
+        add(files);
+      });
+    }
+    return { btn, input, list, add, render, dropZone };
+  }
+
   // ---------- writing and sending one message ----------
 
   function buildComposer(urn) {
@@ -826,7 +894,21 @@
     c.status = h("p", { class: "composer-status", role: "status" });
     c.btn = h("button", { class: "btn btn-primary", type: "button", title: "Send (Ctrl+Enter)" }, icon("send"), h("span", { text: "Send" }));
     c.blocked = h("p", { class: "composer-blocked", hidden: true });
-    c.form = h("div", { class: "composer-form" }, c.input, h("div", { class: "composer-row" }, c.status, c.count, c.btn));
+    c.picker = attachPicker({
+      get: () => S.files[urn] || [],
+      set: (files) => {
+        if (files.length) S.files[urn] = files; else delete S.files[urn];
+        const st = S.sendState[urn];
+        if (st && !st.sending) { st.error = ""; st.note = ""; }
+      },
+      changed: (note) => {
+        if (note) (S.sendState[urn] = S.sendState[urn] || {}).error = note;
+        updateComposer();
+      },
+      busy: () => !!(S.sendState[urn] && S.sendState[urn].sending),
+    });
+    c.form = h("div", { class: "composer-form" }, c.input, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
+    c.picker.dropZone(c.form, c.input);
     c.root = h("footer", { class: "composer" }, c.blocked, c.form);
     c.input.addEventListener("input", () => {
       if (c.input.value) D.drafts[urn] = c.input.value; else delete D.drafts[urn];
@@ -853,10 +935,12 @@
     if (!ok.ok) { c.blocked.textContent = ok.reason + " Use Open in LinkedIn to reply."; return; }
     const st = S.sendState[d.urn] || {};
     const len = c.input.value.trim().length;
+    const files = S.files[d.urn] || [];
     const over = len > L.MAX_MESSAGE_LENGTH;
     const batchRunning = !!(S.batch && S.batch.running);
     c.input.readOnly = !!st.sending; // read-only, not disabled: a disabled box would lose the cursor
-    c.btn.disabled = !len || over || !!st.sending || batchRunning;
+    c.picker.render();
+    c.btn.disabled = (!len && !files.length) || over || !!st.sending || batchRunning;
     c.btn.lastChild.textContent = st.sending ? "Sending" : "Send";
     c.count.textContent = len > L.MAX_MESSAGE_LENGTH - 500 ? len.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
     c.count.classList.toggle("is-over", over);
@@ -870,8 +954,9 @@
     if (!d || d.urn !== urn) return;
     const st = (S.sendState[urn] = S.sendState[urn] || {});
     const text = d.composer.input.value.trim();
+    const files = (S.files[urn] || []).slice();
     // The flag is set before anything else happens, so a double click cannot send twice.
-    if (st.sending || !text || text.length > L.MAX_MESSAGE_LENGTH || (S.batch && S.batch.running)) return;
+    if (st.sending || (!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH || (S.batch && S.batch.running)) return;
     st.sending = true;
     st.error = "";
     st.note = "";
@@ -879,9 +964,10 @@
     try {
       // Checks which account LinkedIn is signed in to, so a reply never goes out from another one.
       await ensureReady({ verify: true });
-      const sent = await client.sendMessage(urn, text);
+      const sent = await client.sendMessage(urn, text, files.length ? { files } : undefined);
       recordSent(urn, sent);
       delete D.drafts[urn];
+      delete S.files[urn];
       store.save("drafts");
       if (els.d && els.d.urn === urn) els.d.composer.input.value = "";
       st.note = "Sent " + new Date(sent.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -896,16 +982,19 @@
 
   // Shows a message that LinkedIn accepted in the local copy of the conversation. `person` is
   // given when the conversation may not be stored here yet (started from a profile link);
-  // `inmail` when that conversation was started with InMail.
-  function recordSent(urn, sent, person, inmail) {
+  // `inmail` when that conversation was started with InMail; `people` when it is a new group.
+  function recordSent(urn, sent, person, inmail, people) {
     const at = sent.at || Date.now();
-    const m = { urn: sent.urn || "", at, text: sent.text, subject: sent.subject || "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: 0 };
+    const files = Array.isArray(sent.files) ? sent.files.slice() : [];
+    const m = { urn: sent.urn || "", at, text: sent.text, subject: sent.subject || "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: files.length };
+    if (files.length) m.files = files;
     let conv = urn ? D.conversations[urn] : null;
-    if (!conv && urn && person) {
+    const members = people && people.length ? people : person ? [person] : null;
+    if (!conv && urn && members) {
       const id = (urn.match(/,([^,()]+)\)$/) || [])[1];
       conv = D.conversations[urn] = {
         urn, url: id ? L.safeUrl("https://www.linkedin.com/messaging/thread/" + encodeURIComponent(id) + "/", ["linkedin.com"]) : null,
-        title: "", group: false, participants: [person], categories: inmail ? ["INBOX", "PRIMARY_INBOX", "INMAIL"] : ["INBOX", "PRIMARY_INBOX"], folder: "focused", inmail: !!inmail,
+        title: "", group: members.length > 1, participants: members, categories: inmail ? ["INBOX", "PRIMARY_INBOX", "INMAIL"] : ["INBOX", "PRIMARY_INBOX"], folder: "focused", inmail: !!inmail,
         unread: 0, read: true, lastActivityAt: at, createdAt: at, last: m, local: Date.now(),
       };
     }
@@ -945,6 +1034,10 @@
       credits: h("p", { class: "dlg-warn credit-warn", role: "alert" }),
       subjectHead: h("h3", { text: "Subject" }),
       subject: h("input", { class: "subject-input", type: "text", autocomplete: "off", maxlength: String(L.MAX_SUBJECT_LENGTH), "aria-label": "InMail subject", placeholder: "Subject (optional)" }),
+      mode: h("fieldset", { class: "send-mode" }, h("legend", { text: "Send as" })),
+      groupWarn: h("div", { class: "group-warn", role: "alert" }),
+      fileNote: h("p", { class: "dlg-warn file-note", role: "alert" }),
+      sentFiles: h("p", { class: "send-files" }),
       leftOut: h("div", { class: "dlg-note left-out" }),
       over: h("p", { class: "dlg-warn", role: "alert" }),
       text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
@@ -961,12 +1054,32 @@
       go: h("button", { class: "btn btn-primary", type: "button" }, icon("send"), h("span", {})),
     };
     const sd = els.sd;
+    // Separate messages, or one new group conversation with everyone.
+    sd.modeInputs = {};
+    for (const [value, label, detail] of [
+      ["separate", "Separate messages", "Each person gets the message in their own conversation."],
+      ["group", "One group conversation", "Everyone gets it in one new conversation and sees who else is in it."],
+    ]) {
+      const input = h("input", { type: "radio", name: "send-mode", value });
+      input.addEventListener("change", () => { if (S.batch && input.checked) { S.batch.mode = value; renderSendDialog(); } });
+      sd.modeInputs[value] = input;
+      sd.mode.append(h("label", { class: "mode-option" }, input, h("span", { class: "mode-text" }, h("span", { class: "mode-label", text: label }), h("span", { class: "mode-detail", text: detail }))));
+    }
+    sd.picker = attachPicker({
+      get: () => (S.batch ? S.batch.files : []),
+      set: (files) => { if (S.batch) S.batch.files = files; },
+      changed: (note) => { if (S.batch) { S.batch.fileNote = note; renderSendDialog(); } },
+      busy: () => !S.batch || S.batch.phase !== "compose",
+    });
     sd.compose.append(
-      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList), sd.reqNote, sd.inNote, sd.addNote, sd.over, sd.credits, sd.leftOut,
+      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList),
+      sd.mode, sd.groupWarn,
+      sd.reqNote, sd.inNote, sd.addNote, sd.over, sd.credits, sd.leftOut,
       sd.subjectHead, sd.subject,
-      h("h3", { text: "Message" }), sd.text,
-      h("div", { class: "dlg-under" }, sd.howNote, sd.count));
-    sd.progress.append(sd.sentSubject, sd.quote, sd.list, sd.summary);
+      h("h3", { text: "Message" }), sd.text, sd.picker.list, sd.picker.input, sd.fileNote,
+      h("div", { class: "dlg-under" }, sd.picker.btn, sd.howNote, sd.count));
+    sd.picker.dropZone(sd.compose, sd.text);
+    sd.progress.append(sd.sentSubject, sd.quote, sd.sentFiles, sd.list, sd.summary);
     dlg.append(
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
@@ -1006,7 +1119,9 @@
   function openSendDialog(fromSelection) {
     if (S.batch && (S.batch.running || S.batch.phase === "done")) { els.sendDlg.showModal(); return; }
     // credits: InMail credits as LinkedIn last said (undefined: not asked yet, null: unknown).
-    S.batch = { phase: "compose", items: [], left: [], pending: [], text: "", subject: "", note: "", addIndex: 0, running: false, stop: false, error: "", credits: undefined, creditsBusy: false };
+    // mode: "separate" (each gets their own message) or "group" (one new group conversation).
+    // files: attached files, in memory only.
+    S.batch = { phase: "compose", items: [], left: [], pending: [], text: "", subject: "", note: "", addIndex: 0, running: false, stop: false, error: "", credits: undefined, creditsBusy: false, mode: "separate", files: [], fileNote: "", recipients: null };
     if (fromSelection) {
       Array.from(S.selected).map((urn) => D.conversations[urn]).filter(Boolean)
         .sort((x, y) => view(x).displayName.localeCompare(view(y).displayName))
@@ -1202,7 +1317,7 @@
   function finishSendDialog() {
     const b = S.batch;
     if (!b || b.running) return;
-    if (b.phase === "done") for (const it of b.items) if (it.state === "sent") S.selected.delete(it.urn);
+    if (b.phase === "done") for (const it of b.items) if (it.state === "sent") { S.selected.delete(it.urn); it.covers.forEach((u) => S.selected.delete(u)); }
     S.batch = null;
     refresh();
   }
@@ -1226,11 +1341,12 @@
     const day = sentLastDay();
     sd.log.textContent = day ? "Sent from the Inbox Manager in the last 24 hours: " + day : "";
     if (composing) {
-      const reqs = b.items.filter((it) => it.isRequest);
-      const ins = b.items.filter((it) => it.isInmail);
+      const group = b.mode === "group" && n > 1;
+      const reqs = group ? [] : b.items.filter((it) => it.isRequest);
+      const ins = group ? [] : b.items.filter((it) => it.isInmail);
       const oneRequest = n === 1 && reqs.length === 1;
       const oneInmail = n === 1 && ins.length === 1;
-      sd.title.textContent = !n ? "New message" : oneRequest ? "Send a message request to " + reqs[0].name : oneInmail ? "Send an InMail to " + ins[0].name : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
+      sd.title.textContent = !n ? "New message" : group ? "Start a group conversation with " + n + " people" : oneRequest ? "Send a message request to " + reqs[0].name : oneInmail ? "Send an InMail to " + ins[0].name : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
       const tip = (it) => it.isRequest ? "Not one of your connections. LinkedIn delivers this as a message request."
         : it.isInmail ? (it.free ? "Not one of your connections. They have an Open Profile, so LinkedIn delivers this as a free InMail." : "Not one of your connections. LinkedIn delivers this as InMail, which uses one of your InMail credits.")
         : it.isNew ? "No conversation yet. Sending starts one." : null;
@@ -1244,8 +1360,30 @@
       sd.rcpts.hidden = !n && !b.pending.length;
       sd.addNote.textContent = b.note || "";
       sd.addNote.hidden = !b.note;
+      // Separate messages or one group conversation, when there are two or more people.
+      sd.mode.hidden = n < 2;
+      sd.modeInputs.separate.checked = b.mode !== "group";
+      sd.modeInputs.group.checked = b.mode === "group";
+      const blocked = group ? b.items.map((it) => ({ it, m: SEND.groupMember(it, it.urn ? D.conversations[it.urn] : null) })).filter((x) => !x.m.ok) : [];
+      sd.groupWarn.hidden = !blocked.length;
+      paint(sd.groupWarn, blocked.map((x) => x.it.name + x.m.reason).join("\u0001"), (el) => {
+        if (!blocked.length) return;
+        el.append(h("span", { text: (blocked.length === 1 ? "1 person can't" : blocked.length + " people can't") + " be in a group conversation:" }));
+        const list = h("ul", {});
+        blocked.forEach((x) => list.append(h("li", {}, h("strong", { text: x.it.name }), " ", x.m.reason)));
+        el.append(list,
+          h("button", { class: "linklike", type: "button", onclick: () => { const out = new Set(blocked.map((x) => x.it)); b.items = b.items.filter((x) => !out.has(x)); renderSendDialog(); } }, blocked.length === 1 ? "Remove " + blocked[0].it.name : "Remove these " + blocked.length + " people"),
+          h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead"));
+      });
+      const files = b.files;
       sd.howNote.hidden = n < 2;
-      sd.text.placeholder = n > 1 ? "Write the message every conversation will get" : "Write your message";
+      sd.howNote.textContent = group
+        ? "Everyone gets this message in one new group conversation, and can see who else is in it" + (files.length ? " and open the file." : ".")
+        : "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart" + (files.length ? ", with its own copy of the file" : "") + ". Keep this tab open until the last one is sent.";
+      sd.text.placeholder = group ? "Write the message for the group" : n > 1 ? "Write the message every conversation will get" : "Write your message";
+      sd.fileNote.textContent = b.fileNote || "";
+      sd.fileNote.hidden = !b.fileNote;
+      sd.picker.render();
       sd.reqNote.hidden = !reqs.length;
       sd.reqNote.textContent = !reqs.length ? ""
         : reqs.length === 1 ? reqs[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as a message request, which they can accept or decline."
@@ -1263,13 +1401,15 @@
           h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.filter((x) => !(x.isInmail && !x.free)); b.error = ""; renderSendDialog(); } }, paid.length === 1 ? "Remove " + paid[0].name : "Remove these " + paid.length + " people"));
       }
       sd.subjectHead.hidden = sd.subject.hidden = !ins.length;
+      sd.credits.hidden = sd.credits.hidden || group;
       sd.subjectHead.textContent = ins.length === n ? "Subject" : "InMail subject";
       sd.subject.placeholder = ins.length === n ? "Subject (optional)" : "Optional. Only InMail has a subject; the others get the message without it.";
       const extra = n - SEND.MAX_BATCH;
       sd.over.hidden = extra <= 0;
       if (extra > 0) {
         clear(sd.over).append(
-          "A batch can hold up to " + SEND.MAX_BATCH + " conversations. Remove " + extra + ", or keep the first " + SEND.MAX_BATCH + " and send the rest in the next batch: they stay selected. ",
+          group ? "A group conversation started here can have up to " + SEND.MAX_BATCH + " people besides you. Remove " + extra + ", or keep the first " + SEND.MAX_BATCH + ". "
+            : "A batch can hold up to " + SEND.MAX_BATCH + " conversations. Remove " + extra + ", or keep the first " + SEND.MAX_BATCH + " and send the rest in the next batch: they stay selected. ",
           h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.slice(0, SEND.MAX_BATCH); renderSendDialog(); } }, "Keep the first " + SEND.MAX_BATCH));
       }
       sd.leftOut.hidden = !b.left.length;
@@ -1287,17 +1427,21 @@
       sd.cancel.textContent = "Cancel";
       sd.cancel.disabled = false;
       sd.go.hidden = false;
-      sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
-      sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0 || short || b.creditsBusy;
+      sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : group ? "Start group conversation" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
+      sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || !!S.busy || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0;
       return;
     }
     // sending or done
     const sum = SEND.summarize(b.items);
-    sd.title.textContent = b.running ? "Sending to " + n + (n === 1 ? " conversation" : " conversations") : "Finished sending";
+    const groupSend = b.items.length === 1 && b.items[0].isGroup;
+    sd.title.textContent = b.running ? (groupSend ? "Starting the group conversation" : "Sending to " + n + (n === 1 ? " conversation" : " conversations")) : "Finished sending";
     const subj = b.items.some((it) => it.isInmail) ? L.cleanSubject(b.subject) : "";
     sd.sentSubject.hidden = !subj;
     sd.sentSubject.textContent = subj ? "InMail subject: " + subj : "";
     sd.quote.textContent = b.text.trim();
+    sd.quote.hidden = !b.text.trim();
+    sd.sentFiles.hidden = !b.files.length;
+    sd.sentFiles.textContent = b.files.length ? "Attached: " + b.files.map((f) => f.name + " (" + L.formatBytes(f.size) + ")").join(", ") : "";
     clear(sd.list);
     const label = {
       waiting: () => "Waiting",
@@ -1336,7 +1480,23 @@
     const b = S.batch;
     if (!b || b.running || S.busy) return;
     const text = b.text.trim();
-    if (!text || text.length > L.MAX_MESSAGE_LENGTH || !b.items.length || b.items.length > SEND.MAX_BATCH) return;
+    const files = b.files.slice();
+    if ((!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH || !b.items.length || b.items.length > SEND.MAX_BATCH) return;
+    // One group conversation: the people in the list become one entry, sent as one message.
+    if (b.phase === "compose" && b.mode === "group" && b.items.length > 1) {
+      const members = b.items.map((it) => SEND.groupMember(it, it.urn ? D.conversations[it.urn] : null));
+      if (members.some((m) => !m.ok)) return;
+      const urns = [];
+      const people = [];
+      members.forEach((m, i) => {
+        if (urns.includes(m.urn)) return;
+        urns.push(m.urn);
+        people.push(m.person || { urn: m.urn, first: b.items[i].name, last: "", name: b.items[i].name, headline: "", distance: null, profileUrl: null, photo: null });
+      });
+      if (urns.length < 2) { b.error = "A group conversation needs two or more different people."; renderSendDialog(); return; }
+      b.recipients = b.items;
+      b.items = SEND.createItems([{ group: true, recipientUrns: urns, people, covers: b.items.map((it) => it.urn), name: "Group with " + nameList(people.map((p) => p.name)) }], L.newOriginToken);
+    }
     b.running = true;
     b.stop = false;
     b.error = "";
@@ -1359,19 +1519,24 @@
       await SEND.runBatch(b.items, text, {
         send: async (it, t, o) => {
           let sent;
+          // Every message carries its own copy of the attached files.
+          const so = files.length ? Object.assign({}, o, { files }) : o;
           try {
-            sent = it.isInmail
-              ? await client.sendToMember(it.recipientUrn, t, Object.assign({}, o, { inmail: true, subject: b.subject }))
-              : it.isNew
-                ? await client.sendToMember(it.recipientUrn, t, it.requestContextUrn ? Object.assign({}, o, { requestContextUrn: it.requestContextUrn }) : o)
-                : await client.sendMessage(it.urn, t, o);
+            sent = it.isGroup
+              ? await client.sendToGroup(it.recipientUrns, t, so)
+              : it.isInmail
+                ? await client.sendToMember(it.recipientUrn, t, Object.assign({}, so, { inmail: true, subject: b.subject }))
+                : it.isNew
+                  ? await client.sendToMember(it.recipientUrn, t, it.requestContextUrn ? Object.assign({}, so, { requestContextUrn: it.requestContextUrn }) : so)
+                  : await client.sendMessage(it.urn, t, so);
           } catch (e) {
             if (it.isInmail && e.code === "refused") e.message = "LinkedIn refused this InMail. Check your InMail credits and this person's message settings in LinkedIn.";
+            if (it.isGroup && e.code === "refused") e.message = "LinkedIn refused this group conversation. Everyone in it has to be one of your connections.";
             throw e;
           }
           if (it.isInmail && !it.free && typeof b.credits === "number") b.credits = Math.max(0, b.credits - 1);
-          recordSent(it.urn || sent.conversationUrn, sent, it.person, it.isInmail);
-          if (it.person) b.createdNew = true;
+          recordSent(it.urn || sent.conversationUrn, sent, it.person, it.isInmail, it.people);
+          if (it.person || it.isGroup) b.createdNew = true;
           return sent;
         },
         shouldStop: () => b.stop || S.stopRequested,
@@ -1390,7 +1555,11 @@
       b.running = false;
       // Nothing went out (for example LinkedIn was signed out): back to the draft, ready to try again.
       if (b.items.some((it) => it.attempts > 0)) b.phase = "done";
-      else { b.phase = "compose"; b.items.forEach((it) => { it.state = "waiting"; }); }
+      else {
+        b.phase = "compose";
+        if (b.recipients) { b.items = b.recipients; b.recipients = null; }
+        b.items.forEach((it) => { it.state = "waiting"; });
+      }
       S.busy = null;
       S.progress = "";
       renderSendDialog();

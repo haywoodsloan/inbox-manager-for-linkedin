@@ -1145,6 +1145,260 @@ t("send: message IDs are made the same way where crypto.randomUUID is missing", 
   assert.strictEqual(L.trackingIdFor(id).length, 16);
 });
 
+// ---------------------------------------------------------------- files attached to messages
+const ASSET = "urn:li:digitalmediaAsset:D4E06AQFabc123";
+const fileOf = (name, size, fill) => { const data = new Uint8Array(size).fill(fill == null ? 7 : fill).buffer; return { name, size, data }; };
+t("files: LinkedIn's kinds and sizes are checked before anything is uploaded", () => {
+  const ok = (name, size) => L.checkFile({ name, size });
+  same([ok("Plan.PDF", 10).ok, ok("Plan.PDF", 10).mediaType, ok("Plan.PDF", 10).uploadType], [true, "application/pdf", "MESSAGING_FILE_ATTACHMENT"]);
+  same([ok("photo.jpeg", 10).mediaType, ok("photo.jpeg", 10).uploadType], ["image/jpeg", "MESSAGING_PHOTO_ATTACHMENT"]);
+  same([ok("a.gif", 1).uploadType, ok("a.bmp", 1).uploadType, ok("a.png", 1).uploadType], ["MESSAGING_PHOTO_ATTACHMENT", "MESSAGING_PHOTO_ATTACHMENT", "MESSAGING_PHOTO_ATTACHMENT"]);
+  same([ok("clip.mov", 5).mediaType, ok("clip.mov", 5).uploadType], ["video/quicktime", "MESSAGING_FILE_ATTACHMENT"]);
+  for (const n of ["deck.pptx", "deck.ppt", "sheet.xlsx", "sheet.xls", "cv.docx", "cv.doc", "notes.txt", "clip.mp4", "x.jpg"]) assert.ok(ok(n, 100).ok, n);
+  for (const n of ["archive.zip", "script.exe", "page.html", "image.svg", "README", ".pdf.", "a.webp"]) assert.ok(!ok(n, 100).ok, n);
+  assert.ok(ok(".pdf", 1).ok, "a name that is only an extension is still a file name");
+  assert.match(ok("archive.zip", 10).reason, /does not take this kind of file/);
+  assert.ok(ok("max.pdf", L.MAX_FILE_BYTES).ok, "exactly 20 MB is allowed");
+  assert.match(ok("big.pdf", L.MAX_FILE_BYTES + 1).reason, /up to 20 MB/);
+  assert.match(ok("empty.pdf", 0).reason, /empty/);
+  assert.ok(!ok("x".repeat(252) + ".pdf", 1).ok, "names over 255 characters");
+  assert.ok(!ok("bad\u0000name.pdf", 1).ok && !ok("bad\nname.pdf", 1).ok, "control characters in names");
+  for (const bad of [null, undefined, {}, { name: 5, size: 1 }, { name: "a.pdf" }, { name: "a.pdf", size: NaN }, { name: "  ", size: 3 }]) assert.ok(!L.checkFile(bad).ok, JSON.stringify(bad));
+  same([L.formatBytes(1), L.formatBytes(820), L.formatBytes(2048), L.formatBytes(3.45 * 1024 * 1024), L.formatBytes(20 * 1024 * 1024)], ["1 byte", "820 bytes", "2 KB", "3.5 MB", "20 MB"]);
+});
+t("files: the message body carries each file the way the LinkedIn website does", () => {
+  const token = "00010203-0405-4607-8809-0a0b0c0d0eff";
+  const att = { assetUrn: ASSET, byteSize: 1234, mediaType: "application/pdf", name: "plan.pdf" };
+  const conv = JSON.parse(L.buildSendBody({ text: "", conversationUrn: CONV, originToken: token, mailboxUrn: ME, dedupe: false, attachments: [att] }));
+  assert.strictEqual(JSON.stringify(conv.message), JSON.stringify({ body: { text: "", attributes: [] }, renderContentUnions: [{ file: { assetUrn: ASSET, byteSize: 1234, mediaType: "application/pdf", name: "plan.pdf" } }], conversationUrn: CONV, originToken: token }));
+  const person = JSON.parse(L.buildSendBody({ text: "hi", recipientUrn: "urn:li:fsd_profile:P1", inmail: true, subject: "S", originToken: token, mailboxUrn: ME, attachments: [Object.assign({ extra: "dropped" }, att)] }));
+  same(person.message.renderContentUnions, [{ file: att }], "only LinkedIn's four fields go out");
+  assert.deepStrictEqual(Object.keys(person), ["message", "mailboxUrn", "trackingId", "dedupeByClientGeneratedToken", "hostRecipientUrns", "hostMessageCreateContent"]);
+  const group = JSON.parse(L.buildSendBody({ text: "hi all", recipientUrns: ["urn:li:fsd_profile:P1", "urn:li:fsd_profile:P2"], originToken: token, mailboxUrn: ME }));
+  assert.deepStrictEqual([Object.keys(group).join(","), group.hostRecipientUrns, group.message.renderContentUnions, "subject" in group.message], ["message,mailboxUrn,trackingId,dedupeByClientGeneratedToken,hostRecipientUrns", ["urn:li:fsd_profile:P1", "urn:li:fsd_profile:P2"], [], false]);
+  // without files, nothing changes
+  assert.strictEqual(JSON.parse(L.buildSendBody({ text: "x", conversationUrn: CONV, originToken: token, mailboxUrn: ME })).message.renderContentUnions.length, 0);
+});
+// A transport that answers uploads (li-upload) and sends, and records both.
+function fileClient(uploadAnswer, sendAnswer) {
+  const calls = [];
+  const c = L.createClient(async (req) => {
+    calls.push(req);
+    if (req.kind === "li-upload") return typeof uploadAnswer === "function" ? uploadAnswer(req, calls) : uploadAnswer;
+    return sendAnswer || { status: 200, text: JSON.stringify({ value: { entityUrn: "urn:li:msg_message:9", deliveredAt: 5, conversationUrn: CONV } }) };
+  });
+  c.setMe(ME);
+  return { c, calls, sends: () => calls.filter((x) => x.kind !== "li-upload"), uploads: () => calls.filter((x) => x.kind === "li-upload") };
+}
+t("files: each message uploads its file first, then names it in the message", async () => {
+  let n = 0;
+  const x = fileClient(() => ({ status: 201, urn: ASSET + n++ }));
+  const f = fileOf("plan.pdf", 300);
+  const sent = await x.c.sendMessage(CONV, "  Here it is ", { files: [f] });
+  assert.deepStrictEqual(x.calls.map((c) => c.kind || c.method), ["li-upload", "POST"]);
+  const up = x.uploads()[0];
+  assert.deepStrictEqual([up.method, up.name, up.mediaType, up.size, up.uploadType, up.data.byteLength], ["POST", "plan.pdf", "application/pdf", 300, "MESSAGING_FILE_ATTACHMENT", 300]);
+  const b = JSON.parse(x.sends()[0].body);
+  same(b.message.renderContentUnions, [{ file: { assetUrn: ASSET + "0", byteSize: 300, mediaType: "application/pdf", name: "plan.pdf" } }]);
+  assert.deepStrictEqual([b.message.body.text, sent.files, sent.text], ["Here it is", ["plan.pdf"], "Here it is"]);
+  // a file alone is a message; a picture goes up as a photo
+  await x.c.sendMessage(CONV, "   ", { files: [fileOf("shot.PNG", 10)] });
+  assert.strictEqual(x.uploads()[1].uploadType, "MESSAGING_PHOTO_ATTACHMENT");
+  assert.strictEqual(JSON.parse(x.sends()[1].body).message.body.text, "");
+  // a File's bytes are read with arrayBuffer()
+  const realFile = { name: "notes.txt", size: 4, type: "text/plain", arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer };
+  await x.c.sendToMember("urn:li:fsd_profile:ACoAADANA01", "", { files: [realFile] });
+  const last = JSON.parse(x.sends()[2].body);
+  assert.deepStrictEqual([x.uploads()[2].data.byteLength, last.hostRecipientUrns, last.message.renderContentUnions[0].file.name], [4, ["urn:li:fsd_profile:ACoAADANA01"], "notes.txt"]);
+  // InMail and message requests carry the file too
+  await x.c.sendToMember("urn:li:fsd_profile:ACoAAWEN_8", "Hello", { inmail: true, subject: "Hi", files: [fileOf("cv.pdf", 9)] });
+  await x.c.sendToMember("urn:li:fsd_profile:ACoAAROSA-5", "Hello", { requestContextUrn: "urn:li:fsd_company:1035", files: [fileOf("cv.pdf", 9)] });
+  const [inm, req] = x.sends().slice(3).map((s) => JSON.parse(s.body));
+  assert.ok(inm.hostMessageCreateContent && inm.message.subject === "Hi" && inm.message.renderContentUnions.length === 1);
+  assert.ok(req.messageRequestContextByRecipient && req.message.renderContentUnions.length === 1);
+  assert.strictEqual(new Set(x.sends().map((s) => JSON.parse(s.body).message.renderContentUnions.map((r) => r.file.assetUrn).join())).size, 5, "every message has its own upload");
+});
+t("files: nothing is sent when a file is not right or its upload fails", async () => {
+  // refused before anything leaves
+  for (const files of [[fileOf("a.zip", 5)], [fileOf("a.pdf", 0)], [fileOf("a.pdf", 5), fileOf("b.pdf", 5)], "nope", [{ name: "big.pdf", size: L.MAX_FILE_BYTES + 1, data: new ArrayBuffer(1) }]]) {
+    const x = fileClient({ status: 201, urn: ASSET });
+    assert.strictEqual(await codeOf(x.c.sendMessage(CONV, "hi", { files })), "rejected", JSON.stringify(files).slice(0, 60));
+    assert.strictEqual(x.calls.length, 0);
+  }
+  // the bytes read differ from the size the file claimed
+  let x = fileClient({ status: 201, urn: ASSET });
+  assert.strictEqual(await codeOf(x.c.sendMessage(CONV, "hi", { files: [{ name: "a.pdf", size: 10, data: new ArrayBuffer(9) }] })), "file-refused");
+  assert.strictEqual(x.calls.length, 0);
+  x = fileClient({ status: 201, urn: ASSET });
+  assert.strictEqual(await codeOf(x.c.sendMessage(CONV, "hi", { files: [{ name: "a.pdf", size: 10, arrayBuffer: async () => { throw new Error("NotReadableError"); } }] })), "file-refused");
+  assert.strictEqual(x.calls.length, 0);
+  // what LinkedIn (or the tab) answers to the upload
+  const cases = [
+    [{ status: 400, stage: "register" }, "file-refused"],
+    [{ status: 403, stage: "upload" }, "file-refused"],
+    [{ status: 500, stage: "upload" }, "file-refused"],
+    [{ status: 201, urn: "urn:li:somethingElse:1" }, "file-refused"],
+    [{ status: 201 }, "file-refused"],
+    [{ status: 0, invalid: true, error: "the file type is not allowed." }, "file-refused"],
+    [{ status: 0, stage: "upload", error: "NetworkError" }, "network"],
+    [{ status: 401 }, "signed-out"],
+    [{ status: 200, redirected: true }, "signed-out"],
+    [{ status: 429 }, "rate-limited"],
+    [{ status: 999 }, "rate-limited"],
+    [undefined, "no-tab"],
+  ];
+  for (const [res, want] of cases) {
+    x = fileClient(res);
+    assert.strictEqual(await codeOf(x.c.sendMessage(CONV, "hi", { files: [fileOf("a.pdf", 5)] })), want, JSON.stringify(res));
+    assert.deepStrictEqual([x.uploads().length, x.sends().length], [1, 0], "no message after a failed upload: " + JSON.stringify(res));
+  }
+  // the hand-over to the LinkedIn tab fails
+  for (const [err, want] of [[Object.assign(new Error("no tab"), { notDelivered: true }), "no-tab"], [new Error("channel closed"), "network"]]) {
+    const c = L.createClient(async (req) => { if (req.kind === "li-upload") throw err; return { status: 200, text: "{}" }; });
+    c.setMe(ME);
+    assert.strictEqual(await codeOf(c.sendMessage(CONV, "hi", { files: [fileOf("a.pdf", 5)] })), want);
+  }
+  // an upload problem is never "not confirmed": the message was not sent
+  assert.ok(!["unconfirmed"].includes(await codeOf(fileClient({ status: 0 }).c.sendMessage(CONV, "hi", { files: [fileOf("a.pdf", 5)] }))));
+  // a send after a good upload keeps the usual rules
+  x = fileClient({ status: 201, urn: ASSET }, { status: 500, text: "" });
+  assert.strictEqual(await codeOf(x.c.sendMessage(CONV, "", { files: [fileOf("a.pdf", 5)] })), "unconfirmed");
+  // a refused file stops a batch: it would be refused for everyone
+  assert.ok(SEND.STOPS_BATCH.includes("file-refused"));
+});
+t("files: messages from LinkedIn show the names of their files", () => {
+  const m = L.normMessage({ entityUrn: "m1", deliveredAt: 1, body: { text: "" }, renderContent: [{ file: { name: " plan.pdf ", assetUrn: ASSET } }, { vectorImage: {} }, { file: { name: 5 } }, null] }, ME);
+  assert.deepStrictEqual([m.attachments, m.files], [4, ["plan.pdf"]]);
+  assert.strictEqual("files" in L.normMessage({ entityUrn: "m2", body: { text: "hi" } }, ME), false);
+});
+
+// ---------------------------------------------------------------- group conversations
+t("group: one message starts a conversation with several connections", async () => {
+  const x = fileClient({ status: 201, urn: ASSET });
+  const P = (n) => "urn:li:fsd_profile:P" + n;
+  const sent = await x.c.sendToGroup([P(1), P(2), P(3)], "Hello all", { files: [fileOf("agenda.pdf", 12)] });
+  const b = JSON.parse(x.sends()[0].body);
+  assert.deepStrictEqual([b.hostRecipientUrns, b.message.body.text, b.message.renderContentUnions.length, "messageRequestContextByRecipient" in b, "hostMessageCreateContent" in b], [[P(1), P(2), P(3)], "Hello all", 1, false, false]);
+  assert.strictEqual(sent.conversationUrn, CONV);
+  // not a group: fewer than two, repeats, yourself, odd IDs, too many
+  const many = Array.from({ length: 50 }, (_, i) => P(i));
+  for (const urns of [[P(1)], [], [P(1), P(1)], [P(1), ME], [P(1), "urn:li:fsd_company:1"], [P(1), "x"], "P1,P2", null, many]) {
+    assert.strictEqual(await codeOf(x.c.sendToGroup(urns, "hi")), "rejected", JSON.stringify(urns).slice(0, 40));
+  }
+  assert.strictEqual(x.sends().length, 1);
+  assert.strictEqual(await codeOf(x.c.sendToGroup(many.slice(0, 49), "hi")), "ok", "49 people besides you is LinkedIn's limit");
+});
+t("group: only 1st-degree connections can be in a new group conversation", () => {
+  const person = (urn, distance) => ({ urn, name: "X", distance });
+  const conv = (o) => Object.assign({ urn: CONV, group: false, participants: [person("urn:li:fsd_profile:P1", "DISTANCE_1")] }, o);
+  const [connConv, newConn, req, inm] = SEND.createItems([
+    { urn: CONV, name: "Ana" },
+    { recipientUrn: "urn:li:fsd_profile:N1", name: "Dana", person: person("urn:li:fsd_profile:N1", null) },
+    { recipientUrn: "urn:li:fsd_profile:R1", requestContextUrn: "urn:li:fsd_company:1", name: "Rosa" },
+    { recipientUrn: "urn:li:fsd_profile:W1", inmail: true, name: "Wen" },
+  ], L.newOriginToken);
+  same([SEND.groupMember(connConv, conv()).ok, SEND.groupMember(connConv, conv()).urn], [true, "urn:li:fsd_profile:P1"]);
+  same([SEND.groupMember(newConn, null).ok, SEND.groupMember(newConn, null).urn, SEND.groupMember(newConn, null).person.urn], [true, "urn:li:fsd_profile:N1", "urn:li:fsd_profile:N1"]);
+  assert.ok(SEND.groupMember(connConv, conv({ participants: [person("urn:li:fsd_profile:P1", null)] })).ok, "unknown degree is left to LinkedIn");
+  for (const [it, c, why] of [
+    [req, null, /connections/], [inm, null, /connections/],
+    [connConv, conv({ participants: [person("urn:li:fsd_profile:P1", "DISTANCE_2")] }), /connections/],
+    [connConv, conv({ participants: [person("urn:li:fsd_profile:P1", "OUT_OF_NETWORK")] }), /connections/],
+    [connConv, conv({ group: true }), /Already a group/],
+    [connConv, conv({ participants: [] }), /Not a person/],
+    [connConv, conv({ participants: [person("urn:li:fsd_company:1", null)] }), /Not a person/],
+    [connConv, null, /no longer/],
+    [null, null, /Not in the list/],
+  ]) {
+    const r = SEND.groupMember(it, c);
+    assert.ok(!r.ok && why.test(r.reason), JSON.stringify([it && it.name, r]));
+  }
+  // the group entry sends once, for everyone, and stands in for their conversations
+  const [g] = SEND.createItems([{ group: true, recipientUrns: ["urn:li:fsd_profile:P1", "urn:li:fsd_profile:N1"], people: [{ urn: "a" }, { urn: "b" }], covers: [CONV, null], name: "Group" }], L.newOriginToken);
+  same([g.isGroup, g.isNew, g.isRequest, g.isInmail, g.recipientUrn, g.recipientUrns.length, g.covers, g.people.length], [true, true, false, false, null, 2, [CONV], 2]);
+  assert.ok(!SEND.groupMember(g, null).ok);
+  assert.strictEqual(SEND.createItems([{ group: true, recipientUrns: ["urn:li:fsd_profile:P1"], name: "one" }], L.newOriginToken)[0].isGroup, false, "one person is not a group");
+  assert.strictEqual(SEND.creditsNeeded([g]), 0);
+});
+
+// ---------------------------------------------------------------- uploading in the LinkedIn tab
+const UPP = "https://www.linkedin.com/voyager/api/voyagerVideoDashMediaUploadMetadata?action=upload";
+const upMsg = (o) => Object.assign({ kind: "li-upload", data: new Uint8Array(5).fill(1).buffer, name: "plan.pdf", mediaType: "application/pdf", size: 5, uploadType: "MESSAGING_FILE_ATTACHMENT" }, o);
+const registered = (url, extra) => ({ status: 200, text: JSON.stringify({ data: { value: Object.assign({ urn: ASSET, singleUploadUrl: url, type: "SINGLE" }, extra || {}) }, included: [] }) });
+t("bridge upload: LinkedIn says where the file goes, then gets it there", async () => {
+  const PUT_URL = "https://www.linkedin.com/dms-uploads/sp/v2/D4E06AQFabc123/messaging-attachmentFile/0?ca=vector_feedshare&cn=uploads";
+  let x = bridge({ fetch: (url) => (url === UPP ? registered(PUT_URL, { singleUploadHeaders: { "x-li-upload": "1", "bad header": "x", n: 5 } }) : { status: 201, text: "" }) });
+  const r = await x.api.handleUpload(upMsg());
+  same(r, { status: 201, urn: ASSET });
+  const [[u1, reg], [u2, put]] = x.log.fetch;
+  assert.deepStrictEqual([u1, reg.method, reg.credentials, reg.headers["csrf-token"], reg.headers["content-type"], reg.headers.accept], [UPP, "POST", "include", "ajax:123", "application/json; charset=UTF-8", "application/vnd.linkedin.normalized+json+2.1"]);
+  assert.strictEqual(reg.body, JSON.stringify({ mediaUploadType: "MESSAGING_FILE_ATTACHMENT", fileSize: 5, filename: "plan.pdf" }));
+  assert.deepStrictEqual([u2, put.method, put.credentials, put.headers["content-type"], put.headers["csrf-token"], put.headers["x-li-upload"], "bad header" in put.headers, "n" in put.headers, put.body.byteLength], [PUT_URL, "PUT", "include", "application/pdf", "ajax:123", "1", false, false, 5]);
+  // the page's own fetch is used when there is one
+  x = bridge({ content: (url) => (url === UPP ? registered(PUT_URL) : { status: 201, text: "" }) });
+  x.sandbox.cloneInto = (v) => v;
+  same(await x.api.handleUpload(upMsg()), { status: 201, urn: ASSET });
+  assert.deepStrictEqual([x.log.page.length, x.log.fetch.length], [2, 0]);
+  // a picture is registered as a photo
+  x = bridge({ fetch: (url) => (url === UPP ? registered(PUT_URL) : { status: 201, text: "" }) });
+  await x.api.handleUpload(upMsg({ name: "a.png", mediaType: "image/png", uploadType: "MESSAGING_PHOTO_ATTACHMENT" }));
+  assert.strictEqual(JSON.parse(x.log.fetch[0][1].body).mediaUploadType, "MESSAGING_PHOTO_ATTACHMENT");
+  // LinkedIn's file host: no session token, no cookies
+  x = bridge({ fetch: (url) => (url === UPP ? registered("https://media-exp1.licdn.com/up/1") : { status: 200, text: "" }) });
+  same(await x.api.handleUpload(upMsg()), { status: 200, urn: ASSET });
+  assert.deepStrictEqual([x.log.fetch[1][1].credentials, "csrf-token" in x.log.fetch[1][1].headers], ["omit", false]);
+});
+t("bridge upload: odd files and odd answers are turned away", async () => {
+  const ok = () => ({ status: 201, text: "" });
+  for (const msg of [upMsg({ data: "AAAA" }), upMsg({ data: new Uint8Array(5) }), upMsg({ data: null }), upMsg({ size: 6 }), upMsg({ uploadType: "VOICE_MESSAGE" }), upMsg({ uploadType: "FEED_IMAGE" }),
+    upMsg({ name: "" }), upMsg({ name: "a\u0000.pdf" }), upMsg({ name: "x".repeat(256) }), upMsg({ name: 5 }), upMsg({ mediaType: "text/html; charset=x" }), upMsg({ mediaType: null }),
+    upMsg({ data: new ArrayBuffer(0), size: 0 }), upMsg({ data: new ArrayBuffer(20 * 1024 * 1024 + 1), size: 20 * 1024 * 1024 + 1 }), null]) {
+    const x = bridge({ fetch: ok });
+    const r = await x.api.handleUpload(msg);
+    assert.deepStrictEqual([r.status, r.invalid, x.log.fetch.length], [0, true, 0], JSON.stringify(msg && Object.assign({}, msg, { data: String(msg.data) })).slice(0, 120));
+  }
+  // signed out: nothing is requested
+  let x = bridge({ cookie: "lang=en", fetch: ok });
+  assert.deepStrictEqual([(await x.api.handleUpload(upMsg())).status, x.log.fetch.length], [401, 0]);
+  // LinkedIn refuses, signs out, or gives a place that is not LinkedIn's: the file goes nowhere
+  for (const [answer, want] of [
+    [{ status: 400, text: "{}" }, { status: 400, stage: "register" }],
+    [{ status: 200, redirected: true, url: "https://www.linkedin.com/uas/login", text: "<html>" }, { status: 200, stage: "register", redirected: true }],
+    [registered("https://evil.example/up"), { invalid: true }],
+    [registered("http://www.linkedin.com/dms-uploads/x"), { invalid: true }],
+    [registered("https://user:pw@www.linkedin.com/dms-uploads/x"), { invalid: true }],
+    [registered("https://www.linkedin.com.evil.example/x"), { invalid: true }],
+    [registered("javascript:alert(1)"), { invalid: true }],
+    [registered(null), { invalid: true }],
+    [{ status: 200, text: JSON.stringify({ data: { value: { urn: "urn:li:fsd_profile:X", singleUploadUrl: "https://www.linkedin.com/dms-uploads/x" } } }) }, { invalid: true }],
+    [{ status: 200, text: "not json" }, { invalid: true }],
+  ]) {
+    x = bridge({ fetch: (url) => (url === UPP ? answer : ok()) });
+    const r = await x.api.handleUpload(upMsg());
+    for (const k of Object.keys(want)) assert.strictEqual(r[k], want[k], JSON.stringify([answer, r]));
+    assert.strictEqual(x.log.fetch.length, 1, "no upload after: " + JSON.stringify(answer).slice(0, 80));
+  }
+  // the old response shape (value at the top) is read too
+  x = bridge({ fetch: (url) => (url === UPP ? { status: 200, text: JSON.stringify({ value: { urn: ASSET, singleUploadUrl: "https://www.linkedin.com/dms-uploads/x" } }) } : ok()) });
+  assert.strictEqual((await x.api.handleUpload(upMsg())).urn, ASSET);
+  // the upload itself fails
+  x = bridge({ fetch: (url) => (url === UPP ? registered("https://www.linkedin.com/dms-uploads/x") : { status: 413, text: "" }) });
+  same(await x.api.handleUpload(upMsg()), { status: 413, stage: "upload", redirected: false });
+  x = bridge({ fetch: (url) => { if (url === UPP) return registered("https://www.linkedin.com/dms-uploads/x"); throw new TypeError("NetworkError"); } });
+  assert.deepStrictEqual([(await x.api.handleUpload(upMsg())).status, (await x.api.handleUpload(upMsg())).stage], [0, "upload"]);
+  x = bridge({ fetch: () => { throw new TypeError("NetworkError"); } });
+  assert.deepStrictEqual([(await x.api.handleUpload(upMsg())).status, x.log.fetch.length], [0, 1]);
+});
+t("bridge upload: reached through the extension's messages", async () => {
+  const x = bridge({ browser: true, fetch: (url) => (url === UPP ? registered("https://www.linkedin.com/dms-uploads/x") : { status: 201, text: "" }) });
+  const r = await x.log.listeners[0](upMsg(), { id: "ext@id" });
+  same(r, { status: 201, urn: ASSET });
+  assert.strictEqual(x.log.listeners[0](upMsg(), { id: "someone-else" }), undefined);
+  // an upload is not a way to post anything else through the API handler
+  const viaApi = await x.log.listeners[0]({ kind: "li-api", path: "/voyager/api/voyagerVideoDashMediaUploadMetadata?action=upload", method: "POST", body: "{}" }, { id: "ext@id" });
+  assert.deepStrictEqual([viaApi.status, viaApi.sent], [0, false]);
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

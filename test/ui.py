@@ -988,8 +988,169 @@ def run(pw):
         check("no console errors (resend)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ files and group conversations
+    def attach():
+        pg = page(gap=300)
+        def paste(text):
+            pg.evaluate("t => { const el = document.querySelector('.add-input'); el.focus(); const dt = new DataTransfer(); dt.setData('text/plain', t); el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }", text)
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.querySelector('.rcpt-tag') ? ' [' + li.querySelector('.rcpt-tag').textContent + ']' : ''))")
+        def settled(timeout=30000):
+            pg.wait_for_function("!document.querySelector('.rcpt.is-pending')", timeout=timeout); time.sleep(0.15)
+        link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
+        go = ".dlg-foot .btn-primary"
+        def add_by_name(name):
+            pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
+        def new_dialog():
+            pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        def close_dialog():
+            pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
+        def files_in(sel): return pg.evaluate("s => [...document.querySelectorAll(s + ' .file-name')].map(e => e.textContent)", sel)
+        def uploads(): return pg.evaluate("Object.values(__li.uploads)")
+        def big_file(sel):
+            # a file just over LinkedIn's 20 MB, made in the page
+            pg.evaluate("s => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'huge.pdf', {type: 'application/pdf'})); const i = document.querySelector(s); i.files = dt.files; i.dispatchEvent(new Event('change')); }", sel)
+        def sent_note():
+            pg.wait_for_function("/^Sent/.test(document.querySelector('.composer-status').textContent)", timeout=20000); time.sleep(0.15)
+        PDF = {"name": "plan.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 " + b"x" * 2100}
+        PNG = {"name": "shot.png", "mimeType": "image/png", "buffer": bytes([137, 80, 78, 71]) + b"y" * 600}
+        ZIP = {"name": "bundle.zip", "mimeType": "application/zip", "buffer": b"PK" * 10}
+        REPLY = ".composer .file-input"
+        DLG = ".send-dlg .file-input"
+
+        # ---- the reply box
+        setq(pg, "name:mei")
+        pg.locator("tr.row").first.click(); time.sleep(0.6)
+        pg.set_input_files(REPLY, files=[ZIP])
+        check("a kind of file LinkedIn does not take is refused, with the kinds it takes", "does not take this kind of file" in pg.inner_text(".composer-status") and "PDF, Word" in pg.inner_text(".composer-status") and files_in(".composer") == [], pg.inner_text(".composer-status"))
+        pg.set_input_files(REPLY, files=[PDF])
+        check("an attached file is listed with its size", files_in(".composer") == ["plan.pdf"] and "2 KB" in pg.inner_text(".composer .files") and pg.inner_text(".composer-status") == "", [files_in(".composer"), pg.inner_text(".composer .files")])
+        check("with a file attached, Send works without text", not pg.locator(".composer .btn-primary").is_disabled())
+        pg.set_input_files(REPLY, files=[PNG])
+        check("a second file takes the place of the first", files_in(".composer") == ["shot.png"] and pg.inner_text(".composer .attach-btn") == "Replace file", files_in(".composer"))
+        pg.click(".composer .file .chip-x"); time.sleep(0.1)
+        check("an attached file can be removed", files_in(".composer") == [] and pg.locator(".composer .btn-primary").is_disabled())
+        pg.set_input_files(REPLY, files=[PDF])
+        big_file(REPLY)
+        check("a file over 20 MB is refused and the attached one stays", "up to 20 MB" in pg.inner_text(".composer-status") and files_in(".composer") == ["plan.pdf"], [pg.inner_text(".composer-status"), files_in(".composer")])
+        pg.click(".composer-input"); pg.keyboard.type("Here is the plan")
+        pg.screenshot(path=OUT + "/30-reply-file.png")
+        n0 = len(posts(pg))
+        pg.keyboard.press("Control+Enter"); sent_note()
+        last = posts(pg)[-1]["body"]
+        rc = last["message"]["renderContentUnions"]
+        check("the file is uploaded, then sent with the text in one message", len(posts(pg)) == n0 + 1 and last["message"]["body"]["text"] == "Here is the plan" and len(rc) == 1 and rc[0]["file"]["name"] == "plan.pdf" and rc[0]["file"]["byteSize"] == len(PDF["buffer"]), [len(posts(pg)) - n0, last["message"]])
+        up = uploads()
+        check("LinkedIn got the whole file, as a document", len(up) == 1 and up[0]["received"] and up[0]["used"] and up[0]["size"] == len(PDF["buffer"]) and up[0]["type"] == "MESSAGING_FILE_ATTACHMENT" and up[0]["mediaType"] == "application/pdf" and up[0]["firstBytes"][:4] == [37, 80, 68, 70], up)
+        check("uploads carry the session token and stay on LinkedIn", pg.evaluate("__li.log.filter(e => e.method === 'PUT').every(e => e.host === location.host && e.headers['csrf-token'] === 'ajax:1234567890' && e.credentials === 'include')"))
+        check("the reply box is empty again", files_in(".composer") == [] and pg.input_value(".composer-input") == "")
+        check("the thread shows the file's name", "plan.pdf" in pg.inner_text(".msgs"), pg.inner_text(".msgs")[-200:])
+        pg.set_input_files(REPLY, files=[PNG])
+        pg.click(".composer .btn-primary"); time.sleep(0.3); sent_note()
+        last = posts(pg)[-1]["body"]
+        check("a picture alone is a message, uploaded as a photo", last["message"]["body"]["text"] == "" and last["message"]["renderContentUnions"][0]["file"]["mediaType"] == "image/png" and uploads()[-1]["type"] == "MESSAGING_PHOTO_ATTACHMENT", last["message"])
+        check("the list shows the file for a message without text", "Attachment: shot.png" in pg.inner_text(".list-body"))
+        pg.evaluate("() => { const dt = new DataTransfer(); dt.items.add(new File(['hello'], 'notes.txt', {type: 'text/plain'})); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true})); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
+        check("a file dropped on the reply box is attached", files_in(".composer") == ["notes.txt"], files_in(".composer"))
+        pg.click(".composer .file .chip-x"); time.sleep(0.1)
+        setq(pg, "")
+
+        # ---- one message with a file to several conversations, each separately
+        new_dialog()
+        add_by_name("daniel"); add_by_name("jonas"); add_by_name("docs writers")
+        check("three conversations, one of them a group", chips() == ["Daniel Park", "Jonas Lindqvist", "Docs writers weekly"], chips())
+        check("with two or more people, the dialog asks how to send, separately by default", pg.locator(".send-mode").is_visible() and pg.is_checked(".send-mode input[value=separate]"))
+        pg.set_input_files(DLG, files=[PDF])
+        check("the file is listed in the dialog", files_in(".send-dlg") == ["plan.pdf"] and "own copy of the file" in pg.inner_text(".dlg-under"), pg.inner_text(".dlg-under"))
+        pg.click(".dlg-text"); pg.keyboard.type("Sharing the plan with each of you")
+        n0, u0 = len(posts(pg)), len(uploads())
+        pg.click(go); finished(pg)
+        new = [p["body"] for p in posts(pg)[n0:]]
+        assets = [p["message"]["renderContentUnions"][0]["file"]["assetUrn"] for p in new]
+        check("each conversation gets the text with its own copy of the file", states(pg) == ["sent", "sent", "sent"] and len(new) == 3 and len(set(assets)) == 3 and len(uploads()) == u0 + 3 and all(p["message"]["body"]["text"] == "Sharing the plan with each of you" for p in new), [states(pg), len(new), assets])
+        check("the progress names the file", "Attached: plan.pdf (2 KB)" in pg.inner_text(".send-dlg"))
+        close_dialog(); idle(pg)
+
+        # ---- one group conversation
+        new_dialog()
+        add_by_name("zoe"); add_by_name("elena")
+        paste(link("dana-whitfield")); settled()
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        check("group: the title and button say a group conversation starts", pg.inner_text("#send-title") == "Start a group conversation with 3 people" and pg.inner_text(go) == "Start group conversation" and pg.locator(".group-warn").is_hidden(), [pg.inner_text("#send-title"), pg.inner_text(go)])
+        add_by_name("jonas")
+        paste(link("rosa-lind")); settled()
+        warn = pg.inner_text(".group-warn")
+        check("people who are not connections can't be in the group, and the dialog says so", "Jonas Lindqvist" in warn and "Rosa Lind" in warn and "only starts group conversations with connections" in warn and pg.locator(go).is_disabled(), warn)
+        pg.click(".group-warn .linklike >> nth=0"); time.sleep(0.15)
+        check("one click takes them out", chips() == ["Zoe Adams", "Elena Petrova", "Dana Whitfield [new]"] and pg.locator(".group-warn").is_hidden(), chips())
+        pg.set_input_files(DLG, files=[PNG])
+        pg.click(".dlg-text"); pg.keyboard.type("Welcome, all")
+        check("group: the note says everyone sees each other", "one new group conversation" in pg.inner_text(".dlg-under") and not pg.locator(go).is_disabled(), pg.inner_text(".dlg-under"))
+        pg.screenshot(path=OUT + "/31-group-file.png")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        new = [p["body"] for p in posts(pg)[n0:]]
+        check("group: one message to everyone, with the file", len(new) == 1 and new[0]["hostRecipientUrns"] == ["urn:li:fsd_profile:P23", "urn:li:fsd_profile:P19", "urn:li:fsd_profile:ACoAADANA01"] and len(new[0]["message"]["renderContentUnions"]) == 1 and pg.evaluate("__li.groupsStarted") == 1, new)
+        check("group: the progress shows one group entry", states(pg) == ["sent"] and pg.inner_text(".send-name") == "Group with Zoe Adams, Elena Petrova and Dana Whitfield", [states(pg), pg.inner_text(".send-list")])
+        pg.screenshot(path=OUT + "/32-group-sent.png")
+        close_dialog(); idle(pg)
+        setq(pg, "is:group welcome")
+        check("group: the new group conversation is in the list", rows(pg) == 1 and "4 people" in pg.inner_text(".list-body"), pg.inner_text(".list-body")[:200])
+        setq(pg, "")
+
+        # ---- an existing group conversation can't join a new group
+        new_dialog()
+        add_by_name("docs writers"); add_by_name("sofia")
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        check("an existing group conversation is pointed out", "Already a group conversation" in pg.inner_text(".group-warn") and pg.locator(go).is_disabled(), pg.inner_text(".group-warn"))
+        pg.click(".group-warn .linklike >> nth=1"); time.sleep(0.15)
+        check("switching back to separate messages clears the warning", pg.is_checked(".send-mode input[value=separate]") and pg.locator(".group-warn").is_hidden())
+        close_dialog()
+
+        # ---- LinkedIn does not take the file: the batch stops, nothing is sent, and it can be sent again
+        pg.evaluate("(() => { __li.hook = e => e.method === 'PUT' ? {status: 400, body: ''} : null; })()")
+        new_dialog()
+        add_by_name("sofia"); add_by_name("daniel")
+        pg.set_input_files(DLG, files=[PDF])
+        pg.click(".dlg-text"); pg.keyboard.type("Second try")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        check("a refused file stops the batch before any message goes out", states(pg) == ["failed", "not-sent"] and len(posts(pg)) == n0 and "did not take the file plan.pdf" in pg.inner_text(".send-item.is-failed"), [states(pg), pg.inner_text(".send-list")])
+        pg.evaluate("(() => { __li.hook = null; })()")
+        pg.click(go); finished(pg)
+        check("sending again uploads the file again and sends", states(pg) == ["sent", "sent"] and len(posts(pg)) == n0 + 2, states(pg))
+        close_dialog(); idle(pg)
+
+        # ---- InMail and a message request carry the file too
+        new_dialog()
+        paste(link("wen-li") + " " + link("rosa-lind")); settled()
+        pg.set_input_files(DLG, files=[PDF])
+        pg.fill(".subject-input", "Docs plan")
+        pg.click(".dlg-text"); pg.keyboard.type("Hello from the docs team")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        new = [p["body"] for p in posts(pg)[n0:]]
+        inm = [p for p in new if "hostMessageCreateContent" in p]
+        req = [p for p in new if "messageRequestContextByRecipient" in p]
+        check("InMail and a message request each carry the file", states(pg) == ["sent", "sent"] and len(inm) == 1 and len(req) == 1 and all(len(p["message"]["renderContentUnions"]) == 1 for p in new) and inm[0]["message"].get("subject") == "Docs plan", new)
+        close_dialog(); idle(pg)
+
+        # ---- a group from selected conversations leaves the selection when sent
+        setq(pg, "degree:1 -is:group -folder:archived")
+        select_first(pg, 2)
+        open_dialog(pg)
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        pg.click(".dlg-text"); pg.keyboard.type("Quick group check-in")
+        n0 = len(posts(pg))
+        pg.click(go); finished(pg)
+        check("group from the selection: one message, text only", len(posts(pg)) == n0 + 1 and len(posts(pg)[-1]["body"]["hostRecipientUrns"]) == 2 and posts(pg)[-1]["body"]["message"]["renderContentUnions"] == [], posts(pg)[-1]["body"])
+        close_dialog(); idle(pg)
+        check("the conversations in the group leave the selection", pg.evaluate("LIM.app._state.selected.size") == 0, pg.evaluate("LIM.app._state.selected.size"))
+        check("LinkedIn saw nothing unusual in any upload or message", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.duplicates") == 0, pg.evaluate("__li.sendProblems"))
+        check("no console errors (files and groups)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("download", download), ("resend", resend)]
+                 ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)
