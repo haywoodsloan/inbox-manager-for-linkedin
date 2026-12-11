@@ -26,8 +26,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The latest main, not the commit that started the run: runs wait for each other (concurrency
+      # below), and the run before may have published a version since this one was queued.
       - uses: actions/checkout@v6
         with:
+          ref: main
           fetch-depth: 0
 
       - uses: actions/setup-node@v6
@@ -84,13 +87,19 @@ jobs:
         env:
           VERSION: ${{ steps.check.outputs.version }}
         run: |
-          node scripts/publish-update.js "dist/signed-$VERSION.xpi"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Start from the newest feed, so this entry is added to it rather than to an older copy.
+          git pull --rebase origin main
+          node scripts/publish-update.js "dist/signed-$VERSION.xpi"
           git add docs
           git commit -m "Publish $VERSION update"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            sleep $((i * 5))
+            git pull --rebase origin main
+          done
+          exit 1
 
       - uses: actions/upload-pages-artifact@v4
         with:
