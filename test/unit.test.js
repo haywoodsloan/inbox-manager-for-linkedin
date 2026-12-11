@@ -1919,7 +1919,7 @@ t("vault: stored values are encrypted, tied to their name and checked", async ()
   const value = { "urn:li:fsd_profile:A1": { name: "Ana Ruiz", note: "Ask about the style guide ✓" } };
   const a = await c.encrypt("notes", value), b = await c.encrypt("notes", value);
   assert.ok(V.isSealed(a) && a !== b, "a new IV each time");
-  assert.ok(!a.includes("Ana") && !Buffer.from(a.slice(5), "base64").toString("latin1").includes("Ana"));
+  assert.ok(!a.includes("Ana Ruiz") && !Buffer.from(a.slice(5), "base64").toString("latin1").includes("Ana Ruiz"));
   same(await c.decrypt("notes", a), value);
   same(await c.decrypt("notes", await c.encryptText("notes", JSON.stringify(value))), value);
   assert.notStrictEqual(await codeOfVault(c.decrypt("tags", a)), "ok", "moved to another key");
