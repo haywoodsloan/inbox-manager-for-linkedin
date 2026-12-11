@@ -25,6 +25,8 @@
   const OVERLAP_MS = 6 * 3600000;            // how far before the last sync a new sync starts
   const UNREAD_LOOKBACK_MS = 60 * 86400000;  // unread conversations newer than this are re-read on every sync
   const SEND_LOG_MAX = 500;
+  // Problems that affect every request: a run of reads stops instead of repeating them.
+  const STOPS_READING = ["rate-limited", "signed-out", "no-tab", "api-changed", "network", "account-changed"];
 
   const FOLDER_LABEL = Object.fromEntries(L.FOLDERS.map((f) => [f.id, f.label]));
   const DEGREE_LABEL = { 1: "1st-degree connection", 2: "2nd-degree connection", 3: "3rd-degree or outside your network" };
@@ -282,6 +284,7 @@
       ["k or ↑", "Previous conversation"],
       ["Enter", "Open the conversation"],
       ["x", "Select or unselect"],
+      ["Shift+x", "Select every row from the one picked last"],
       ["n", "New message"],
       ["Ctrl+Enter", "Send the message you are writing"],
       ["Esc", "Close suggestions or leave the filter. In the list: clear the selection, then close the details"],
@@ -440,13 +443,22 @@
     if (it.keepOpen) { S.suggestIndex = 0; openSuggest(); }
   }
 
+  // The list follows the filter box a moment after typing stops.
   let filterTimer = null;
+  function applyTypedQuery() {
+    clearTimeout(filterTimer);
+    filterTimer = null;
+    D.prefs.query = els.qinput.value;
+    store.save("prefs", 400);
+    refresh();
+  }
+
   function onQueryInput() {
     renderQueryHighlight();
     S.suggestIndex = 0;
     openSuggest();
     clearTimeout(filterTimer);
-    filterTimer = setTimeout(() => { D.prefs.query = els.qinput.value; store.save("prefs", 400); refresh(); }, 80);
+    filterTimer = setTimeout(applyTypedQuery, 80);
   }
 
   function onQueryKey(ev) {
@@ -460,6 +472,8 @@
     if (ev.key === "Escape") { els.qinput.blur(); return; }
     if (ev.key === "Enter" || ev.key === "ArrowDown") {
       ev.preventDefault();
+      // Typed just now: filter first, so the redraw does not take the focus off the row.
+      if (filterTimer) applyTypedQuery();
       if (S.filtered.length) { S.focus = Math.max(0, S.focus); renderList(); focusRow(); }
     }
   }
@@ -626,13 +640,16 @@
       h("td", { class: "c-when" }, h("time", { title: fullTime(conv.lastActivityAt), text: relTime(conv.lastActivityAt, now) })));
   }
 
+  // A range runs from the conversation picked last (by ID, so a sync that moves the rows does
+  // not move the range) to this one.
   function toggleSelect(urn, index, range, on) {
-    if (range && S.anchor != null) {
-      const [a, b] = [Math.min(S.anchor, index), Math.max(S.anchor, index)];
+    const from = range && S.anchor ? S.filtered.findIndex((c) => c.urn === S.anchor) : -1;
+    if (from >= 0) {
+      const [a, b] = [Math.min(from, index), Math.max(from, index)];
       for (let k = a; k <= b; k++) { const c = S.filtered[k]; if (c) { if (on) S.selected.add(c.urn); else S.selected.delete(c.urn); } }
     } else if (on) S.selected.add(urn);
     else S.selected.delete(urn);
-    S.anchor = index;
+    S.anchor = urn;
     refresh({ keepFocus: true });
   }
 
@@ -860,7 +877,8 @@
     st.note = "";
     updateComposer();
     try {
-      await ensureReady();
+      // Checks which account LinkedIn is signed in to, so a reply never goes out from another one.
+      await ensureReady({ verify: true });
       const sent = await client.sendMessage(urn, text);
       recordSent(urn, sent);
       delete D.drafts[urn];
@@ -974,7 +992,7 @@
     });
     sd.go.addEventListener("click", () => {
       const b = S.batch;
-      if (!b || b.running) return;
+      if (!b || b.running || S.busy) return;
       if (b.phase === "compose") startBatch();
       else if (b.phase === "done") { if (SEND.requeue(b.items)) startBatch(); }
     });
@@ -1189,6 +1207,11 @@
     refresh();
   }
 
+  // Why the send button is waiting, when a sync or a download is running.
+  function waitingFor() {
+    return S.busy === "sync" ? "Wait for the sync to finish" : S.busy === "threads" ? "Wait for the download to finish" : "";
+  }
+
   function renderSendDialog() {
     const b = S.batch;
     const sd = els.sd;
@@ -1264,7 +1287,7 @@
       sd.cancel.textContent = "Cancel";
       sd.cancel.disabled = false;
       sd.go.hidden = false;
-      sd.go.lastChild.textContent = S.busy === "sync" ? "Wait for the sync to finish" : b.pending.length ? "Looking up profiles" : !n ? "Send" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
+      sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
       sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0 || short || b.creditsBusy;
       return;
     }
@@ -1305,7 +1328,7 @@
       sd.cancel.textContent = "Close";
       sd.go.hidden = !again;
       sd.go.disabled = !!S.busy;
-      sd.go.lastChild.textContent = "Send to the " + again + " not sent";
+      sd.go.lastChild.textContent = waitingFor() || "Send to the " + again + " not sent";
     }
   }
 
@@ -1380,7 +1403,7 @@
   // ---------- LinkedIn connection and sync ----------
 
   // opts.verify: also ask LinkedIn which account is signed in (done before a sync and before
-  // a batch of messages), so data from two accounts is never mixed.
+  // anything is sent), so data from two accounts is never mixed.
   async function ensureReady(opts) {
     const link = await env.connect();
     if (!link) {
@@ -1429,6 +1452,7 @@
     S.stopRequested = false;
     hideError();
     renderStatus();
+    if (S.batch) renderSendDialog();
     const seen = new Set();
     const walked = {};
     try {
@@ -1524,7 +1548,7 @@
       if (S.stopRequested) break;
       S.progress = "Checking who wrote last: " + (i + 1) + " of " + todo.length;
       renderStatus();
-      try { await loadThread(todo[i].urn, { quiet: true }); } catch (e) { if (["rate-limited", "signed-out", "no-tab", "api-changed", "network"].includes(e.code)) throw e; }
+      try { await loadThread(todo[i].urn, { quiet: true }); } catch (e) { if (STOPS_READING.includes(e.code)) throw e; }
       await sleep(1200);
     }
   }
@@ -1534,17 +1558,23 @@
     S.busy = "threads";
     S.stopRequested = false;
     hideError();
+    renderStatus();
+    if (S.batch) renderSendDialog();
     try {
       await ensureReady();
       const todo = S.filtered.length ? S.filtered.slice() : Object.values(D.conversations);
       const need = todo.filter((c) => !D.threads[c.urn] || D.threads[c.urn].fetchedAt < c.lastActivityAt);
+      let failed = 0;
       for (let i = 0; i < need.length; i++) {
+        if (S.stopRequested) break;
+        if (i) await sleep(1500);
         if (S.stopRequested) break;
         S.progress = "Downloading message text: " + (i + 1) + " of " + need.length;
         renderStatus();
-        await loadThread(need[i].urn, { quiet: true });
-        await sleep(1500);
+        // A problem with one conversation is noted and skipped; one that affects every request stops the download.
+        try { await loadThread(need[i].urn, { quiet: true }); } catch (e) { if (STOPS_READING.includes(e.code)) throw e; failed++; }
       }
+      if (failed) showError(new L.LinkedInError("partial", plural(failed, "conversation") + " could not be read. Select Download message text again to retry " + (failed === 1 ? "it." : "them.")));
     } catch (e) {
       showError(e);
     } finally {
@@ -1552,6 +1582,7 @@
       S.busy = null;
       S.progress = "";
       refresh({ keepFocus: true });
+      if (S.batch) renderSendDialog();
     }
   }
 
@@ -1655,7 +1686,8 @@
       S.focus = S.focus - 1; updateRowFocus(); return;
     }
     if ((ev.key === "Enter" || ev.key === "o") && S.focus >= 0 && S.filtered[S.focus]) { ev.preventDefault(); openConversation(S.filtered[S.focus].urn); return; }
-    if (ev.key === "x" && S.focus >= 0 && S.filtered[S.focus]) {
+    // With Shift held, the key arrives as "X".
+    if ((ev.key === "x" || ev.key === "X") && S.focus >= 0 && S.filtered[S.focus]) {
       ev.preventDefault();
       const urn = S.filtered[S.focus].urn;
       toggleSelect(urn, S.focus, ev.shiftKey, !S.selected.has(urn));

@@ -6,11 +6,13 @@
   "scripts": {
     "test": "node test/query.test.js && node test/unit.test.js",
     "test:ui": "python3 test/ui.py",
+    "coverage": "node test/coverage.js",
     "lint": "web-ext lint --source-dir src",
     "build": "web-ext build --source-dir src --artifacts-dir dist --overwrite-dest",
     "start": "web-ext run --source-dir src --start-url https://www.linkedin.com/messaging/"
   },
   "devDependencies": {
+    "c8": "^10.1.3",
     "web-ext": "^10.9.0"
   }
 }

@@ -675,13 +675,19 @@ function bridge(opts) {
     document: { cookie: o.cookie == null ? 'bcookie="v=2"; JSESSIONID="ajax:123"; liap=true' : o.cookie },
     location: { origin: "https://www.linkedin.com", href: "https://www.linkedin.com/feed/", pathname: "/feed/" },
     performance: { getEntriesByType: () => o.entries || [] },
-    URL, console, setTimeout: () => 0, clearTimeout: () => {},
+    URL, console, clearTimeout: () => {},
+    // o.timers: collects [fn, ms] so a test can run them; otherwise timers never fire.
+    setTimeout: (fn, ms) => { if (o.timers) o.timers.push([fn, ms]); return 0; },
     fetch: async (url, init) => { log.fetch.push([url, init]); const r = await (o.fetch || (() => ({ text: "{}" })))(url, init); return response(Object.assign({ url }, r)); },
   };
   if (o.content) {
     sandbox.content = { fetch: async (url, init) => { log.page.push([url, init]); const r = await o.content(url, init); return response(Object.assign({ url }, r)); } };
     sandbox.cloneInto = (x) => JSON.parse(JSON.stringify(x));
     sandbox.window = sandbox;
+  }
+  if (o.observer) {
+    // Stands in for the browser's PerformanceObserver; o.observer.callback gets the bridge's handler.
+    sandbox.PerformanceObserver = class { constructor(cb) { o.observer.callback = cb; } observe(opts) { o.observer.options = opts; } };
   }
   if (o.browser) {
     sandbox.browser = {
@@ -690,7 +696,7 @@ function bridge(opts) {
     };
   }
   vm.createContext(sandbox);
-  for (let i = 0; i < (o.loads || 1); i++) vm.runInContext(BRIDGE, sandbox);
+  for (let i = 0; i < (o.loads || 1); i++) vm.runInContext(BRIDGE, sandbox, { filename: BASE + "bridge.js" });
   return { api: sandbox.__LIM_bridge, log, sandbox };
 }
 t("bridge: only LinkedIn API paths on the same site are accepted", () => {
@@ -811,6 +817,332 @@ t("bridge: finds LinkedIn's current query versions", async () => {
   assert.deepStrictEqual(x.log.fetch.map((f) => f[0]), ["https://static.licdn.com/aero-v1/sc/h/small", "https://static.licdn.com/aero-v1/sc/h/sdk"]);
   assert.strictEqual(x.log.fetch[0][1].credentials, "omit");
   same(x.log.stored.queryIds, found);
+});
+
+
+t("bridge: query versions the LinkedIn page uses are noted as it makes its requests", async () => {
+  const A = "a".repeat(32), B = "b".repeat(32);
+  const conv = "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations." + A + "&variables=(query:(predicateUnions:List()),count:20)";
+  const msgs = "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerMessages." + B + "&variables=(conversationUrn:urn%3Ali%3Amsg_conversation%3A1)";
+  // shortly after the tab loads: from the requests the page has made so far
+  const timers = [];
+  let x = bridge({ browser: true, timers, entries: [{ name: conv }] });
+  assert.deepStrictEqual(timers.map((tm) => tm[1]), [5000]);
+  await timers[0][0]();
+  await new Promise((r) => setImmediate(r));
+  same(x.log.stored.queryIds, { conversationsByCategory: "messengerConversations." + A });
+  assert.strictEqual(x.log.fetch.length, 0, "LinkedIn's scripts are only read when asked");
+  // later requests, as the page makes them; unrelated ones are ignored
+  const observer = {};
+  x = bridge({ browser: true, timers: [], observer });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(observer.options)), { type: "resource", buffered: false });
+  const fire = (names) => observer.callback({ getEntries: () => names.map((name) => ({ name })) });
+  const before = x.sandbox.setTimeout;
+  const pending = [];
+  x.sandbox.setTimeout = (fn, ms) => { pending.push([fn, ms]); return pending.length; };
+  fire(["https://static.licdn.com/aero-v1/sc/h/x.js"]);
+  assert.strictEqual(pending.length, 0, "nothing to note");
+  fire([msgs]);
+  assert.deepStrictEqual(pending.map((p) => p[1]), [500], "noted after a short wait");
+  await pending[0][0]();
+  await new Promise((r) => setImmediate(r));
+  same(x.log.stored.queryIds, { messages: "messengerMessages." + B });
+  x.sandbox.setTimeout = before;
+});
+t("bridge: very large LinkedIn scripts are read last; a blocked page fetch falls back", async () => {
+  const A = "a".repeat(32), B = "b".repeat(32);
+  const registry = 'x=F(!0,{kind:"query",id:"messengerConversations.' + A + '",typeName:"com.linkedin.d1fb",name:"find-conversations-by-category-v2"}),y=F(!0,{kind:"query",id:"messengerMessages.' + B + '",typeName:"com.linkedin.c38c",name:"sync-messages"})';
+  const BIG = "https://static.licdn.com/aero-v1/sc/h/big", SMALL = "https://static.licdn.com/aero-v1/sc/h/small";
+  let x = bridge({ browser: true, entries: [{ name: BIG }, { name: SMALL }, { name: BIG }],
+    fetch: (url) => (url === BIG ? { text: registry, headers: { "content-length": "7000000" } } : { text: "var a=1" }) });
+  const found = await x.log.listeners[0]({ kind: "li-discover" }, { id: "ext@id" });
+  same(found, { conversationsByCategory: "messengerConversations." + A, messages: "messengerMessages." + B });
+  assert.deepStrictEqual(x.log.fetch.map((f) => f[0]), [BIG, SMALL, BIG], "the large one is set aside, then read in full");
+  // the page's own fetch refuses LinkedIn's script host: the content script's fetch is used
+  x = bridge({ browser: true, entries: [{ name: SMALL }], content: (url) => { if (url.startsWith("https://static.licdn.com/")) throw new TypeError("blocked"); return { text: "{}" }; },
+    fetch: () => ({ text: registry }) });
+  same(await x.log.listeners[0]({ kind: "li-discover" }, { id: "ext@id" }), { conversationsByCategory: "messengerConversations." + A, messages: "messengerMessages." + B });
+  assert.deepStrictEqual([x.log.page.length, x.log.fetch.length, x.log.fetch[0][1].credentials], [1, 1, "omit"]);
+  // a script that fails to load is skipped
+  x = bridge({ browser: true, entries: [{ name: SMALL }, { name: BIG }], fetch: (url) => (url === SMALL ? { status: 404, text: "" } : { text: registry }) });
+  same(await x.log.listeners[0]({ kind: "li-discover" }, { id: "ext@id" }), { conversationsByCategory: "messengerConversations." + A, messages: "messengerMessages." + B });
+});
+
+// ---------------------------------------------------------------- finding the LinkedIn tab (env.js)
+const ENV = fs.readFileSync(BASE + "app/lib/env.js", "utf8");
+const APP = "moz-extension://x/app/app.html";
+const signedIn = (msg) => (msg.kind === "li-ping" ? { ok: true, signedIn: true, looksSignedIn: true } : msg.kind === "li-discover" ? { messages: "messengerMessages." + "c".repeat(32) } : { status: 200, text: "{}", kind: msg.kind });
+const signedOut = (msg) => (msg.kind === "li-ping" ? { ok: true, signedIn: false, looksSignedIn: false } : { status: 401, text: "" });
+// tabs: [{ id, url, status, discarded, active, bridge(msg), injectable(msg) }]. A tab without
+// `bridge` does not answer; one with `injectable` answers once the bridge has been added to it.
+function envWith(tabs, o) {
+  const opts = o || {};
+  const list = tabs.map((t) => Object.assign({ url: "https://www.linkedin.com/feed/", status: "complete", windowId: 1 }, t));
+  const log = { sent: [], injected: [], created: [], focused: [] };
+  const browser = {
+    runtime: { getURL: (p) => "moz-extension://x/" + p },
+    tabs: {
+      query: async (q) => list.filter((t) => !q || !q.url || /^https:\/\/www\.linkedin\.com\//.test(t.url)).map((t) => Object.assign({}, t)),
+      sendMessage: async (id, msg) => {
+        log.sent.push([id, msg.kind]);
+        const tab = list.find((t) => t.id === id);
+        if (!tab || !tab.bridge) throw new Error("Could not establish connection. Receiving end does not exist.");
+        return tab.bridge(msg);
+      },
+      executeScript: async (id, d) => {
+        log.injected.push([id, d.file]);
+        const tab = list.find((t) => t.id === id);
+        if (!tab || !tab.injectable) throw new Error("Missing host permission for the tab");
+        tab.bridge = tab.injectable;
+      },
+      create: async (c) => { const tab = Object.assign({ id: 50 + log.created.length, status: "loading", windowId: 1 }, c, opts.created || {}); log.created.push(tab); list.push(tab); return Object.assign({}, tab); },
+      get: async (id) => { const tab = list.find((t) => t.id === id); if (!tab) throw new Error("Invalid tab ID"); if (opts.onGet) opts.onGet(tab); return Object.assign({}, tab); },
+      getCurrent: async () => (opts.self ? Object.assign({}, opts.self) : undefined),
+      update: async (id) => { log.focused.push(id); },
+    },
+    windows: { update: async (id) => { log.focused.push("window " + id); } },
+    storage: { local: { name: "storage" }, onChanged: { addListener: () => {} } },
+  };
+  const sandbox = { browser, window: {}, setTimeout: (fn) => Promise.resolve().then(fn), Promise, URL };
+  vm.createContext(sandbox);
+  vm.runInContext(ENV, sandbox, { filename: BASE + "app/lib/env.js" });
+  return { env: sandbox.window.LIM.env, log, tabs: list };
+}
+const apiCalls = (log) => log.sent.filter((x) => x[1] === "li-api").map((x) => x[0]);
+t("env: the signed-in LinkedIn tab is chosen; unloaded tabs are skipped", async () => {
+  let x = envWith([{ id: 1, discarded: true, bridge: signedIn }, { id: 2, bridge: signedOut }, { id: 3, url: "https://www.linkedin.com/messaging/", bridge: signedIn }, { id: 4, url: "https://example.com/", bridge: signedIn }]);
+  let link = await x.env.connect();
+  assert.strictEqual(link.tab.id, 3);
+  assert.ok(!x.log.sent.some((s) => s[0] === 1 || s[0] === 4), "the unloaded tab and other sites are not asked");
+  // signed in to LinkedIn's site but the session cookie is gone: used only when nothing better answers
+  const half = (msg) => (msg.kind === "li-ping" ? { ok: true, signedIn: true, looksSignedIn: false } : null);
+  x = envWith([{ id: 1, bridge: half }, { id: 2, bridge: signedIn }]);
+  assert.strictEqual((await x.env.connect()).tab.id, 2);
+  x = envWith([{ id: 1, bridge: signedOut }]);
+  link = await x.env.connect();
+  assert.deepStrictEqual([link.tab.id, link.pong.signedIn], [1, false], "a signed-out tab is still reported, so the page can say so");
+  assert.strictEqual(await envWith([]).env.connect(), null);
+  assert.strictEqual(await envWith([{ id: 1 }]).env.connect(), null, "a tab whose bridge cannot be added does not count");
+  // the tab that answered last is asked first
+  x = envWith([{ id: 1, bridge: signedIn, active: true }, { id: 2, bridge: signedIn, url: "https://www.linkedin.com/messaging/" }]);
+  assert.strictEqual((await x.env.connect()).tab.id, 2, "a messaging tab is preferred");
+  x.tabs[0].url = "https://www.linkedin.com/messaging/thread/1/";
+  assert.strictEqual((await x.env.connect()).tab.id, 2, "and kept once it has answered");
+});
+t("env: a LinkedIn tab opened before the add-on gets the bridge when first needed", async () => {
+  const x = envWith([{ id: 7, injectable: signedIn }]);
+  const link = await x.env.connect();
+  assert.strictEqual(link.tab.id, 7);
+  assert.deepStrictEqual(x.log.injected, [[7, "/bridge.js"]]);
+  await x.env.connect();
+  assert.strictEqual(x.log.injected.length, 1, "added once");
+});
+t("env: a message is handed to the LinkedIn tab exactly once", async () => {
+  const send = { method: "POST", path: "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage", body: "{}" };
+  let x = envWith([{ id: 1, bridge: signedIn }, { id: 2, bridge: signedIn }]);
+  const r = await x.env.transport(send);
+  assert.deepStrictEqual([r.status, r.kind, apiCalls(x.log)], [200, "li-api", [1]]);
+  // the hand-over fails: not repeated on the other tab, and not marked as undelivered (it may have arrived)
+  let n = 0;
+  x = envWith([{ id: 1, bridge: (msg) => { if (msg.kind === "li-api") { n++; throw new Error("tab closed"); } return signedIn(msg); } }, { id: 2, bridge: signedIn }]);
+  const e = await x.env.transport(send).then(() => null, (err) => err);
+  assert.deepStrictEqual([!!e, !!(e && e.notDelivered), n, apiCalls(x.log)], [true, false, 1, [1]]);
+  // no LinkedIn tab: certainly not delivered, so it can be sent again later
+  x = envWith([{ id: 1 }]);
+  const e2 = await x.env.transport(send).then(() => null, (err) => err);
+  assert.deepStrictEqual([!!e2, e2 && e2.notDelivered, apiCalls(x.log)], [true, true, []]);
+  // through the client, that is "no LinkedIn tab", not "not confirmed"
+  const client = L.createClient(envWith([]).env.transport);
+  client.setMe(ME);
+  assert.strictEqual(await codeOf(client.sendMessage(CONV, "hi")), "no-tab");
+});
+t("env: reads go to the tab used last, and move on when it stops answering", async () => {
+  const x = envWith([{ id: 1, bridge: signedIn }, { id: 2, bridge: signedIn }]);
+  await x.env.transport({ path: "/voyager/api/me" });
+  const sentBefore = x.log.sent.length;
+  await x.env.transport({ path: "/voyager/api/me" });
+  assert.deepStrictEqual(x.log.sent.slice(sentBefore), [[1, "li-api"]], "no new search for a tab");
+  x.tabs.splice(0, 1);
+  const r = await x.env.transport({ path: "/voyager/api/me" });
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual(apiCalls(x.log).slice(-2), [1, 2]);
+  x.tabs.splice(0, 1);
+  assert.match(await x.env.transport({ path: "/voyager/api/me" }).then(() => "ok", (e) => e.message), /No LinkedIn tab/);
+});
+t("env: LinkedIn's query versions are asked of the tab; no tab or no answer gives null", async () => {
+  same(await envWith([{ id: 1, bridge: signedIn }]).env.discoverQueryIds(), { messages: "messengerMessages." + "c".repeat(32) });
+  assert.strictEqual(await envWith([]).env.discoverQueryIds(), null);
+  assert.strictEqual(await envWith([{ id: 1, bridge: (m) => { if (m.kind === "li-discover") throw new Error("gone"); return signedIn(m); } }]).env.discoverQueryIds(), null);
+});
+t("env: Open LinkedIn waits for the new tab to answer, and gives up if it is closed", async () => {
+  let x = envWith([], { onGet: (tab) => { tab.status = "complete"; tab.injectable = signedIn; } });
+  const tab = await x.env.openLinkedIn();
+  assert.deepStrictEqual([tab && tab.id, x.log.created[0].url, x.log.created[0].active], [50, "https://www.linkedin.com/messaging/", false]);
+  assert.strictEqual((await x.env.transport({ path: "/voyager/api/me" })).status, 200, "and is used from then on");
+  x = envWith([], { onGet: (t2) => { x.tabs.splice(x.tabs.indexOf(t2), 1); throw new Error("Invalid tab ID"); } });
+  assert.strictEqual(await x.env.openLinkedIn(), null);
+  x = envWith([], { onGet: () => {} });
+  assert.strictEqual(await x.env.openLinkedIn(), null, "still loading after 20 seconds");
+});
+t("env: another open Inbox Manager tab is found, never this one", async () => {
+  let x = envWith([{ id: 1, url: APP }, { id: 2, url: APP + "#x", windowId: 3 }], { self: { id: 1, url: APP } });
+  const other = await x.env.otherAppTab();
+  assert.strictEqual(other && other.id, 2);
+  await x.env.focusTab(other);
+  assert.deepStrictEqual(x.log.focused, [2, "window 3"]);
+  x = envWith([{ id: 1, url: APP + "?a" }], { self: { id: 1, url: APP } });
+  assert.strictEqual(await x.env.otherAppTab(), null);
+  x = envWith([{ id: 1, url: APP }]);
+  assert.strictEqual((await x.env.otherAppTab()).id, 1, "with no current tab, any copy counts");
+});
+
+// ---------------------------------------------------------------- DOM helpers (dom.js) on a small stand-in DOM
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.childNodes.push(c); return c; }
+  removeChild(c) { this.childNodes.splice(this.childNodes.indexOf(c), 1); c.parentNode = null; return c; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  get textContent() { return this.childNodes.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.childNodes.slice().forEach((c) => this.removeChild(c)); if (String(v) !== "") this.appendChild(new FakeText(String(v))); }
+}
+class FakeText extends FakeNode { constructor(t) { super(); this.data = t; this.nodeName = "#text"; } get textContent() { return this.data; } }
+class FakeElement extends FakeNode {
+  constructor(tag) { super(); this.nodeName = this.tagName = tag.toUpperCase(); this.attrs = {}; this.dataset = {}; this.style = {}; this.listeners = {}; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+}
+const domBox = { document: { createElement: (t) => new FakeElement(t), createTextNode: (t) => new FakeText(t) }, Node: FakeNode, window: { LIM: { query: Q } }, Date };
+vm.createContext(domBox);
+vm.runInContext(fs.readFileSync(BASE + "app/lib/dom.js", "utf8"), domBox, { filename: BASE + "app/lib/dom.js" });
+const DOM = domBox.window.LIM.dom;
+const shape = (el) => el.childNodes.map((c) => [c.nodeName, c.textContent]);
+t("dom: matches are marked as text, ignoring case and accents", () => {
+  const hl = (text, terms) => shape(DOM.highlightInto(DOM.h("span"), text, terms));
+  assert.deepStrictEqual(hl("Ana Ruiz", ["ruiz"]), [["#text", "Ana "], ["MARK", "Ruiz"]]);
+  assert.deepStrictEqual(hl("José García", ["jose", "GARCIA"]), [["MARK", "José"], ["#text", " "], ["MARK", "García"]]);
+  assert.deepStrictEqual(hl("budget review draft", ["budget re", "review"]), [["MARK", "budget review"], ["#text", " draft"]], "overlapping matches become one");
+  assert.deepStrictEqual(hl("ana and ana", ["ana"]), [["MARK", "ana"], ["#text", " and "], ["MARK", "ana"]]);
+  assert.deepStrictEqual(hl("😀 Ana", ["ana"]), [["#text", "😀 "], ["MARK", "Ana"]], "characters outside the basic plane keep their place");
+  assert.deepStrictEqual(hl('<b onmouseover="x">hi</b>', ["b"]).map((c) => c[0]).filter((n) => n !== "#text" && n !== "MARK"), [], "markup stays text");
+  assert.deepStrictEqual(hl("Ana", []), [["#text", "Ana"]]);
+  assert.deepStrictEqual(hl("Ana", ["zz", ""]), [["#text", "Ana"]]);
+  assert.deepStrictEqual(hl("", ["a"]), []);
+  // redrawing replaces what was there
+  const el = DOM.h("span", {}, "old");
+  DOM.highlightInto(el, "new text", ["new"]);
+  assert.deepStrictEqual(shape(el), [["MARK", "new"], ["#text", " text"]]);
+});
+t("dom: elements are built from plain values; nothing is parsed as markup", () => {
+  let clicked = 0;
+  const el = DOM.h("button", { class: "btn", text: "<i>Send</i>", dataset: { urn: "u1" }, style: { width: "3px" }, onclick: () => clicked++, title: 5, hidden: true, disabled: false, "aria-label": null });
+  assert.deepStrictEqual([el.className, el.textContent, el.dataset.urn, el.style.width, el.attrs.title, el.attrs.hidden, "disabled" in el.attrs, "aria-label" in el.attrs], ["btn", "<i>Send</i>", "u1", "3px", "5", "", false, false]);
+  el.listeners.click[0]();
+  assert.strictEqual(clicked, 1);
+  const list = DOM.h("ul", {}, [DOM.h("li", {}, "a"), null, false, [DOM.h("li", {}, 2)]], "tail");
+  assert.deepStrictEqual(shape(list), [["LI", "a"], ["LI", "2"], ["#text", "tail"]]);
+  const input = DOM.h("input", { value: "x", checked: 1 });
+  assert.deepStrictEqual([input.value, input.checked], ["x", true]);
+  assert.strictEqual(DOM.clear(list).childNodes.length, 0);
+});
+t("dom: avatars show initials, and a picture only when there is one", () => {
+  assert.deepStrictEqual(["Ana Ruiz", "Ana María de la Cruz", "madonna", "  ", "", null, "élodie durand"].map(DOM.initials), ["AR", "AC", "M", "?", "?", "?", "ÉD"]);
+  assert.strictEqual(DOM.initials("🚀 Ana Ruiz 🌱"), "AR", "emoji in a name are skipped");
+  assert.strictEqual(DOM.initials("🚀"), "?");
+  assert.strictEqual(DOM.initials("李 小龙"), "李小");
+  let a = DOM.avatar({ name: "Ana Ruiz" }, 40);
+  assert.deepStrictEqual([a.textContent, a.style.width, a.style.fontSize, a.childNodes.length], ["AR", "40px", "15px", 1]);
+  a = DOM.avatar({ name: "Ana Ruiz", photo: "https://media.licdn.com/x.jpg" });
+  const img = a.childNodes[1];
+  assert.deepStrictEqual([img.tagName, img.attrs.src, img.attrs.alt, img.attrs.referrerpolicy, a.style.width], ["IMG", "https://media.licdn.com/x.jpg", "", "no-referrer", "32px"]);
+  img.listeners.error[0]();
+  assert.deepStrictEqual(shape(a), [["#text", "AR"]], "a picture that fails to load leaves the initials");
+});
+t("dom: times read naturally", () => {
+  const now = new Date(2026, 11, 11, 15, 30).getTime();
+  const M = 60000, HR = 3600000, DAY = 86400000;
+  assert.deepStrictEqual([DOM.relTime(0, now), DOM.relTime(now - 30000, now), DOM.relTime(now + 90000, now), DOM.relTime(now - 5 * M, now), DOM.relTime(now - 59 * M, now)], ["", "now", "now", "5m", "59m"]);
+  const earlier = now - 3 * HR;
+  assert.strictEqual(DOM.relTime(earlier, now), new Date(earlier).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), "earlier today: the time");
+  const lastNight = new Date(2026, 11, 10, 23, 0).getTime();
+  assert.strictEqual(DOM.relTime(lastNight, now), new Date(lastNight).toLocaleDateString(undefined, { weekday: "short" }), "yesterday, even under 24 hours ago: the day");
+  assert.strictEqual(DOM.relTime(now - 3 * DAY, now), new Date(now - 3 * DAY).toLocaleDateString(undefined, { weekday: "short" }));
+  assert.strictEqual(DOM.relTime(now - 40 * DAY, now), new Date(now - 40 * DAY).toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+  assert.strictEqual(DOM.relTime(now - 400 * DAY, now), new Date(now - 400 * DAY).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }));
+  assert.strictEqual(DOM.fullTime(0), "");
+  assert.ok(DOM.fullTime(now).includes("2026"));
+});
+
+// ---------------------------------------------------------------- edge cases
+t("store: a stored account without an ID is ignored", async () => {
+  for (const me of [{}, { urn: 5 }, { urn: "" }, { first: "Sloan" }, "urn:li:fsd_profile:ME000"]) {
+    const d = await STORE.createStore(STORE.memoryArea({ me })).load();
+    assert.strictEqual(d.me, null, JSON.stringify(me));
+  }
+  const ok = { urn: ME, first: "Sloan", last: "H", publicId: "sloan" };
+  same((await STORE.createStore(STORE.memoryArea({ me: ok })).load()).me, ok);
+  // reading one key again after another part of the extension changed it
+  const area = STORE.memoryArea({ queryIds: { messages: "a" } });
+  const s = STORE.createStore(area);
+  await s.load();
+  await area.set({ queryIds: { messages: "b" } });
+  same(await s.reloadKey("queryIds"), { messages: "b" });
+  await area.set({ queryIds: null });
+  same(await s.reloadKey("queryIds"), { messages: "b" }, "a missing value leaves the last one");
+});
+t("store: a steady stream of changes still reaches the disk", async () => {
+  const writes = [];
+  const timers = [];
+  const realSet = global.setTimeout;
+  global.setTimeout = (fn, ms) => { timers.push(fn); return timers.length; };
+  try {
+    const s = STORE.createStore({ get: async () => ({}), set: async (o) => { writes.push(Object.keys(o)[0]); } });
+    await s.load();
+    s.save("notes", 500); s.save("notes", 500); s.save("notes", 500);
+    assert.strictEqual(timers.length, 1, "later changes do not push the write back");
+    await timers[0]();
+    s.save("notes", 500);
+    await s.save("notes");
+    assert.deepStrictEqual(writes, ["notes", "notes"], "an immediate save replaces the waiting one");
+  } finally {
+    global.setTimeout = realSet;
+  }
+});
+t("query: today, yesterday and what the bar says about dates", () => {
+  const now = new Date(2026, 11, 10, 15, 45).getTime();
+  const midnight = new Date(2026, 11, 10).getTime();
+  assert.deepStrictEqual([Q.parseDate("today", now), Q.parseDate("Yesterday", now), Q.parseDate("2w", now), Q.parseDate("3m", now), Q.parseDate("1y", now)], [midnight, midnight - 86400000, now - 14 * 86400000, now - 90 * 86400000, now - 365 * 86400000]);
+  const ctx = { now };
+  assert.match(Q.describe("since:today", 3, ctx).text, /^Latest activity on or after /);
+  assert.match(Q.describe("before:7d", 3, ctx).text, /^Latest activity before /);
+  assert.match(Q.describe("-since:7d", 3, ctx).text, /^Excludes: Latest activity on or after /);
+  assert.match(Q.describe('tag:"design review"', 3, ctx).text, /Tagged "design review"/);
+  assert.match(Q.describe("name:ana", 3, ctx).text, /Name contains "ana"/);
+  assert.strictEqual(Q.describe("is:unread", 3, ctx).text, "Has unread messages");
+  assert.strictEqual(Q.describe("hello  world", 6, ctx), null, "the caret is between words");
+  assert.strictEqual(Q.parse("tag:Weekly", { tags: ["weekly"] }).tokens[0].diag, undefined, "tags match without case");
+  assert.strictEqual(Q.parse("tag:nope", { tags: ["weekly"] }).tokens[0].diag.level, "warning");
+  assert.strictEqual(Q.parse("tag:nope", { tags: ["weekly"] }).clauses.length, 1, "a warning still filters");
+});
+t("batch: odd answers from the send function are still recorded", async () => {
+  const items = batch(3);
+  const before = Date.now();
+  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => { if (it.urn === "c1") throw "plain string"; if (it.urn === "c2") throw null; return undefined; } });
+  assert.deepStrictEqual(items.map((i) => [i.state, i.code]), [["sent", ""], ["failed", "error"], ["failed", "error"]]);
+  assert.ok(items[0].at >= before, "sent without a time from LinkedIn: now");
+  assert.deepStrictEqual([items[1].error, items[2].error], ["plain string", "null"]);
+  // with no pause given, the default pause is used
+  const waits = [];
+  await SEND.runBatch(batch(2), "hi", { sleep: async (ms) => { waits.push(ms); }, send: async () => ({ at: 1 }) });
+  assert.strictEqual(waits.reduce((a, b) => a + b, 0), SEND.GAP_MS);
+});
+t("send: message IDs are made the same way where crypto.randomUUID is missing", () => {
+  const box = { window: {}, crypto: { getRandomValues: (b) => { for (let i = 0; i < b.length; i++) b[i] = (i * 37 + 11) & 255; return b; } }, Uint8Array, Array, String, Number, JSON, Object, Math, Date, URL, encodeURIComponent, decodeURIComponent };
+  vm.createContext(box);
+  vm.runInContext(fs.readFileSync(BASE + "app/lib/linkedin.js", "utf8"), box, { filename: BASE + "app/lib/linkedin.js" });
+  const id = box.window.LIM.linkedin.newOriginToken();
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.strictEqual(L.trackingIdFor(id).length, 16);
 });
 
 (async () => {

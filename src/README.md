@@ -34,7 +34,7 @@ To update later, raise `version` in `manifest.json`, upload the new zip as a new
 2. Select the toolbar button (teal braces) to open the Inbox Manager in its own tab.
 3. Select **Sync**. The first sync reads Focused, Other, Archived and Message requests (change this under **More**).
 
-Message previews come with the sync. A full thread loads when you open a conversation, or all at once with **More → Download message text** (one thread every 1.5 seconds).
+Message previews come with the sync. A full thread loads when you open a conversation, or all at once with **More → Download message text** (one thread every 1.5 seconds, for the conversations that match the filter). If LinkedIn cannot return one thread, the download goes on with the rest and says how many it skipped; run it again to retry them.
 
 ### What a sync picks up
 
@@ -105,6 +105,7 @@ LinkedIn's User Agreement does not allow third-party tools that automate activit
 | `j` / `k` or arrows | Move through the list |
 | `Enter` or `o` | Open the conversation |
 | `x` | Select or clear the current row |
+| `Shift+x` | Select every row from the one you picked last |
 | `n` | New message |
 | `Ctrl+Enter` | Send the message you are writing |
 | `Esc` | Close suggestions or leave the filter; in the list, clear the selection, then close the details |

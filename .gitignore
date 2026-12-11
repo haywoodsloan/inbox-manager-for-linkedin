@@ -6,3 +6,4 @@ __pycache__/
 *.xpi
 .DS_Store
 Thumbs.db
+coverage/

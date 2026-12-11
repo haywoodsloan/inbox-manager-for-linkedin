@@ -46,11 +46,6 @@
     return fallback;
   }
 
-  async function findTab() {
-    const tabs = await candidates();
-    return tabs[0] || null;
-  }
-
   async function transport(req) {
     const msg = Object.assign({ kind: "li-api" }, req);
     if (req.method === "POST") {
@@ -111,7 +106,6 @@
     storageArea: browser.storage.local,
     transport,
     connect,
-    findTab,
     ping,
     openLinkedIn,
     discoverQueryIds,

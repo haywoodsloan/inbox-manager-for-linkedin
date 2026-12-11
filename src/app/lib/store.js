@@ -42,6 +42,8 @@
         // Ignore a stored value of the wrong shape instead of failing on it later.
         if (Array.isArray(fresh[k]) ? Array.isArray(v) : isPlain(v)) data[k] = v;
       }
+      // Your account is only known by its LinkedIn ID.
+      if (data.me && (typeof data.me.urn !== "string" || !data.me.urn)) data.me = null;
       data.prefs = Object.assign({}, DEFAULT_PREFS, data.prefs);
       if (!Array.isArray(data.prefs.syncFolders)) data.prefs.syncFolders = DEFAULT_PREFS.syncFolders.slice();
       if (!isPlain(data.sync.folders)) data.sync.folders = {};

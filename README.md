@@ -14,10 +14,11 @@ src/                The extension. Its contents are the package uploaded to Mozi
   app/              The Inbox Manager page (app.js) and its modules (lib/)
 test/
   query.test.js     Filter-language tests
-  unit.test.js      Client, sending, batch, storage and bridge tests (Node, no browser)
+  unit.test.js      Client, sending, batch, storage, tab-finding, DOM-helper and bridge tests (Node, no browser)
   ui.py             Browser tests: the real page and bridge against a fake LinkedIn
   fake-browser.js   Fake Firefox extension API and fake LinkedIn used by ui.py
   harness.html      Loads src/ with the fakes
+  coverage.js       Runs both kinds of tests and reports how much of src/ they reach
 ```
 
 ## Develop
@@ -28,12 +29,13 @@ Requirements: Node.js 18 or later. For the browser tests, Python 3 with Playwrig
 npm install          # web-ext, for linting, building and running
 npm test             # Node tests
 npm run test:ui      # browser tests; screenshots go to test/shots/
+npm run coverage     # both, plus a coverage report in coverage/index.html (-- --node: Node tests only)
 npm run lint         # Mozilla's add-on linter on src/
 npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`).
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `download`, `resend`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
 
 ## Release
 

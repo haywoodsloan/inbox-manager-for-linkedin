@@ -77,12 +77,12 @@
     return { text, map };
   }
 
+  // First letters of the first and last words that have one. Emoji in a name are skipped, and
+  // a letter outside the basic plane is kept whole.
   function initials(name) {
-    const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) return "?";
-    const first = parts[0][0] || "";
-    const last = parts.length > 1 ? parts[parts.length - 1][0] : "";
-    return (first + last).toUpperCase();
+    const letters = String(name || "").split(/\s+/).map((w) => (w.match(/[\p{L}\p{N}]/u) || [""])[0]).filter(Boolean);
+    if (!letters.length) return "?";
+    return (letters[0] + (letters.length > 1 ? letters[letters.length - 1] : "")).toUpperCase();
   }
 
   function avatar(person, size) {
