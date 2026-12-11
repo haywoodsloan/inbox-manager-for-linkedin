@@ -613,6 +613,8 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .add-name { font-weight: 620; white-space: nowrap; }
 .add-detail { color: var(--graphite); font-size: var(--small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add-empty { padding: 8px; color: var(--graphite); font-size: var(--small); }
+.add-kind { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--teal-wash); color: var(--teal-ink); font-size: var(--tiny); font-weight: 680; }
+.add-option.is-active .add-kind, .add-option:hover .add-kind { background: var(--panel); }
 .left-out ul { margin: 4px 0 0; padding-left: 18px; }
 .left-out li { margin: 2px 0; }
 .left-out a { color: var(--teal); font-weight: 600; }

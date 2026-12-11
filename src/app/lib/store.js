@@ -1,9 +1,9 @@
-// Local storage for everything the Inbox Manager keeps: synced conversations, downloaded
-// threads, your tags, notes and drafts, a log of messages sent from here, and preferences.
+// Local storage for everything the Inbox Manager keeps: synced conversations and connections,
+// downloaded threads, your tags, notes and drafts, a log of messages sent from here, and preferences.
 (function (LIM) {
   "use strict";
 
-  const KEYS = ["me", "conversations", "threads", "tags", "notes", "drafts", "sendLog", "sync", "prefs", "queryIds"];
+  const KEYS = ["me", "conversations", "connections", "threads", "tags", "notes", "drafts", "sendLog", "sync", "prefs", "queryIds"];
   const DEFAULT_PREFS = {
     sort: "activity-desc",
     syncFolders: ["focused", "other", "archived", "requests"],
@@ -14,6 +14,7 @@
     return {
       me: null,
       conversations: {},
+      connections: {},
       threads: {},
       tags: {},
       notes: {},
@@ -47,6 +48,7 @@
       data.prefs = Object.assign({}, DEFAULT_PREFS, data.prefs);
       if (!Array.isArray(data.prefs.syncFolders)) data.prefs.syncFolders = DEFAULT_PREFS.syncFolders.slice();
       if (!isPlain(data.sync.folders)) data.sync.folders = {};
+      if (data.sync.connections != null && !isPlain(data.sync.connections)) delete data.sync.connections;
       return data;
     }
 

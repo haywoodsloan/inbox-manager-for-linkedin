@@ -158,6 +158,10 @@
     { slug: "wen-li", urn: "urn:li:fsd_profile:ACoAAWEN_8", p: ["Wen", "Li", "Documentation Lead", "DISTANCE_3"], option: "PREMIUM_INMAIL" },
     { slug: "xavier-ng", urn: "urn:li:fsd_profile:ACoAAXAVI9", p: ["Xavier", "Ng", "Editor in Chief", "DISTANCE_3"], option: "PREMIUM_INMAIL", openProfile: true },
     { slug: "yara-said", urn: "urn:li:fsd_profile:ACoAAYARA10", p: ["Yara", "Said", "Developer Advocate", "DISTANCE_3"], option: "UPSELL" },
+    // Connections you have never messaged, found by name in the To box.
+    { slug: "anais-moreau", urn: "urn:li:fsd_profile:ACoAAANAIS11", p: ["Anaïs", "Moreau", "Localization Lead", "DISTANCE_1"] },
+    { slug: "felix-brandt", urn: "urn:li:fsd_profile:ACoAAFELIX12", p: ["Felix", "Brandt", "Information Architect", "DISTANCE_1"] },
+    { slug: "gita-rao", urn: "urn:li:fsd_profile:ACoAAGITA13", p: ["Gita", "Rao", "Docs Engineering Manager", "DISTANCE_1"] },
   ];
   function directory() {
     const list = people.map((p, i) => ({ slug: (p[0] + "-" + p[1]).toLowerCase(), urn: "urn:li:fsd_profile:P" + i, p }));
@@ -171,6 +175,33 @@
     c.messages = [msg(c, false, text || "Hello", Date.now())];
     return urnOf(c);
   };
+
+  // Your connections: everyone at DISTANCE_1, connected on different days (newest first in the
+  // list). ?connections=N adds N more, for a list that spans several pages.
+  li.connections = directory().filter((d) => d.p[3] === "DISTANCE_1").map((d, i) => ({ urn: d.urn, at: NOW - (i * 13 + 2) * D }));
+  for (let k = 0; k < Number(params.get("connections") || 0); k++) {
+    const urn = "urn:li:fsd_profile:ACoAACONN" + k;
+    strangers.push({ slug: "contact-" + k, urn, p: ["Contact", "Number " + k, "Writer", "DISTANCE_1"] });
+    li.connections.push({ urn, at: NOW - (400 + k) * D });
+  }
+  li.connect = (slug) => { const d = personBy(slug); d.p[3] = "DISTANCE_1"; li.connections.push({ urn: d.urn, at: Date.now() }); };
+  li.disconnect = (slug) => { const d = personBy(slug); d.p[3] = "DISTANCE_2"; li.connections = li.connections.filter((c) => c.urn !== d.urn); };
+  function connectionsResponse(u) {
+    const start = Number(u.searchParams.get("start")) || 0;
+    const count = Number(u.searchParams.get("count")) || 10;
+    const list = li.connections.slice().sort((a, b) => b.at - a.at).slice(start, start + count);
+    const id = (c) => "urn:li:fsd_connection:" + c.urn.split(":").pop();
+    return {
+      data: { entityUrn: "urn:li:collectionResponse:conn" + start, paging: { count, start, links: [] }, "*elements": list.map(id), $type: "com.linkedin.restli.common.CollectionResponse" },
+      included: list.flatMap((c) => {
+        const d = personBy(c.urn);
+        return [
+          { $type: "com.linkedin.voyager.dash.relationships.Connection", entityUrn: id(c), connectedMember: c.urn, "*connectedMemberResolutionResult": c.urn, createdAt: c.at },
+          { $type: "com.linkedin.voyager.dash.identity.profile.Profile", entityUrn: c.urn, firstName: d.p[0], lastName: d.p[1], headline: d.p[2], publicIdentifier: d.slug, memorialized: false, profilePicture: null },
+        ];
+      }),
+    };
+  }
 
   const lastOf = (c) => c.messages.slice().sort((a, b) => b.deliveredAt - a.deliveredAt)[0];
   const urnOf = (c) => "urn:li:msg_conversation:(" + c.owner + "," + c.id + ")";
@@ -387,6 +418,10 @@
       const nav = { existingConversationUrn: existing ? "urn:li:fsd_conversation:" + existing.id : null, paidInMail: type === "PREMIUM_INMAIL" && !d.openProfile, recipientUrns: [d.urn] };
       if (type === "MESSAGE_REQUEST" && d.ctx) nav.messageRequestContextUrn = d.ctx;
       return reply({ json: { data: { composeOptionType: type, composeNavigationContext: nav }, included: [] } });
+    }
+    if (u.pathname === "/voyager/api/relationships/dash/connections" && u.searchParams.get("q") === "search") {
+      if (headers.accept !== "application/vnd.linkedin.normalized+json+2.1") return reply({ status: 406, json: {} });
+      return reply({ json: connectionsResponse(u) });
     }
     if (u.pathname === "/voyager/api/voyagerMessagingDashCredits") {
       return reply({ json: { data: { entityUrn: "urn:li:fsd_credits:singleton", inMail: li.credits, $type: "com.linkedin.voyager.dash.messaging.Credits" }, included: [] } });

@@ -619,6 +619,100 @@ def run(pw):
         check("no console errors (new message)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ connections in the To box
+    def connections():
+        pg = page("?connections=60", gap=300)
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.classList.contains('is-new') ? ' [new]' : '') + (li.classList.contains('is-pending') ? ' [pending]' : ''))")
+        def settled(timeout=30000):
+            pg.wait_for_function("!document.querySelector('.rcpt.is-pending')", timeout=timeout); time.sleep(0.15)
+        def options(): return pg.evaluate("[...document.querySelectorAll('.add-option')].map(li => li.querySelector('.add-name').firstChild.textContent + (li.classList.contains('is-connection') ? ' [connection]' : ''))")
+        def typed(text):
+            pg.fill(".add-input", ""); pg.keyboard.type(text); time.sleep(0.2)
+        conn_reqs = lambda: pg.evaluate("__li.log.filter(e => /relationships\\/dash\\/connections/.test(e.path)).map(e => e.path)")
+        stored = lambda: pg.evaluate("Object.values(LIM.app._data.connections).map(c => c.name)")
+        lookups = lambda: pg.evaluate("__li.log.filter(e => /identity\\/dash\\/profiles/.test(e.path)).length")
+        composes = lambda: pg.evaluate("__li.log.filter(e => /ComposeOptions/.test(e.path)).length")
+        total = pg.evaluate("__li.connections.length")
+        reqs = conn_reqs()
+        check("the first sync stores every connection, across pages", len(stored()) == total and total > 80 and "Anaïs Moreau" in stored(), [len(stored()), total])
+        check("connections are read the way LinkedIn's My Network page lists them", [r.split("start=")[1] for r in reqs] == ["0", "40", "80", str(total)] and all("q=search&sortType=RECENTLY_ADDED" in r for r in reqs), reqs)
+        # suggestions
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        pg.keyboard.type("ana"); time.sleep(0.2)
+        opts = options()
+        check("typing a name suggests conversations and connections", opts[:1] == ["Ana Ruiz"] and "Anaïs Moreau [connection]" in opts, opts)
+        check("a connection with a stored conversation is offered once, as the conversation", "Ana Ruiz [connection]" not in opts and opts.count("Ana Ruiz") == 1, opts)
+        check("a connection shows its headline", "Localization Lead" in pg.inner_text(".add-options"), pg.inner_text(".add-options")[:200])
+        pg.screenshot(path=OUT + "/17-connections.png")
+        typed("moreau anai")
+        check("accents and word order do not matter", options() == ["Anaïs Moreau [connection]"], options())
+        n_lookups, n_compose = lookups(), composes()
+        pg.evaluate("(() => { __li.delay = 400; })()")
+        pg.keyboard.press("Enter"); time.sleep(0.2)
+        pend = chips()
+        pg.evaluate("(() => { __li.delay = 25; })()")
+        check("a picked connection shows as being checked, by name", pend == ["Looking up Anaïs Moreau [pending]"], pend)
+        settled()
+        check("a connection without a conversation is added as new", chips() == ["Anaïs Moreau [new]"] and pg.input_value(".add-input") == "", chips())
+        check("only LinkedIn's message option is asked, not the profile", lookups() == n_lookups and composes() == n_compose + 1, [lookups() - n_lookups, composes() - n_compose])
+        typed("felix")
+        pg.locator(".add-option").first.dispatch_event("mousedown"); settled()
+        check("a connection can be picked with the mouse", chips() == ["Anaïs Moreau [new]", "Felix Brandt [new]"], chips())
+        typed("fel")
+        check("someone in the list is not suggested again", options() == [] and "No conversation or connection matches" in pg.inner_text(".add-options"), options())
+        typed("number 5")
+        check("at most 8 suggestions", len(options()) == 8 and all(o.endswith("[connection]") for o in options()), options())
+        pg.fill(".add-input", "")
+        # send to both
+        pg.click(".dlg-text"); pg.keyboard.type("Hello from the Inbox Manager.")
+        n0 = len(posts(pg))
+        pg.click(".dlg-foot .btn-primary"); finished(pg)
+        p = posts(pg)[n0:]
+        check("each connection gets a first message", [x["body"].get("hostRecipientUrns") for x in p] == [["urn:li:fsd_profile:ACoAAANAIS11"], ["urn:li:fsd_profile:ACoAAFELIX12"]] and pg.evaluate("__li.sendProblems") == [], [x["body"].get("hostRecipientUrns") for x in p])
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        typed("anai")
+        check("once there is a conversation, it is offered instead of the connection", options() == ["Anaïs Moreau"], options())
+        pg.keyboard.press("Escape"); time.sleep(0.1); pg.keyboard.press("Escape"); time.sleep(0.2)
+        # a new connection is picked up by the next sync, which reads only the first page
+        pg.evaluate("(() => { __li.connect('victor-hale'); __li.log.length = 0; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        check("a sync reads only the newest connections", [r.split("start=")[1] for r in conn_reqs()] == ["0"] and "Victor Hale" in stored(), conn_reqs())
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        typed("victor")
+        check("and the new connection is suggested", options() == ["Victor Hale [connection]"], options())
+        pg.keyboard.press("Enter"); settled()
+        check("as a new conversation", chips() == ["Victor Hale [new]"], chips())
+        pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.2)
+        # full resync drops people you are no longer connected with
+        pg.evaluate("__li.disconnect('gita-rao')")
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
+        check("full resync drops someone no longer connected", "Gita Rao" not in stored() and len(stored()) == total, len(stored()))
+        # an empty list where there were connections is not trusted
+        pg.evaluate("(() => { __li.hook = e => /relationships\\/dash\\/connections/.test(e.path) ? {json: {data: {'*elements': [], paging: {}}, included: []}} : null; })()")
+        pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
+        check("an empty connections list does not wipe the stored ones", len(stored()) == total, len(stored()))
+        # LinkedIn cannot list connections: the sync still works, and the To box says why
+        pg.evaluate("(() => { __li.hook = e => /relationships\\/dash\\/connections/.test(e.path) ? {status: 404} : null; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        check("a connections error does not fail the sync", banner(pg) == "" and pg.evaluate(SYNCED), banner(pg))
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        typed("zzzz")
+        check("the To box says connections were not read", "did not list your connections" in pg.inner_text(".add-options"), pg.inner_text(".add-options"))
+        typed("victor")
+        check("stored connections are still suggested", options() == ["Victor Hale [connection]"], options())
+        # connections never read yet: the To box says they come with the next sync
+        pg.evaluate("(() => { LIM.app._state.connectionsError = ''; delete LIM.app._data.sync.connections; })()")
+        typed("zzzz")
+        check("before connections are read, the To box says when they will be", "added with the next sync" in pg.inner_text(".add-options"), pg.inner_text(".add-options"))
+        pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.2)
+        pg.evaluate("(() => { __li.hook = e => /relationships\\/dash\\/connections/.test(e.path) ? {status: 429} : null; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        check("a rate limit while reading connections is shown like any other", "limiting requests" in banner(pg), banner(pg))
+        pg.evaluate("__li.hook = null")
+        check("no console errors (connections)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     # ------------------------------------------------------------------ message requests to people who are not connections
     def requests():
         pg = page(gap=300)
@@ -1149,7 +1243,7 @@ def run(pw):
         check("no console errors (files and groups)", not pg.errs, pg.errs[:5])
         done(pg)
 
-    scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("requests", requests), ("inmail", inmail),
+    scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
                  ("keyboard", keyboard), ("download", download), ("resend", resend), ("attach", attach)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue

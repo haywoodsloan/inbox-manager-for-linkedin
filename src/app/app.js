@@ -68,6 +68,7 @@
     sendState: {},
     files: {},    // files attached in the reply box, by conversation; kept in memory only
     batch: null,
+    connectionsError: "", // why the last sync could not read your connections
     lastListRender: 0,
   };
 
@@ -251,7 +252,7 @@
       h("span", { class: "menu-label", text: label }), h("span", { class: "menu-desc", text: desc }));
     panel.append(
       item("Sync new activity", "Reads conversations that changed since the last sync.", () => sync("new")),
-      item("Full resync", "Reads every conversation in the folders below again. Picks up old conversations you archived or deleted on LinkedIn.", () => sync("full")),
+      item("Full resync", "Reads every conversation in the folders below, and your connections, again. Picks up old conversations you archived or deleted on LinkedIn, and people you are no longer connected with.", () => sync("full")),
       item("Download message text", "Fetches each thread so search covers whole conversations. One request every 1.5 seconds.", () => downloadThreads()),
       h("div", { class: "menu-sep" }),
       h("div", { class: "menu-head", text: "Folders to sync" }));
@@ -1161,15 +1162,65 @@
     return Object.values(D.conversations).find((c) => !c.group && c.participants.length === 1 && c.participants[0].urn === profileUrn) || null;
   }
 
-  // Conversations whose name matches every word typed, best matches first.
-  function matchConversations(text) {
+  // Names of connections in the form the To box compares, kept while the name stays the same.
+  const connNames = new Map();
+  function connName(c) {
+    const hit = connNames.get(c.urn);
+    if (hit && hit.name === c.name) return hit.norm;
+    const norm = Q.norm(c.name);
+    connNames.set(c.urn, { name: c.name, norm });
+    return norm;
+  }
+
+  // Stored conversations and connections whose name matches every word typed, best matches
+  // first: names that start with the first word, then conversations (latest activity first),
+  // then connections (most recently connected first). A connection you have a stored
+  // one-to-one conversation with is offered as that conversation.
+  function matchPeople(text) {
     const words = Q.norm(text).split(/\s+/).filter(Boolean);
     if (!words.length) return [];
-    const taken = new Set(S.batch.items.map((it) => it.urn));
-    return Object.values(D.conversations)
-      .filter((c) => !taken.has(c.urn) && words.every((w) => view(c).names.includes(w)))
-      .sort((x, y) => (view(y).names.startsWith(words[0]) - view(x).names.startsWith(words[0])) || y.lastActivityAt - x.lastActivityAt)
-      .slice(0, 6);
+    const b = S.batch;
+    const taken = new Set();
+    for (const it of b.items) {
+      if (it.recipientUrn) taken.add(it.recipientUrn);
+      if (it.urn) taken.add(it.urn);
+    }
+    b.pending.forEach((id) => taken.add(id));
+    const withConversation = new Set();
+    const convs = [];
+    for (const c of Object.values(D.conversations)) {
+      if (!c.group && c.participants.length === 1) withConversation.add(c.participants[0].urn);
+      if (taken.has(c.urn)) continue;
+      const names = view(c).names;
+      if (words.every((w) => names.includes(w))) convs.push({ conv: c, starts: names.startsWith(words[0]), at: c.lastActivityAt });
+    }
+    // Someone in the list through their conversation is not offered again as a connection.
+    for (const it of b.items) {
+      const c = it.urn && D.conversations[it.urn];
+      if (c && !c.group && c.participants.length === 1) taken.add(c.participants[0].urn);
+    }
+    const people = [];
+    for (const p of Object.values(D.connections)) {
+      if (!p || taken.has(p.urn) || withConversation.has(p.urn)) continue;
+      const names = connName(p);
+      if (words.every((w) => names.includes(w))) people.push({ person: p, starts: names.startsWith(words[0]), at: p.connectedAt || 0 });
+    }
+    const rank = (x, y) => (y.starts - x.starts) || y.at - x.at;
+    convs.sort(rank);
+    people.sort(rank);
+    // Names that start with what was typed come first, whichever kind they are.
+    return convs.filter((o) => o.starts).concat(people.filter((o) => o.starts), convs.filter((o) => !o.starts), people.filter((o) => !o.starts))
+      .slice(0, 8)
+      .map((o) => (o.conv ? { conv: o.conv } : { person: o.person }));
+  }
+
+  // What the To box says when nothing matches: how to add someone else, and why connections are
+  // missing when they are.
+  function noMatchText() {
+    let s = "No conversation or connection matches. Paste the person's LinkedIn profile link to look them up.";
+    if (S.connectionsError) s += " " + S.connectionsError;
+    else if (!(D.sync.connections && D.sync.connections.lastSyncAt)) s += " Your connections are added with the next sync.";
+    return s;
   }
 
   function renderAddOptions() {
@@ -1186,16 +1237,23 @@
         h("span", { class: "add-name", text: links.length === 1 ? "Look up this profile" : "Look up these " + links.length + " profiles" }),
         h("span", { class: "add-detail", text: "Press Enter" })));
     } else {
-      b.addOptions = matchConversations(text).map((conv) => ({ conv }));
+      b.addOptions = matchPeople(text);
       b.addIndex = Math.min(b.addIndex, Math.max(0, b.addOptions.length - 1));
       b.addOptions.forEach((o, i) => {
+        const attrs = { class: "add-option" + (o.person ? " is-connection" : "") + (i === b.addIndex ? " is-active" : ""), role: "option", "aria-selected": i === b.addIndex ? "true" : "false", onmousedown: (ev) => { ev.preventDefault(); pickAddOption(i); } };
+        if (o.person) {
+          sd.addList.append(h("li", Object.assign(attrs, { title: "One of your connections. You have no conversation with them stored here." }),
+            h("span", { class: "add-name" }, o.person.name, h("span", { class: "add-kind", text: "Connection" })),
+            h("span", { class: "add-detail", text: o.person.headline || "" })));
+          return;
+        }
         const v = view(o.conv);
-        sd.addList.append(h("li", { class: "add-option" + (i === b.addIndex ? " is-active" : ""), role: "option", "aria-selected": i === b.addIndex ? "true" : "false", onmousedown: (ev) => { ev.preventDefault(); pickAddOption(i); } },
+        sd.addList.append(h("li", attrs,
           h("span", { class: "add-name", text: v.displayName }),
           h("span", { class: "add-detail", text: o.conv.group ? o.conv.participants.length + 1 + " people" : (v.primary && v.primary.headline) || "" })));
       });
       if (!b.addOptions.length && text.trim().length >= 2) {
-        sd.addList.append(h("li", { class: "add-empty", role: "presentation", text: "No stored conversation matches. Paste the person's LinkedIn profile link to look them up." }));
+        sd.addList.append(h("li", { class: "add-empty", role: "presentation", text: noMatchText() }));
       }
     }
     sd.addList.hidden = !sd.addList.firstChild || document.activeElement !== sd.add;
@@ -1208,6 +1266,7 @@
     els.sd.add.value = "";
     b.note = "";
     if (o.links) addLinks(o.links);
+    else if (o.person) addLinks([o.person.urn]);
     else { addConversation(o.conv); renderSendDialog(); }
     renderAddOptions();
     els.sd.add.focus();
@@ -1224,16 +1283,20 @@
     if (ev.key === "Backspace" && !els.sd.add.value && b.items.length && !b.pending.length) { b.items.pop(); renderSendDialog(); }
   }
 
-  // Looks up pasted profile links one at a time and adds each person the Inbox Manager can message:
-  // someone you already have a conversation with, a connection, someone you share a company or
-  // group with (a message request), or someone LinkedIn offers InMail for.
+  // Looks up people one at a time and adds each one the Inbox Manager can message: someone you
+  // already have a conversation with, a connection, someone you share a company or group with (a
+  // message request), or someone LinkedIn offers InMail for. ids: the names or IDs from pasted
+  // profile links, or the IDs of connections picked in the To box (LinkedIn is asked only how a
+  // message to them would go).
   async function addLinks(ids) {
     const b = S.batch;
     if (!b || b.phase !== "compose") return;
     const room = Math.max(0, SEND.MAX_BATCH - b.items.length - b.pending.length);
     const take = ids.filter((id) => !b.pending.includes(id)).slice(0, room);
     const skipped = ids.length - take.length;
-    b.note = skipped > 0 ? skipped + (skipped === 1 ? " link was" : " links were") + " not looked up: a batch holds up to " + SEND.MAX_BATCH + " conversations." : "";
+    const picked = ids.length === 1 && L.PROFILE_URN.test(ids[0]) && D.connections[ids[0]];
+    b.note = !skipped ? ""
+      : (picked ? picked.name + " was not added" : skipped + (skipped === 1 ? " link was" : " links were") + " not looked up") + ": a batch holds up to " + SEND.MAX_BATCH + " conversations.";
     b.error = "";
     const idle = !b.pending.length;
     b.pending.push(...take);
@@ -1244,7 +1307,8 @@
       while (b.pending.length && S.batch === b && b.phase === "compose") {
         const id = b.pending[0];
         try {
-          const r = await client.resolveRecipient(id);
+          const known = L.PROFILE_URN.test(id) ? D.connections[id] : null;
+          const r = known ? await client.resolveMember(known) : await client.resolveRecipient(id);
           if (S.batch !== b) return;
           const person = { urn: r.urn, first: r.first, last: r.last, name: r.name, headline: r.headline, distance: null, profileUrl: r.profileUrl, photo: null };
           const local = (r.conversationUrn && D.conversations[r.conversationUrn]) || conversationWith(r.urn);
@@ -1355,7 +1419,10 @@
           h("span", { class: "rcpt-name", text: it.name }),
           it.isNew ? h("span", { class: "rcpt-tag", text: it.isRequest ? "request" : it.isInmail ? (it.free ? "free InMail" : "InMail") : "new" }) : null,
           h("button", { class: "chip-x", type: "button", "aria-label": "Remove " + it.name, onclick: () => { b.items = b.items.filter((x) => x !== it); renderSendDialog(); } }, icon("close")))));
-        b.pending.forEach((id) => el.append(h("li", { class: "rcpt is-pending" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "rcpt-name", text: "Looking up " + (id.length > 28 ? id.slice(0, 27) + "…" : id) }))));
+        b.pending.forEach((id) => {
+          const label = (L.PROFILE_URN.test(id) && D.connections[id] && D.connections[id].name) || id;
+          el.append(h("li", { class: "rcpt is-pending" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "rcpt-name", text: "Looking up " + (label.length > 28 ? label.slice(0, 27) + "…" : label) })));
+        });
       });
       sd.rcpts.hidden = !n && !b.pending.length;
       sd.addNote.textContent = b.note || "";
@@ -1662,6 +1729,7 @@
       D.sync.lastSyncAt = Date.now();
       await store.save("conversations");
       await store.save("sync");
+      if (!S.stopRequested) await syncConnections(mode);
       await resolveUnknownStatus();
       await store.flush();
     } catch (e) {
@@ -1673,6 +1741,46 @@
       refresh({ keepFocus: true });
       if (S.batch) renderSendDialog();
     }
+  }
+
+  // Reads your connections, so the To box can suggest them. A sync reads the ones added since the
+  // last sync; the first sync and a full resync read them all, and drop anyone no longer connected.
+  // If LinkedIn cannot list them, the sync goes on and the To box says why.
+  async function syncConnections(mode) {
+    const prev = D.sync.connections || {};
+    const all = mode === "full" || !prev.lastSyncAt;
+    const startedAt = Date.now();
+    const seen = new Set();
+    S.connectionsError = "";
+    S.progress = "Syncing connections";
+    renderStatus();
+    let res;
+    try {
+      res = await client.walkConnections({
+        stopBefore: all ? 0 : prev.lastSyncAt - OVERLAP_MS,
+        shouldStop: () => S.stopRequested,
+        onPage: (list, info) => {
+          for (const c of list) { D.connections[c.urn] = c; seen.add(c.urn); }
+          S.progress = "Syncing connections: " + info.total + " read";
+          renderStatus();
+          store.save("connections", 5000);
+        },
+      });
+    } catch (e) {
+      if (STOPS_READING.includes(e.code)) throw e;
+      S.connectionsError = e.code === "connections-changed" ? e.message : "LinkedIn did not list your connections at the last sync, so only conversations are suggested. Sync again to retry.";
+      await store.save("connections");
+      return;
+    }
+    if (res.stopped) { await store.save("connections"); return; }
+    // An empty list where several connections were stored is more likely a hiccup than the truth.
+    const stored = Object.keys(D.connections);
+    if (all && res.ended && (res.total || stored.length < 3)) {
+      for (const urn of stored) if (!seen.has(urn)) delete D.connections[urn];
+    }
+    D.sync.connections = { lastSyncAt: startedAt, count: Object.keys(D.connections).length };
+    await store.save("connections");
+    await store.save("sync");
   }
 
   // Removes stored conversations that LinkedIn no longer lists. Only looks at the part of each
@@ -1760,13 +1868,14 @@
     hideError();
     D.me = me;
     D.conversations = {};
+    D.connections = {};
     D.threads = {};
     D.drafts = {};
     D.sync = { lastSyncAt: 0, folders: {} };
     S.selected.clear();
     S.active = null;
     invalidate();
-    await Promise.all(["me", "conversations", "threads", "drafts", "sync"].map((k) => store.save(k)));
+    await Promise.all(["me", "conversations", "connections", "threads", "drafts", "sync"].map((k) => store.save(k)));
     refresh();
     sync("new");
   }

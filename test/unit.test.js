@@ -428,6 +428,101 @@ t("people: a pasted link is looked up and classified", async () => {
   for (const bad of ["", "  ", null, "a/b", "x?y=1", "a b", "x".repeat(201)]) assert.strictEqual(await codeOf(x.c.resolveRecipient(bad)), "not-found", String(bad).slice(0, 12));
   assert.strictEqual(x.calls.length, 0);
 });
+// ---------------------------------------------------------------- your connections, for the To box
+const CONN_PATH = (start) => "/voyager/api/relationships/dash/connections?decorationId=com.linkedin.voyager.dash.deco.web.mynetwork.ConnectionListWithProfile-16&count=40&q=search&sortType=RECENTLY_ADDED&start=" + start;
+// LinkedIn's answer for a page of connections: [id, first, last, connected at] each.
+const connRes = (rows, extra) => ({ status: 200, text: JSON.stringify({
+  data: { entityUrn: "x", paging: { count: 40, start: 0, links: [] }, "*elements": rows.map((r) => "urn:li:fsd_connection:" + r[0]), $type: "com.linkedin.restli.common.CollectionResponse" },
+  included: rows.flatMap((r) => [
+    { $type: "com.linkedin.voyager.dash.relationships.Connection", entityUrn: "urn:li:fsd_connection:" + r[0], connectedMember: "urn:li:fsd_profile:" + r[0], "*connectedMemberResolutionResult": "urn:li:fsd_profile:" + r[0], createdAt: r[3] },
+    { $type: "com.linkedin.voyager.dash.identity.profile.Profile", entityUrn: "urn:li:fsd_profile:" + r[0], firstName: r[1], lastName: r[2], headline: "Writer " + r[0], publicIdentifier: r[0].toLowerCase(), memorialized: false },
+  ]).concat(extra || []),
+}) });
+t("connections: one connection as stored here", () => {
+  const conn = (urn, at) => ({ connectedMember: urn, createdAt: at });
+  assert.deepStrictEqual(L.normConnection(conn("urn:li:fsd_profile:A1", 5), { firstName: "Ana", lastName: "Ruiz", headline: "Writer", publicIdentifier: "ana-ruiz" }),
+    { urn: "urn:li:fsd_profile:A1", first: "Ana", last: "Ruiz", name: "Ana Ruiz", headline: "Writer", profileUrl: "https://www.linkedin.com/in/ana-ruiz", connectedAt: 5 });
+  // the older { text } form of names works too; a missing profile still gives a usable entry
+  assert.strictEqual(L.normConnection(conn("urn:li:fsd_profile:A1"), { firstName: { text: "José" }, lastName: { text: "García" } }).name, "José García");
+  assert.deepStrictEqual(L.normConnection(conn("urn:li:fsd_profile:A1"), null), { urn: "urn:li:fsd_profile:A1", first: "", last: "", name: "LinkedIn member", headline: "", profileUrl: null, connectedAt: 0 });
+  // a profile name that is not a plain /in/ name is kept inside the link
+  assert.strictEqual(L.normConnection(conn("urn:li:fsd_profile:A1"), { publicIdentifier: "../../x?y=1" }).profileUrl, "https://www.linkedin.com/in/..%2F..%2Fx%3Fy%3D1");
+  for (const bad of [null, {}, conn(""), conn("urn:li:fsd_company:1"), conn("urn:li:fsd_profile:A B"), conn({ x: 1 })]) assert.strictEqual(L.normConnection(bad, {}), null, JSON.stringify(bad));
+  assert.strictEqual(L.normConnection(conn("urn:li:fsd_profile:A1"), { memorialized: true, firstName: "In", lastName: "Memoriam" }), null, "a memorialized profile cannot be messaged");
+});
+t("connections: a page is read the way the My Network page lists them", async () => {
+  const x = clientWith(() => connRes([["A1", "Ana", "Ruiz", 30], ["ME000", "Sloan", "Haywood", 20], ["B2", "Bo", "Chen", 10]], [{ $type: "com.linkedin.voyager.dash.relationships.Connection", entityUrn: "urn:li:fsd_connection:ORPHAN" }]));
+  const p = await x.c.listConnectionsPage();
+  assert.deepStrictEqual(x.calls.map((c) => [c.path, c.method, c.accept]), [[CONN_PATH(0), undefined, "application/vnd.linkedin.normalized+json+2.1"]]);
+  assert.deepStrictEqual([p.received, p.connections.map((c) => c.name)], [3, ["Ana Ruiz", "Bo Chen"]], "your own profile is never a connection");
+  await x.c.listConnectionsPage({ start: 80, count: 1000 });
+  assert.ok(x.calls[1].path.endsWith("&count=100&q=search&sortType=RECENTLY_ADDED&start=80"), x.calls[1].path);
+  // an answer of another shape: a clear error that does not stop a sync
+  for (const res of [{ status: 200, text: "{}" }, { status: 200, text: JSON.stringify({ data: { elements: [] } }) }]) {
+    const e = await clientWith(() => res).c.listConnectionsPage().catch((err) => err);
+    assert.strictEqual(e.code, "connections-changed");
+    assert.ok(/To box/.test(e.message), e.message);
+  }
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 404, text: "{}" })).c.listConnectionsPage()), "http");
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 429, text: "" })).c.listConnectionsPage()), "rate-limited");
+  const noMe = L.createClient(async () => connRes([]));
+  assert.strictEqual(await codeOf(noMe.listConnectionsPage()), "no-me");
+});
+t("connections: the walk pages to the end, or stops at the last sync", async () => {
+  const all = Array.from({ length: 95 }, (_, i) => ["P" + i, "Person", "N" + i, 1000 - i]);
+  const lister = (list) => (req) => { const start = Number(req.path.split("start=")[1]); return connRes(list.slice(start, start + 40)); };
+  let x = clientWith(lister(all));
+  const pages = [];
+  let r = await x.c.walkConnections({ delayMs: 0, onPage: (list, info) => pages.push([list.length, info.total]) });
+  assert.deepStrictEqual([r.ended, r.total, r.pages, r.stopped], [true, 95, 4, false]);
+  assert.deepStrictEqual(pages, [[40, 40], [40, 80], [15, 95], [0, 95]]);
+  assert.deepStrictEqual(x.calls.map((c) => Number(c.path.split("start=")[1])), [0, 40, 80, 95]);
+  // a sync: stops on the page that reaches a connection older than the last sync
+  x = clientWith(lister(all));
+  r = await x.c.walkConnections({ delayMs: 0, stopBefore: 1000 - 50 });
+  assert.deepStrictEqual([r.ended, r.pages, r.total], [false, 2, 80]);
+  // LinkedIn sends the same page again and again: stop, without calling it the end
+  x = clientWith(() => connRes(all.slice(0, 40)));
+  r = await x.c.walkConnections({ delayMs: 0 });
+  assert.deepStrictEqual([r.ended, r.pages, r.total], [false, 2, 40]);
+  // LinkedIn returns fewer than asked for: keep going until it returns none
+  x = clientWith((req) => { const start = Number(req.path.split("start=")[1]); return connRes(all.slice(start, Math.min(start + 10, 25))); });
+  r = await x.c.walkConnections({ delayMs: 0 });
+  assert.deepStrictEqual([r.ended, r.total, x.calls.map((c) => Number(c.path.split("start=")[1]))], [true, 25, [0, 10, 20, 25]]);
+  // entries left out (memorialized) still move the walk on
+  x = clientWith((req) => (req.path.endsWith("start=0") ? { status: 200, text: JSON.stringify({ data: { "*elements": ["urn:li:fsd_connection:M"] }, included: [{ entityUrn: "urn:li:fsd_connection:M", connectedMember: "urn:li:fsd_profile:M", createdAt: 1 }, { entityUrn: "urn:li:fsd_profile:M", memorialized: true }] }) } : connRes([])));
+  r = await x.c.walkConnections({ delayMs: 0 });
+  assert.deepStrictEqual([r.ended, r.total, x.calls.length], [true, 0, 2]);
+  // Stop
+  let n = 0;
+  x = clientWith(lister(all));
+  r = await x.c.walkConnections({ delayMs: 0, shouldStop: () => n++ >= 1 });
+  assert.deepStrictEqual([r.stopped, r.ended, r.pages], [true, false, 1]);
+});
+t("connections: a connection picked in the To box is checked with LinkedIn's message option only", async () => {
+  const ANA = { urn: "urn:li:fsd_profile:A1", first: "Ana", last: "Ruiz", name: "Ana Ruiz", headline: "Writer", profileUrl: "https://www.linkedin.com/in/ana-ruiz", connectedAt: 5 };
+  let x = clientWith(() => composeRes("CONNECTION_MESSAGE"));
+  let r = await x.c.resolveMember(ANA);
+  assert.deepStrictEqual([r.urn, r.name, r.headline, r.profileUrl, r.kind, r.conversationUrn], [ANA.urn, "Ana Ruiz", "Writer", ANA.profileUrl, "new", null]);
+  assert.deepStrictEqual(x.calls.map((c) => c.path), [COMPOSE("A1")]);
+  // LinkedIn knows a conversation that is not stored here
+  x = clientWith(() => composeRes("CONNECTION_MESSAGE", "urn:li:fsd_conversation:2-old"));
+  assert.deepStrictEqual([(r = await x.c.resolveMember(ANA)).kind, r.conversationUrn], ["conversation", "urn:li:msg_conversation:(" + ME + ",2-old)"]);
+  // no longer a connection
+  x = clientWith(() => composeRes("PREMIUM_INMAIL"));
+  assert.strictEqual((await x.c.resolveMember(ANA)).kind, "inmail");
+  // stored data is not trusted for links
+  x = clientWith(() => composeRes("CONNECTION_MESSAGE"));
+  assert.strictEqual((await x.c.resolveMember(Object.assign({}, ANA, { profileUrl: "javascript:alert(1)", name: "" }))).profileUrl, null);
+  assert.strictEqual((await x.c.resolveMember(Object.assign({}, ANA, { name: "" }))).name, "Ana Ruiz");
+  // odd entries never reach LinkedIn; your own profile needs no request
+  for (const bad of [null, {}, { urn: "urn:li:fsd_company:1" }, { urn: "urn:li:fsd_profile:A B" }]) assert.strictEqual(await codeOf(x.c.resolveMember(bad)), "not-found", JSON.stringify(bad));
+  const before = x.calls.length;
+  assert.strictEqual((await x.c.resolveMember({ urn: ME, name: "Sloan" })).kind, "blocked");
+  assert.strictEqual(x.calls.length, before);
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 429, text: "" })).c.resolveMember(ANA)), "rate-limited");
+});
+
 t("send: a first message to a connection matches the LinkedIn website's request", async () => {
   const DANA = "urn:li:fsd_profile:ACoAADANA_1-x";
   const token = "00010203-0405-4607-8809-0a0b0c0d0eff";
@@ -662,6 +757,14 @@ t("store: bad stored values fall back to defaults; pending saves can be flushed"
   await failing.load();
   await failing.save("tags");
   assert.strictEqual(reported, "tags");
+});
+
+t("store: connections are kept; a bad connections sync record is dropped", async () => {
+  const area = STORE.memoryArea({ connections: { "urn:li:fsd_profile:A1": { urn: "urn:li:fsd_profile:A1", name: "Ana" } }, sync: { lastSyncAt: 5, folders: {}, connections: "x" } });
+  const d = await STORE.createStore(area).load();
+  assert.deepStrictEqual([Object.keys(d.connections), d.sync.connections], [["urn:li:fsd_profile:A1"], undefined]);
+  const d2 = await STORE.createStore(STORE.memoryArea({ connections: ["x"], sync: { lastSyncAt: 5, folders: {}, connections: { lastSyncAt: 4, count: 1 } } })).load();
+  assert.deepStrictEqual([d2.connections, d2.sync.connections], [{}, { lastSyncAt: 4, count: 1 }]);
 });
 
 // ---------------------------------------------------------------- the script that runs in LinkedIn tabs

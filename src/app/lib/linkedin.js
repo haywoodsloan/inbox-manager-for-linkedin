@@ -54,6 +54,11 @@
   // What a message request is allowed by: a company or group you share with the person.
   const CONTEXT_URN = /^urn:li:fsd_[A-Za-z]+:[A-Za-z0-9_-]+$/;
   const MAX_PAGES = 600; // 12,000 conversations per folder; stops a paging loop that never ends
+  // Your connections, newest first, as linkedin.com lists them on My Network.
+  const CONNECTIONS_PATH = "/voyager/api/relationships/dash/connections";
+  const CONNECTIONS_DECORATION = "com.linkedin.voyager.dash.deco.web.mynetwork.ConnectionListWithProfile-16";
+  const CONNECTIONS_PAGE = 40;
+  const MAX_CONNECTION_PAGES = 800; // 32,000 connections; LinkedIn allows up to 30,000
 
   // LinkedIn wants parentheses inside URNs percent-encoded as well.
   const enc = (s) => encodeURIComponent(s).replace(/\(/g, "%28").replace(/\)/g, "%29");
@@ -183,6 +188,28 @@
   }
 
   // ---------- people (pure functions) ----------
+
+  // One of your connections as the Inbox Manager keeps it, from a Connection and the Profile it
+  // names in LinkedIn's answer. Returns null for an entry without a member ID, and for a
+  // memorialized profile, which cannot be messaged.
+  function normConnection(conn, prof) {
+    const urn = conn && typeof conn.connectedMember === "string" ? conn.connectedMember : "";
+    if (!PROFILE_URN.test(urn)) return null;
+    const p = prof && typeof prof === "object" ? prof : {};
+    if (p.memorialized === true) return null;
+    const first = txt(p.firstName);
+    const last = txt(p.lastName);
+    const publicId = typeof p.publicIdentifier === "string" && p.publicIdentifier && p.publicIdentifier.length <= 200 ? p.publicIdentifier : "";
+    return {
+      urn,
+      first,
+      last,
+      name: (first + " " + last).trim() || "LinkedIn member",
+      headline: txt(p.headline),
+      profileUrl: publicId ? linkUrl("https://www.linkedin.com/in/" + encodeURIComponent(publicId)) : null,
+      connectedAt: Number(conn.createdAt) || 0,
+    };
+  }
 
   // Picks LinkedIn profile links out of pasted text. Returns { ids, other }: the profile names
   // or IDs from the links, in order and without repeats, and the text that was not a link.
@@ -617,7 +644,7 @@
       const first = txt(prof.firstName);
       const last = txt(prof.lastName);
       const publicId = typeof prof.publicIdentifier === "string" && prof.publicIdentifier ? prof.publicIdentifier : key;
-      const person = {
+      return messageOption({
         urn,
         first,
         last,
@@ -626,18 +653,95 @@
         distance: null,
         profileUrl: linkUrl("https://www.linkedin.com/in/" + encodeURIComponent(publicId)),
         photo: null,
-      };
-      if (urn === meUrn) return Object.assign(person, { kind: "blocked", conversationUrn: null, reason: "This is your own profile." });
-      const c = await request({ path: "/voyager/api/voyagerMessagingDashComposeOptions/urn%3Ali%3Afsd_composeOption%3A(" + urn.split(":").pop() + "%2CNON_SELF_PROFILE_VIEW%2CEMPTY_CONTEXT_ENTITY_URN)", accept: NORMALIZED });
+      });
+    }
+
+    // Asks LinkedIn how a message to someone already known (one of your connections) would be
+    // sent, the same way as for a pasted link. One read request; nothing is sent to the person.
+    async function resolveMember(known) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const k = known && typeof known === "object" ? known : {};
+      if (typeof k.urn !== "string" || !PROFILE_URN.test(k.urn)) throw new LinkedInError("not-found", MSG.notFound);
+      const first = typeof k.first === "string" ? k.first : "";
+      const last = typeof k.last === "string" ? k.last : "";
+      return messageOption({
+        urn: k.urn,
+        first,
+        last,
+        name: (typeof k.name === "string" && k.name) || (first + " " + last).trim() || "LinkedIn member",
+        headline: typeof k.headline === "string" ? k.headline : "",
+        distance: null,
+        profileUrl: linkUrl(k.profileUrl),
+        photo: null,
+      });
+    }
+
+    // Adds what LinkedIn's own "message this person" option allows (see composeKind) to a person.
+    async function messageOption(person) {
+      if (person.urn === meUrn) return Object.assign(person, { kind: "blocked", conversationUrn: null, reason: "This is your own profile." });
+      const c = await request({ path: "/voyager/api/voyagerMessagingDashComposeOptions/urn%3Ali%3Afsd_composeOption%3A(" + person.urn.split(":").pop() + "%2CNON_SELF_PROFILE_VIEW%2CEMPTY_CONTEXT_ENTITY_URN)", accept: NORMALIZED });
       return Object.assign(person, composeKind((c && c.data) || c, meUrn));
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, getInMailCredits, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    // One page of your connections, most recently added first. Pass { start } to skip that many.
+    // `received` counts what LinkedIn listed, including entries that were left out.
+    async function listConnectionsPage(o) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const p = o || {};
+      const start = Math.max(0, Math.floor(Number(p.start) || 0));
+      const count = Math.max(1, Math.min(100, Math.floor(Number(p.count) || CONNECTIONS_PAGE)));
+      const j = await request({ path: CONNECTIONS_PATH + "?decorationId=" + CONNECTIONS_DECORATION + "&count=" + count + "&q=search&sortType=RECENTLY_ADDED&start=" + start, accept: NORMALIZED });
+      const list = j && j.data && Array.isArray(j.data["*elements"]) ? j.data["*elements"] : null;
+      if (!list) throw new LinkedInError("connections-changed", "LinkedIn changed how it lists your connections, so the To box can only suggest your conversations for now.");
+      const byUrn = new Map();
+      for (const x of Array.isArray(j.included) ? j.included : []) if (x && typeof x.entityUrn === "string") byUrn.set(x.entityUrn, x);
+      const connections = [];
+      for (const u of list) {
+        const conn = byUrn.get(u);
+        if (!conn) continue;
+        const c = normConnection(conn, byUrn.get(conn.connectedMember));
+        if (c && c.urn !== meUrn) connections.push(c);
+      }
+      return { connections, received: list.length };
+    }
+
+    // Walks your connections from the most recently added. Stops at a connection made before
+    // `stopBefore` (a timestamp), when the list ends, or when `shouldStop()` returns true.
+    // `ended` tells whether the walk read the whole list.
+    async function walkConnections(o) {
+      const p = o || {};
+      const delay = p.delayMs == null ? 900 : p.delayMs;
+      const seen = new Set();
+      let start = 0;
+      let pages = 0;
+      let total = 0;
+      let ended = false;
+      let stopped = false;
+      for (;;) {
+        if (p.shouldStop && p.shouldStop()) { stopped = true; break; }
+        const page = await listConnectionsPage({ start });
+        pages++;
+        // A page of people already read means LinkedIn is not moving on: stop without calling it the end.
+        const fresh = page.connections.filter((c) => !seen.has(c.urn));
+        fresh.forEach((c) => seen.add(c.urn));
+        total += fresh.length;
+        if (p.onPage) await p.onPage(fresh, { pages, total });
+        if (!page.received) { ended = true; break; }
+        if (page.connections.length && !fresh.length) break;
+        if (p.stopBefore && page.connections.some((c) => c.connectedAt && c.connectedAt < p.stopBefore)) break;
+        if (pages >= MAX_CONNECTION_PAGES) break;
+        start += page.received;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+      return { pages, total, ended, stopped };
+    }
+
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {
-    createClient, normConversation, normMessage, normParticipant, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
+    createClient, normConversation, normMessage, normParticipant, normConnection, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
     checkFile, formatBytes,
-    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, LinkedInError,
+    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, CONNECTIONS_PATH, CONNECTIONS_PAGE, PROFILE_URN, LinkedInError,
   };
 })(window.LIM = window.LIM || {});

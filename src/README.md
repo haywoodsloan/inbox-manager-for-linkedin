@@ -43,7 +43,8 @@ Message previews come with the sync. A full thread loads when you open a convers
 ### What a sync picks up
 
 - **Sync** reads each folder from the newest conversation back to a few hours before the previous sync, and as far back as the oldest conversation still marked unread (up to 60 days). New messages, read state, and recent conversations you archived or deleted on LinkedIn are all brought up to date.
-- **More → Full resync** reads every conversation again. Use it now and then to pick up older conversations you archived or deleted on LinkedIn.
+- Each sync also reads the connections you made since the previous one, so the **To** box can suggest them. The first sync reads all of them (40 per request, about a second apart).
+- **More → Full resync** reads every conversation, and your whole list of connections, again. Use it now and then to pick up older conversations you archived or deleted on LinkedIn, and to drop people you are no longer connected with.
 - Tags and notes are never removed by a sync.
 
 ## Filter syntax
@@ -89,7 +90,7 @@ Select **Attach file** under the message box (in a reply, or in the message dial
    - Select **New message** (or press `n`). Nothing needs to be selected.
    - Or select conversations in the list (checkboxes, Shift-click for a range, or filter by a tag and use the checkbox in the table header), then select **Message**.
 2. Add or remove people in the **To** box:
-   - Type a name to pick from your stored conversations.
+   - Type a name to pick from your stored conversations and your connections. Names that start with what you typed come first, conversations before connections. A connection you already have a conversation with is offered as that conversation. Picking a connection asks LinkedIn how the message would go (into an earlier conversation LinkedIn still has, or as the first message), the same as for a pasted link.
    - Paste one or more LinkedIn profile links (`https://www.linkedin.com/in/…`). Each link is looked up on LinkedIn, one per second.
 3. With two or more people in the list, choose how to send under **Send as**:
    - **Separate messages** (the default): each person gets the message in their own conversation.
@@ -152,7 +153,7 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 - Permissions: `storage`, `unlimitedStorage`, `tabs`, and access to `www.linkedin.com` only.
 - Data collection declared to Firefox: **personal communications**, because messages you write here, and files you attach to them, are sent to LinkedIn. Nothing is sent to anyone else, and there is no analytics.
 - Attached files are read only when a message is sent, and are uploaded only to the place LinkedIn gives for them, on LinkedIn's own site. They are not stored by the extension.
-- Conversations, downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`. Removing the extension deletes them.
+- Conversations, your list of connections (name, headline and profile link), downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`. Removing the extension deletes them.
 - The extension uses LinkedIn's internal web API, the same one linkedin.com uses. It is not an official API, and LinkedIn can change it at any time.
 - Text and links from LinkedIn are always inserted as plain text. Only `https` links and pictures on LinkedIn's own hosts are used.
 
