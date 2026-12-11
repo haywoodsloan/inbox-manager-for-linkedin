@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.3.0. Not affiliated with LinkedIn.
+Version 0.4.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.3.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.4.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -82,7 +82,8 @@ Who can be added from a profile link:
 
 - Someone you already have a conversation with: the message goes into that conversation, even if it is not stored here yet.
 - A 1st-degree connection you have never messaged: marked **new**, and sending starts the conversation.
-- Anyone else is left out, with the reason and a link to their profile. LinkedIn would deliver those as message requests or InMail, and the Inbox Manager does not send either. Send them from LinkedIn.
+- Someone you are not connected to but share a company or group with: marked **request**. LinkedIn delivers the message as a message request, which they can accept or decline. A message request goes to one person at a time: while one is in the list, no one else can be added. If you paste their link into a list that already has people in it, they are listed under **Left out** with **Message only …**, which replaces the list with that person.
+- Anyone else is left out, with the reason and a link to their profile. LinkedIn would send those as InMail, which the Inbox Manager does not send. Send them from LinkedIn.
 
 Limits and safeguards:
 

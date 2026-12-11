@@ -546,6 +546,11 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .rcpt .chip-x { color: var(--graphite); }
 .rcpt.is-new { border-color: var(--teal); }
 .rcpt-tag { margin: 0 2px 0 6px; padding: 0 6px; border-radius: 999px; background: var(--teal-wash); color: var(--teal-ink); font-size: var(--tiny); font-weight: 680; }
+.rcpt.is-request { border-color: var(--plum); }
+.rcpt.is-request .rcpt-tag { background: var(--plum-wash); color: var(--plum); }
+.req-note { padding: 8px 10px; border-left: 3px solid var(--plum); background: var(--plum-wash); color: var(--ink); }
+.add-input:disabled { background: var(--hover); color: var(--graphite); }
+.left-out .linklike { margin-left: 6px; }
 .rcpt.is-pending { gap: 8px; padding-right: 12px; border-style: dashed; color: var(--graphite); font-weight: 500; }
 .add-wrap { position: relative; margin-top: 8px; }
 .add-input {

@@ -146,7 +146,9 @@
     { slug: "imani-okoye-42", urn: "urn:li:fsd_profile:ACoAAIMANI2", p: ["Imani", "Okoye", "Content Developer", "DISTANCE_1"] },
     { slug: "quinn-avery", urn: "urn:li:fsd_profile:ACoAAQUINN3", p: ["Quinn", "Avery", "Editor", "DISTANCE_1"] },
     { slug: "victor-hale", urn: "urn:li:fsd_profile:ACoAAVICT_4", p: ["Victor", "Hale", "Staff Writer at Fabrikam", "DISTANCE_2"] },
-    { slug: "rosa-lind", urn: "urn:li:fsd_profile:ACoAAROSA-5", p: ["Rosa", "Lind", "Technical Writer", "DISTANCE_3"], option: "MESSAGE_REQUEST" },
+    { slug: "rosa-lind", urn: "urn:li:fsd_profile:ACoAAROSA-5", p: ["Rosa", "Lind", "Technical Writer", "DISTANCE_3"], option: "MESSAGE_REQUEST", ctx: "urn:li:fsd_company:1035" },
+    { slug: "tess-moreno", urn: "urn:li:fsd_profile:ACoAATESS-6", p: ["Tess", "Moreno", "Content Designer", "DISTANCE_2"], option: "MESSAGE_REQUEST", ctx: "urn:li:fs_group:9806731" },
+    { slug: "uma-patel", urn: "urn:li:fsd_profile:ACoAAUMA_7", p: ["Uma", "Patel", "Writer", "DISTANCE_3"], option: "MESSAGE_REQUEST" },
   ];
   function directory() {
     const list = people.map((p, i) => ({ slug: (p[0] + "-" + p[1]).toLowerCase(), urn: "urn:li:fsd_profile:P" + i, p }));
@@ -231,7 +233,8 @@
     const keys = (o) => Object.keys(o || {}).join(",");
     const toPerson = Array.isArray(b.hostRecipientUrns);
     if (toPerson) {
-      if (keys(b) !== "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken,hostRecipientUrns") return bad("top-level keys: " + keys(b));
+      const wantKeys = "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken,hostRecipientUrns" + (b.messageRequestContextByRecipient ? ",messageRequestContextByRecipient" : "");
+      if (keys(b) !== wantKeys) return bad("top-level keys: " + keys(b));
       if (keys(b.message) !== "body,originToken,renderContentUnions") return bad("message keys: " + keys(b.message));
       if (b.hostRecipientUrns.length !== 1 || !/^urn:li:fsd_profile:[A-Za-z0-9_-]+$/.test(b.hostRecipientUrns[0])) return bad("recipients");
     } else {
@@ -251,8 +254,16 @@
     if (toPerson) {
       const d = personBy(b.hostRecipientUrns[0]);
       if (!d) return reply({ status: 404, json: {} });
-      // LinkedIn only takes a plain first message for a connection.
-      if (d.p[3] !== "DISTANCE_1") { li.nonConnectionAttempts = (li.nonConnectionAttempts || 0) + 1; return reply({ status: 403, json: { message: "not a connection" } }); }
+      const mr = b.messageRequestContextByRecipient;
+      if (d.p[3] === "DISTANCE_1") {
+        if (mr) li.sendProblems.push("message request context sent for a connection");
+      } else {
+        // Someone else: only a message request with what you share, as LinkedIn offered it.
+        const want = d.ctx && d.ctx.replace("urn:li:fs_", "urn:li:fsd_");
+        const okRequest = d.option === "MESSAGE_REQUEST" && want && Array.isArray(mr) && mr.length === 1 && keys(mr[0]) === "contextEntityUrn,hostRecipientUrn" && mr[0].contextEntityUrn === want && mr[0].hostRecipientUrn === d.urn;
+        if (!okRequest) { li.nonConnectionAttempts = (li.nonConnectionAttempts || 0) + 1; return reply({ status: 403, json: { message: "not a connection" } }); }
+        li.requestsSent = (li.requestsSent || 0) + 1;
+      }
       c = directWith(d.urn) || addConv({ id: "2-N" + li.convs.length, other: d.urn, otherP: member(d.p, d.urn), created: Date.now() });
     } else {
       c = li.convs.find((x) => urnOf(x) === b.message.conversationUrn);
@@ -295,7 +306,9 @@
       if (!d) return reply({ status: 404, json: {} });
       const existing = directWith(d.urn);
       const type = existing ? "REPLY" : d.option || (d.p[3] === "DISTANCE_1" ? "CONNECTION_MESSAGE" : "PREMIUM_INMAIL");
-      return reply({ json: { data: { composeOptionType: type, composeNavigationContext: { existingConversationUrn: existing ? "urn:li:fsd_conversation:" + existing.id : null, paidInMail: type === "PREMIUM_INMAIL", recipientUrns: [d.urn] } }, included: [] } });
+      const nav = { existingConversationUrn: existing ? "urn:li:fsd_conversation:" + existing.id : null, paidInMail: type === "PREMIUM_INMAIL", recipientUrns: [d.urn] };
+      if (type === "MESSAGE_REQUEST" && d.ctx) nav.messageRequestContextUrn = d.ctx;
+      return reply({ json: { data: { composeOptionType: type, composeNavigationContext: nav }, included: [] } });
     }
     if (u.pathname === "/voyager/api/voyagerMessagingGraphQL/graphql") {
       const qid = u.searchParams.get("queryId") || "";

@@ -24,6 +24,8 @@
   const PROFILE_DECORATION = "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93";
   const PROFILE_URN = /^urn:li:fsd_profile:[A-Za-z0-9_-]+$/;
   const CONVERSATION_URN = /^urn:li:msg_conversation:\(/;
+  // What a message request is allowed by: a company or group you share with the person.
+  const CONTEXT_URN = /^urn:li:fsd_[A-Za-z]+:[A-Za-z0-9_-]+$/;
   const MAX_PAGES = 600; // 12,000 conversations per folder; stops a paging loop that never ends
 
   // LinkedIn wants parentheses inside URNs percent-encoded as well.
@@ -169,20 +171,27 @@
   }
 
   // What LinkedIn's own "message this person" option allows from here. Returns
-  // { kind: "conversation" | "new" | "blocked", conversationUrn, reason }.
+  // { kind: "conversation" | "new" | "request" | "blocked", conversationUrn, reason } (+ contextUrn for a request).
   //   conversation: there is a conversation with this person; write into it.
   //   new: a 1st-degree connection with no conversation yet.
-  //   blocked: anyone else. Message requests and InMail are not sent from the Inbox Manager.
+  //   request: not a connection, but you share a company or group, so LinkedIn takes a free
+  //     message request. contextUrn names what you share. Sent to one person at a time.
+  //   blocked: anyone else. InMail is not sent from the Inbox Manager.
   function composeKind(option, meUrn) {
     const o = option || {};
     const type = typeof o.composeOptionType === "string" ? o.composeOptionType : "";
     const nav = o.composeNavigationContext || {};
     const m = typeof nav.existingConversationUrn === "string" ? nav.existingConversationUrn.match(/^urn:li:fsd_conversation:([A-Za-z0-9_=+\/-]+)$/) : null;
-    if ((type === "REPLY" || type === "CONNECTION_MESSAGE") && m) return { kind: "conversation", conversationUrn: "urn:li:msg_conversation:(" + meUrn + "," + m[1] + ")", reason: "" };
+    if ((type === "REPLY" || type === "CONNECTION_MESSAGE" || type === "MESSAGE_REQUEST") && m) return { kind: "conversation", conversationUrn: "urn:li:msg_conversation:(" + meUrn + "," + m[1] + ")", reason: "" };
     if (type === "CONNECTION_MESSAGE") return { kind: "new", conversationUrn: null, reason: "" };
+    if (type === "MESSAGE_REQUEST") {
+      const raw = nav.messageRequestContextUrn || nav.contextEntityUrn;
+      const ctx = typeof raw === "string" ? raw.replace(/^urn:li:fs_/, "urn:li:fsd_") : "";
+      if (CONTEXT_URN.test(ctx)) return { kind: "request", conversationUrn: null, contextUrn: ctx, reason: "" };
+      return { kind: "blocked", conversationUrn: null, reason: "Not one of your connections, and LinkedIn did not say what you share with them. Send it from LinkedIn." };
+    }
     let reason = "Not one of your connections. Message this person from LinkedIn.";
     if (type === "REPLY") reason = "LinkedIn did not say which conversation to use. Message this person from LinkedIn.";
-    else if (type === "MESSAGE_REQUEST") reason = "Not one of your connections: LinkedIn would deliver this as a message request. Send it from LinkedIn.";
     else if (/INMAIL|UPSELL/.test(type)) reason = "Not one of your connections: LinkedIn would send this as InMail. Send it from LinkedIn.";
     return { kind: "blocked", conversationUrn: null, reason };
   }
@@ -208,16 +217,19 @@
   }
 
   // The same request body the LinkedIn website sends for a text message: into an existing
-  // conversation (o.conversationUrn), or as the first message to a connection (o.recipientUrn).
+  // conversation (o.conversationUrn), as the first message to a connection (o.recipientUrn),
+  // or as a message request to someone else (o.recipientUrn + o.requestContextUrn).
   function buildSendBody(o) {
     if (o.recipientUrn) {
-      return JSON.stringify({
+      const body = {
         message: { body: { text: o.text, attributes: [] }, originToken: o.originToken, renderContentUnions: [] },
         mailboxUrn: o.mailboxUrn,
         trackingId: trackingIdFor(o.originToken),
         dedupeByClientGeneratedToken: !!o.dedupe,
         hostRecipientUrns: [o.recipientUrn],
-      });
+      };
+      if (o.requestContextUrn) body.messageRequestContextByRecipient = [{ contextEntityUrn: o.requestContextUrn, hostRecipientUrn: o.recipientUrn }];
+      return JSON.stringify(body);
     }
     return JSON.stringify({
       message: {
@@ -421,10 +433,14 @@
       return post({ conversationUrn }, text, o);
     }
 
-    // The first message to a connection you have no conversation with yet.
+    // The first message to someone you have no conversation with yet: a connection, or, with
+    // o.requestContextUrn from resolveRecipient, a message request to someone who is not.
     function sendToMember(profileUrn, text, o) {
-      if (typeof profileUrn !== "string" || !PROFILE_URN.test(profileUrn) || profileUrn === meUrn) return Promise.reject(new LinkedInError("rejected", "This person cannot be messaged from the Inbox Manager."));
-      return post({ recipientUrn: profileUrn }, text, o);
+      const bad = () => Promise.reject(new LinkedInError("rejected", "This person cannot be messaged from the Inbox Manager."));
+      if (typeof profileUrn !== "string" || !PROFILE_URN.test(profileUrn) || profileUrn === meUrn) return bad();
+      const ctx = o ? o.requestContextUrn : undefined;
+      if (ctx != null && (typeof ctx !== "string" || !CONTEXT_URN.test(ctx))) return bad();
+      return post(ctx ? { recipientUrn: profileUrn, requestContextUrn: ctx } : { recipientUrn: profileUrn }, text, o);
     }
 
     // Looks up the person behind a profile link (its /in/ name or ID) and asks LinkedIn how a

@@ -921,9 +921,11 @@
       add: h("input", { class: "add-input", type: "text", autocomplete: "off", spellcheck: "false", "aria-label": "Add people", "aria-controls": "add-options", placeholder: "Add a name, or paste LinkedIn profile links" }),
       addList: h("ul", { class: "add-options", id: "add-options", role: "listbox", hidden: true }),
       addNote: h("p", { class: "dlg-note add-note", role: "status" }),
+      reqNote: h("p", { class: "dlg-note req-note", role: "note" }),
       leftOut: h("div", { class: "dlg-note left-out" }),
       over: h("p", { class: "dlg-warn", role: "alert" }),
-      text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write the message every conversation will get" }),
+      text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
+      howNote: h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }),
       count: h("span", { class: "composer-count" }),
       progress: h("div", { class: "dlg-part", hidden: true }),
       list: h("ol", { class: "send-list" }),
@@ -936,10 +938,9 @@
     };
     const sd = els.sd;
     sd.compose.append(
-      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList), sd.addNote, sd.over, sd.leftOut,
+      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList), sd.reqNote, sd.addNote, sd.over, sd.leftOut,
       h("h3", { text: "Message" }), sd.text,
-      h("div", { class: "dlg-under" },
-        h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }), sd.count));
+      h("div", { class: "dlg-under" }, sd.howNote, sd.count));
     sd.progress.append(sd.quote, sd.list, sd.summary);
     dlg.append(
       h("div", { class: "help-head" }, sd.title, sd.close),
@@ -999,7 +1000,17 @@
     if (b.items.some((it) => it.urn === conv.urn)) { b.note = name + " is already in the list."; return; }
     const ok = SEND.eligibility(conv);
     if (!ok.ok) { b.left.push({ name, reason: ok.reason, url: conv.url }); return; }
-    b.items.push(SEND.createItems([{ urn: conv.urn, name, person: person || null }], L.newOriginToken)[0]);
+    pushItem({ urn: conv.urn, name, person: person || null });
+  }
+
+  // Adds a recipient unless a message request already holds the list (one person at a time).
+  function pushItem(spec) {
+    const b = S.batch;
+    const item = SEND.createItems([spec], L.newOriginToken)[0];
+    const problem = SEND.combineProblem(b.items, item);
+    if (problem) { b.note = problem; return null; }
+    b.items.push(item);
+    return item;
   }
 
   // A one-to-one conversation with this person that is already stored here.
@@ -1045,6 +1056,18 @@
       }
     }
     sd.addList.hidden = !sd.addList.firstChild || document.activeElement !== sd.add;
+  }
+
+  // Replaces the list with one person held back as a message request.
+  function messageOnly(entry) {
+    const b = S.batch;
+    if (!b || b.phase !== "compose" || b.pending.length) return;
+    const removed = b.items.map((it) => it.name);
+    b.items = [];
+    b.left = b.left.filter((x) => x !== entry);
+    pushItem(entry.alone);
+    b.note = removed.length ? "Removed " + (removed.length === 1 ? removed[0] : removed.slice(0, -1).join(", ") + " and " + removed[removed.length - 1]) + " from this message." : "";
+    renderSendDialog();
   }
 
   function pickAddOption(i) {
@@ -1095,8 +1118,14 @@
           const local = (r.conversationUrn && D.conversations[r.conversationUrn]) || conversationWith(r.urn);
           if (local) addConversation(local, person);
           else if (b.items.some((it) => (it.recipientUrn && it.recipientUrn === r.urn) || (r.conversationUrn && it.urn === r.conversationUrn))) b.note = r.name + " is already in the list.";
-          else if (r.kind === "conversation") b.items.push(SEND.createItems([{ urn: r.conversationUrn, name: r.name, person }], L.newOriginToken)[0]);
-          else if (r.kind === "new") b.items.push(SEND.createItems([{ recipientUrn: r.urn, name: r.name, person }], L.newOriginToken)[0]);
+          else if (r.kind === "conversation") pushItem({ urn: r.conversationUrn, name: r.name, person });
+          else if (r.kind === "new") pushItem({ recipientUrn: r.urn, name: r.name, person });
+          else if (r.kind === "request") {
+            const spec = { recipientUrn: r.urn, requestContextUrn: r.contextUrn, name: r.name, person };
+            // A message request goes to one person. Added only when no one else is in the list or still being looked up.
+            if (!b.items.length && b.pending.length === 1) pushItem(spec);
+            else b.left.push({ name: r.name, reason: "Not one of your connections, so this would be a message request, which goes to one person at a time.", url: r.profileUrl, alone: spec });
+          }
           else b.left.push({ name: r.name, reason: r.reason, url: r.profileUrl });
         } catch (e) {
           if (e.code !== "not-found") throw e;
@@ -1143,17 +1172,25 @@
     const day = sentLastDay();
     sd.log.textContent = day ? "Sent from the Inbox Manager in the last 24 hours: " + day : "";
     if (composing) {
-      sd.title.textContent = !n ? "New message" : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
+      const reqItem = b.items.find((it) => it.isRequest);
+      sd.title.textContent = !n ? "New message" : reqItem && n === 1 ? "Send a message request to " + reqItem.name : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
       paint(sd.rcpts, b.items.map((i) => i.urn || i.recipientUrn).concat(["|"], b.pending).join("\u0001"), (el) => {
-        b.items.forEach((it) => el.append(h("li", { class: "rcpt" + (it.isNew ? " is-new" : ""), title: it.isNew ? "No conversation yet. Sending starts one." : null },
+        b.items.forEach((it) => el.append(h("li", { class: "rcpt" + (it.isRequest ? " is-request" : it.isNew ? " is-new" : ""), title: it.isRequest ? "Not one of your connections. LinkedIn delivers this as a message request." : it.isNew ? "No conversation yet. Sending starts one." : null },
           h("span", { class: "rcpt-name", text: it.name }),
-          it.isNew ? h("span", { class: "rcpt-tag", text: "new" }) : null,
+          it.isNew ? h("span", { class: "rcpt-tag", text: it.isRequest ? "request" : "new" }) : null,
           h("button", { class: "chip-x", type: "button", "aria-label": "Remove " + it.name, onclick: () => { b.items = b.items.filter((x) => x !== it); renderSendDialog(); } }, icon("close")))));
         b.pending.forEach((id) => el.append(h("li", { class: "rcpt is-pending" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "rcpt-name", text: "Looking up " + (id.length > 28 ? id.slice(0, 27) + "…" : id) }))));
       });
       sd.rcpts.hidden = !n && !b.pending.length;
       sd.addNote.textContent = b.note || "";
       sd.addNote.hidden = !b.note;
+      const req = b.items.find((it) => it.isRequest);
+      sd.howNote.hidden = n < 2;
+      sd.text.placeholder = n > 1 ? "Write the message every conversation will get" : "Write your message";
+      sd.add.disabled = !!req;
+      sd.add.placeholder = req ? "A message request goes to one person at a time" : "Add a name, or paste LinkedIn profile links";
+      sd.reqNote.hidden = !req;
+      sd.reqNote.textContent = req ? req.name + " is not one of your connections. LinkedIn delivers this as a message request, which they can accept or decline. It goes to them alone." : "";
       const extra = n - SEND.MAX_BATCH;
       sd.over.hidden = extra <= 0;
       if (extra > 0) {
@@ -1162,11 +1199,12 @@
           h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.slice(0, SEND.MAX_BATCH); renderSendDialog(); } }, "Keep the first " + SEND.MAX_BATCH));
       }
       sd.leftOut.hidden = !b.left.length;
-      paint(sd.leftOut, b.left.map((x) => x.name + x.reason).join("\u0001"), (el) => {
+      paint(sd.leftOut, b.left.map((x) => x.name + x.reason).join("\u0001") + "\u0002" + b.pending.length, (el) => {
         el.append(h("span", { class: "left-head", text: "Left out" }));
         const list = h("ul", {});
         b.left.forEach((x) => list.append(h("li", {}, h("strong", { text: x.name }), " ", x.reason, x.url ? " " : null,
-          x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", text: "Open in LinkedIn" }) : null)));
+          x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", text: "Open in LinkedIn" }) : null,
+          x.alone && !b.pending.length ? h("button", { class: "linklike", type: "button", onclick: () => messageOnly(x) }, "Message only " + x.name) : null)));
         el.append(list);
       });
       const len = b.text.trim().length;
@@ -1176,8 +1214,9 @@
       sd.cancel.textContent = "Cancel";
       sd.cancel.disabled = false;
       sd.go.hidden = false;
-      sd.go.lastChild.textContent = S.busy === "sync" ? "Wait for the sync to finish" : b.pending.length ? "Looking up profiles" : !n ? "Send" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
-      sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0;
+      const mixed = !!reqItem && n > 1;
+      sd.go.lastChild.textContent = S.busy === "sync" ? "Wait for the sync to finish" : b.pending.length ? "Looking up profiles" : !n ? "Send" : reqItem ? "Send message request" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
+      sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0 || mixed;
       return;
     }
     // sending or done
@@ -1238,7 +1277,9 @@
       await ensureReady({ verify: true });
       await SEND.runBatch(b.items, text, {
         send: async (it, t, o) => {
-          const sent = it.isNew ? await client.sendToMember(it.recipientUrn, t, o) : await client.sendMessage(it.urn, t, o);
+          const sent = it.isNew
+            ? await client.sendToMember(it.recipientUrn, t, it.requestContextUrn ? Object.assign({}, o, { requestContextUrn: it.requestContextUrn }) : o)
+            : await client.sendMessage(it.urn, t, o);
           recordSent(it.urn || sent.conversationUrn, sent, it.person);
           if (it.person) b.createdNew = true;
           return sent;
