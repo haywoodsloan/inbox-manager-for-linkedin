@@ -462,7 +462,7 @@ t("batch: entries for new conversations keep the person's ID", async () => {
 });
 
 
-// ---------------------------------------------------------------- message requests: one person who is not a connection
+// ---------------------------------------------------------------- message requests: people who are not connections
 t("requests: LinkedIn's message-request option is accepted with the shared company or group", () => {
   const kind = (o) => L.composeKind(o, ME);
   const req = (ctx) => kind({ composeOptionType: "MESSAGE_REQUEST", composeNavigationContext: { messageRequestContextUrn: ctx, existingConversationUrn: null } });
@@ -508,32 +508,37 @@ t("requests: the request matches what the LinkedIn website sends for a message r
   for (const bad of ["javascript:x", "urn:li:fsd_company:1,urn:li:fsd_profile:B", "", 5, {}]) assert.strictEqual(await codeOf(x.c.sendToMember(ROSA, "hi", { requestContextUrn: bad })), "rejected", String(bad));
   assert.strictEqual(x.calls.length, 0);
 });
-t("requests: a message request goes to one person, never as part of a batch", async () => {
+t("requests: message requests go in a batch with anyone else, each sent on its own", async () => {
   let k = 0;
   const make = (list) => SEND.createItems(list, () => "tok" + k++);
   const ana = { urn: "c0", name: "Ana" };
   const rosa = { recipientUrn: "urn:li:fsd_profile:R", requestContextUrn: "urn:li:fsd_company:1035", name: "Rosa Lind" };
+  const tess = { recipientUrn: "urn:li:fsd_profile:T", requestContextUrn: "urn:li:fsd_group:9806731", name: "Tess Moreno" };
   const dana = { recipientUrn: "urn:li:fsd_profile:D", name: "Dana" };
   const [r] = make([rosa]);
   const [d] = make([dana]);
-  assert.deepStrictEqual([r.isNew, r.isRequest, r.requestContextUrn, d.isRequest], [true, true, "urn:li:fsd_company:1035", false]);
-  // adding a request to a list that has people in it, or anyone to a list that holds a request
-  assert.strictEqual(SEND.combineProblem([], r), "");
-  assert.strictEqual(SEND.combineProblem(make([ana]), d), "");
-  assert.match(SEND.combineProblem(make([ana]), r), /Rosa Lind/);
-  assert.match(SEND.combineProblem(make([ana]), r), /one person at a time/);
-  assert.match(SEND.combineProblem([r], d), /Rosa Lind/);
-  assert.match(SEND.combineProblem([r], make([ana])[0]), /Remove Rosa Lind/);
-  // the batch refuses a mix outright: nothing is sent
-  let sends = 0;
-  const mixed = make([ana, rosa]);
-  assert.strictEqual(await codeOf(SEND.runBatch(mixed, "hi", { gapMs: 0, send: async () => { sends++; return { at: 1 }; } })), "request-alone");
-  assert.deepStrictEqual([sends, mixed.map((i) => i.state)], [0, ["waiting", "waiting"]]);
-  // alone, it is sent once
-  const alone = make([rosa]);
+  assert.deepStrictEqual([r.isNew, r.isRequest, r.requestContextUrn, d.isRequest, d.requestContextUrn], [true, true, "urn:li:fsd_company:1035", false, null]);
+  // a context on an existing conversation is dropped: it is not a request
+  assert.deepStrictEqual(make([{ urn: "c1", requestContextUrn: "urn:li:fsd_company:1", name: "X" }]).map((i) => [i.isRequest, i.requestContextUrn]), [[false, null]]);
+  // two requests, a conversation and a connection: one send each, in order, each with its own context and ID
+  const items = make([rosa, ana, tess, dana]);
   const seen = [];
-  await SEND.runBatch(alone, "hi", { gapMs: 0, send: async (it, text, o) => { seen.push([it.recipientUrn, it.requestContextUrn, o.dedupe]); return { at: 1 }; } });
-  assert.deepStrictEqual([seen, alone[0].state], [[["urn:li:fsd_profile:R", "urn:li:fsd_company:1035", false]], "sent"]);
+  const res = await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it, text, o) => { seen.push([it.urn || it.recipientUrn, it.requestContextUrn, o.originToken, o.dedupe]); return { at: 1 }; } });
+  assert.deepStrictEqual(seen, [
+    ["urn:li:fsd_profile:R", "urn:li:fsd_company:1035", items[0].originToken, false],
+    ["c0", null, items[1].originToken, false],
+    ["urn:li:fsd_profile:T", "urn:li:fsd_group:9806731", items[2].originToken, false],
+    ["urn:li:fsd_profile:D", null, items[3].originToken, false],
+  ]);
+  assert.strictEqual(new Set(items.map((i) => i.originToken)).size, 4);
+  assert.deepStrictEqual([res.sent, res.halted, items.map((i) => i.state)], [4, "", ["sent", "sent", "sent", "sent"]]);
+  // LinkedIn turning down one request does not stop the others
+  const again = make([rosa, tess, ana]);
+  const res2 = await SEND.runBatch(again, "hi", { gapMs: 0, send: async (it) => {
+    if (it.recipientUrn === "urn:li:fsd_profile:R") { const e = new Error("LinkedIn refused this message."); e.code = "refused"; throw e; }
+    return { at: 1 };
+  } });
+  assert.deepStrictEqual([again.map((i) => i.state), res2.halted], [["failed", "sent", "sent"], ""]);
 });
 
 // ---------------------------------------------------------------- storage

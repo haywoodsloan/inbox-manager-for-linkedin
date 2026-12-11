@@ -21,7 +21,8 @@
 
   // One entry per recipient: a conversation (urn), or a person with no conversation yet
   // (recipientUrn): a connection, or someone else reached by a message request
-  // (requestContextUrn). Each keeps its own message ID so a repeat can be recognized by LinkedIn.
+  // (requestContextUrn). Every entry is sent on its own, so message requests can share a batch
+  // with anyone else. Each keeps its own message ID so a repeat can be recognized by LinkedIn.
   function createItems(list, newToken) {
     return list.map((x) => ({
       urn: x.urn || null,
@@ -38,16 +39,6 @@
       code: "",
       at: 0,
     }));
-  }
-
-  // A message request goes to one person at a time. Returns why `entry` cannot join `items`,
-  // or "" when it can.
-  function combineProblem(items, entry) {
-    const others = items.filter((i) => i !== entry);
-    const held = others.find((i) => i.isRequest);
-    if (held) return "A message request goes to one person at a time. Remove " + held.name + " to add others.";
-    if (entry && entry.isRequest && others.length) return entry.name + " is not one of your connections, so this would be a message request, which goes to one person at a time. Send it in a message of its own.";
-    return "";
   }
 
   function summarize(items) {
@@ -73,11 +64,6 @@
     const stopNow = () => !!(o.shouldStop && o.shouldStop());
     const notify = () => { if (o.onUpdate) o.onUpdate(items); };
     const queue = items.filter((i) => i.state === "waiting");
-    if (items.length > 1 && items.some((i) => i.isRequest)) {
-      const e = new Error("A message request goes to one person at a time.");
-      e.code = "request-alone";
-      throw e;
-    }
     let halted = "";
     for (let k = 0; k < queue.length; k++) {
       const it = queue[k];
@@ -107,6 +93,6 @@
     return Object.assign(summarize(items), { halted, stopped: stopNow() });
   }
 
-  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, combineProblem, summarize, requeue, runBatch };
+  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, summarize, requeue, runBatch };
   LIM.send = api;
 })(window.LIM = window.LIM || {});

@@ -175,7 +175,7 @@
   //   conversation: there is a conversation with this person; write into it.
   //   new: a 1st-degree connection with no conversation yet.
   //   request: not a connection, but you share a company or group, so LinkedIn takes a free
-  //     message request. contextUrn names what you share. Sent to one person at a time.
+  //     message request. contextUrn names what you share. Each request goes to that one person.
   //   blocked: anyone else. InMail is not sent from the Inbox Manager.
   function composeKind(option, meUrn) {
     const o = option || {};

@@ -484,7 +484,7 @@ def run(pw):
         pg = page(gap=400)
         def paste(text):
             pg.evaluate("t => { const el = document.querySelector('.add-input'); el.focus(); const dt = new DataTransfer(); dt.setData('text/plain', t); el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }", text)
-        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.classList.contains('is-new') ? ' [new]' : '') + (li.classList.contains('is-pending') ? ' [pending]' : ''))")
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.classList.contains('is-new') ? ' [new]' : '') + (li.classList.contains('is-request') ? ' [request]' : '') + (li.classList.contains('is-pending') ? ' [pending]' : ''))")
         def settled(timeout=30000):
             pg.wait_for_function("!document.querySelector('.rcpt.is-pending')", timeout=timeout); time.sleep(0.15)
         lookups = lambda: pg.evaluate("__li.log.filter(e => /identity\\/dash\\/profiles/.test(e.path)).map(e => e.at)")
@@ -517,28 +517,27 @@ def run(pw):
         paste("\n".join([link("victor-hale"), "see " + link("rosa-lind") + " too", link("nobody-here-123"), link("sloan"), "https://www.linkedin.com/in/ana-ruiz?trk=x", link("imani-okoye-42")]))
         settled()
         left = pg.inner_text(".left-out")
-        check("only people you can already message are added", chips() == ["Ana Ruiz", "Dana Whitfield [new]", "Imani Okoye [new]"], chips())
-        check("people who are not connections are left out with the reason", "Victor Hale" in left and "InMail" in left and "Rosa Lind" in left and "message request" in left and "one person at a time" in left, left[:300])
-        check("a message-request person can be messaged on their own from there", pg.locator(".left-out button:text-is('Message only Rosa Lind')").count() == 1)
+        check("connections and message-request people are added", chips() == ["Ana Ruiz", "Dana Whitfield [new]", "Rosa Lind [request]", "Imani Okoye [new]"], chips())
+        check("InMail-only people are left out with the reason", "Victor Hale" in left and "InMail" in left and "Rosa Lind" not in left, left[:300])
         check("an unknown link and your own profile are explained", "nobody-here-123" in left and "No LinkedIn profile was found" in left and "your own profile" in left, left[:400])
-        check("left-out people link to their LinkedIn profile", pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)") == ["https://www.linkedin.com/in/victor-hale", "https://www.linkedin.com/in/rosa-lind", "https://www.linkedin.com/in/sloan"], pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)"))
+        check("left-out people link to their LinkedIn profile", pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)") == ["https://www.linkedin.com/in/victor-hale", "https://www.linkedin.com/in/sloan"], pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)"))
         check("a repeat is noticed", "Ana Ruiz is already in the list" in pg.inner_text(".add-note"), pg.inner_text(".add-note"))
         times = lookups()[t0:]
         check("lookups run one at a time, a second apart", len(times) == 6 and all(times[i + 1] - times[i] >= 950 for i in range(len(times) - 1)), [times[i + 1] - times[i] for i in range(len(times) - 1)])
         pg.screenshot(path=OUT + "/16-left-out.png")
         # send
         pg.click(".dlg-text"); pg.keyboard.type("Hi, quick question about the style guide.")
-        check("the button names how many will get it", pg.inner_text(".dlg-foot .btn-primary") == "Send to 3 conversations" and not pg.locator(".dlg-foot .btn-primary").is_disabled())
+        check("the button names how many will get it", pg.inner_text(".dlg-foot .btn-primary") == "Send to 4 conversations" and not pg.locator(".dlg-foot .btn-primary").is_disabled())
         pg.click(".dlg-foot .btn-primary")
         finished(pg)
         p = posts(pg)
         kinds = ["person" if "hostRecipientUrns" in x["body"] else "conversation" for x in p]
-        check("one request each: into the conversation, and a first message to each connection", kinds == ["conversation", "person", "person"] and [x["body"].get("hostRecipientUrns") for x in p[1:]] == [["urn:li:fsd_profile:ACoAADANA01"], ["urn:li:fsd_profile:ACoAAIMANI2"]], kinds)
-        check("the requests are what the LinkedIn website would send", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.nonConnectionAttempts || 0") == 0, pg.evaluate("__li.sendProblems"))
-        check("all three show as sent", states(pg) == ["sent"] * 3, states(pg))
+        check("one request each: into the conversation, a first message to each connection, a message request to Rosa", kinds == ["conversation", "person", "person", "person"] and [x["body"].get("hostRecipientUrns") for x in p[1:]] == [["urn:li:fsd_profile:ACoAADANA01"], ["urn:li:fsd_profile:ACoAAROSA-5"], ["urn:li:fsd_profile:ACoAAIMANI2"]] and [bool(x["body"].get("messageRequestContextByRecipient")) for x in p] == [False, False, True, False], kinds)
+        check("the requests are what the LinkedIn website would send", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.nonConnectionAttempts || 0") == 0 and pg.evaluate("__li.requestsSent") == 1, pg.evaluate("__li.sendProblems"))
+        check("all four show as sent", states(pg) == ["sent"] * 4, states(pg))
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
         txt = pg.inner_text(".list-body")
-        check("new conversations appear in the list", "Dana Whitfield" in txt and "Imani Okoye" in txt and txt.count("You: Hi, quick question about the style guide.") == 3, txt[:200])
+        check("new conversations appear in the list", "Dana Whitfield" in txt and "Imani Okoye" in txt and "Rosa Lind" in txt and txt.count("You: Hi, quick question about the style guide.") == 4, txt[:200])
         check("and are replaced by LinkedIn's own copy after the sync", pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => c.local).length") == 0 and pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => /Whitfield|Okoye/.test(c.participants[0] && c.participants[0].name)).every(c => c.participants[0].headline)"))
         # a second message to Dana now goes into the conversation that exists
         pg.keyboard.press("n"); time.sleep(0.2)
@@ -565,7 +564,7 @@ def run(pw):
         setq(pg, "folder:focused -is:group -onerror")
         select_first(pg, 8); open_dialog(pg)
         t0 = len(lookups())
-        paste(" ".join(link(s) for s in ["victor-hale", "rosa-lind", "nobody-1", "nobody-2"]))
+        paste(" ".join(link(s) for s in ["victor-hale", "uma-patel", "nobody-1", "nobody-2"]))
         settled()
         check("links beyond the batch size are not looked up", len(lookups()) - t0 == 2 and "2 links were not looked up" in pg.inner_text(".add-note"), [len(lookups()) - t0, pg.inner_text(".add-note")])
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3); pg.keyboard.press("Escape"); time.sleep(0.2)
@@ -590,7 +589,7 @@ def run(pw):
         check("no console errors (new message)", not pg.errs, pg.errs[:5])
         pg.context.close()
 
-    # ------------------------------------------------------------------ message requests, one person at a time
+    # ------------------------------------------------------------------ message requests to people who are not connections
     def requests():
         pg = page(gap=300)
         def paste(text):
@@ -600,58 +599,59 @@ def run(pw):
             pg.wait_for_function("!document.querySelector('.rcpt.is-pending')", timeout=timeout); time.sleep(0.15)
         link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
         ROSA = "urn:li:fsd_profile:ACoAAROSA-5"
+        TESS = "urn:li:fsd_profile:ACoAATESS-6"
         go = ".dlg-foot .btn-primary"
+        def add_by_name(name):
+            pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
 
+        # one person on their own
         pg.click(".top-actions .btn-new"); time.sleep(0.2)
         paste(link("rosa-lind")); settled()
         check("someone you share a company with is added as a message request", chips() == ["Rosa Lind [request]"], chips())
         info = pg.inner_text(".req-note")
-        check("the dialog says it is a message request that goes to one person", "message request" in info and "Rosa Lind" in info and pg.inner_text("#send-title") == "Send a message request to Rosa Lind", [info, pg.inner_text("#send-title")])
-        check("no one else can be added to it", pg.locator(".add-input").is_disabled() and "one person at a time" in pg.get_attribute(".add-input", "placeholder"))
+        check("the dialog says it is a message request", "message request" in info and "Rosa Lind" in info and pg.inner_text("#send-title") == "Send a message request to Rosa Lind", [info, pg.inner_text("#send-title")])
+        pg.click(".dlg-text"); pg.keyboard.type("Hi, quick question about docs tooling.")
+        check("the button says what is sent", pg.inner_text(go) == "Send message request" and not pg.locator(go).is_disabled(), pg.inner_text(go))
+        check("others can still be added", not pg.locator(".add-input").is_disabled() and pg.get_attribute(".add-input", "placeholder") == "Add a name, or paste LinkedIn profile links")
         pg.screenshot(path=OUT + "/17-request.png")
-        pg.click(".rcpt .chip-x"); time.sleep(0.2)
-        check("removing the person opens the list again", chips() == [] and not pg.locator(".add-input").is_disabled() and pg.inner_text("#send-title") == "New message" and pg.locator(".req-note").is_hidden())
-        # a request person pasted into a list that already has someone
-        pg.click(".add-input"); pg.keyboard.type("ana"); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
-        paste(link("rosa-lind")); settled()
-        check("in a list with others, the request person is held back", chips() == ["Ana Ruiz"] and "one person at a time" in pg.inner_text(".left-out"), [chips(), pg.inner_text(".left-out")[:200]])
-        # several links at once: the request person never blocks the rest
+        # more people: a stored conversation, a second request person (shared group) and a connection
+        add_by_name("ana")
+        check("a stored conversation joins the request person", chips() == ["Rosa Lind [request]", "Ana Ruiz"] and pg.inner_text("#send-title") == "Send one message to 2 conversations" and pg.locator(".left-out").is_hidden(), [chips(), pg.inner_text("#send-title")])
         paste(link("tess-moreno") + " " + link("dana-whitfield")); settled()
-        check("pasting several links adds the connections and holds back request people", chips() == ["Ana Ruiz", "Dana Whitfield [new]"] and "Tess Moreno" in pg.inner_text(".left-out"), chips())
+        check("several people who are not connections can be in one message", chips() == ["Rosa Lind [request]", "Ana Ruiz", "Tess Moreno [request]", "Dana Whitfield [new]"], chips())
+        info = pg.inner_text(".req-note")
+        check("the dialog names everyone who gets a message request", "Rosa Lind and Tess Moreno" in info and "separate message request" in info, info)
         paste(link("uma-patel")); settled()
-        check("a request without a shared company or group stays with LinkedIn", "Uma Patel" in pg.inner_text(".left-out") and "did not say what you share" in pg.inner_text(".left-out") and pg.locator(".left-out button:text-is('Message only Uma Patel')").count() == 0)
-        pg.click(".left-out button:text-is('Message only Rosa Lind')"); time.sleep(0.2)
-        check("Message only replaces the list with that one person", chips() == ["Rosa Lind [request]"] and "Removed Ana Ruiz and Dana Whitfield" in pg.inner_text(".add-note"), [chips(), pg.inner_text(".add-note")])
+        check("a request without a shared company or group stays with LinkedIn", "Uma Patel" in pg.inner_text(".left-out") and "did not say what you share" in pg.inner_text(".left-out") and len(chips()) == 4, [chips(), pg.inner_text(".left-out")[:200]])
+        paste(link("tess-moreno")); settled()
+        check("a request person added twice is noticed", "Tess Moreno is already in the list" in pg.inner_text(".add-note") and len(chips()) == 4, [chips(), pg.inner_text(".add-note")])
+        pg.screenshot(path=OUT + "/18-requests-batch.png")
+        # removing one request person leaves the other
+        pg.click(".rcpt [aria-label='Remove Rosa Lind']"); time.sleep(0.2)
+        info = pg.inner_text(".req-note")
+        check("removing one request person updates the note", chips() == ["Ana Ruiz", "Tess Moreno [request]", "Dana Whitfield [new]"] and "Tess Moreno is not one of your connections" in info and "Rosa" not in info, [chips(), info])
+        paste(link("rosa-lind")); settled()
+        check("and they can be added again", chips() == ["Ana Ruiz", "Tess Moreno [request]", "Dana Whitfield [new]", "Rosa Lind [request]"], chips())
         # send
         n0 = len(posts(pg))
-        pg.click(".dlg-text"); pg.keyboard.type("Hi Rosa, quick question about docs tooling.")
-        check("the button says what is sent", pg.inner_text(go) == "Send message request" and not pg.locator(go).is_disabled(), pg.inner_text(go))
+        check("the button names how many will get it", pg.inner_text(go) == "Send to 4 conversations" and not pg.locator(go).is_disabled(), pg.inner_text(go))
         pg.click(go); finished(pg)
         p = posts(pg)[n0:]
-        check("one request with the shared company, as the LinkedIn website sends it", len(p) == 1 and p[0]["body"]["hostRecipientUrns"] == [ROSA] and p[0]["body"].get("messageRequestContextByRecipient") == [{"contextEntityUrn": "urn:li:fsd_company:1035", "hostRecipientUrn": ROSA}], [x["body"] for x in p])
-        check("LinkedIn accepted it and nothing else was attempted", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.nonConnectionAttempts || 0") == 0 and pg.evaluate("__li.requestsSent") == 1 and states(pg) == ["sent"], pg.evaluate("__li.sendProblems"))
+        ctx = [x["body"].get("messageRequestContextByRecipient") for x in p]
+        check("one request each, in order", len(p) == 4 and [x["body"].get("hostRecipientUrns") for x in p] == [None, [TESS], ["urn:li:fsd_profile:ACoAADANA01"], [ROSA]], [x["body"].get("hostRecipientUrns") for x in p])
+        check("each message request carries what you share with that person, as the LinkedIn website sends it", ctx == [None, [{"contextEntityUrn": "urn:li:fsd_group:9806731", "hostRecipientUrn": TESS}], None, [{"contextEntityUrn": "urn:li:fsd_company:1035", "hostRecipientUrn": ROSA}]], ctx)
+        check("LinkedIn accepted both requests and nothing else was attempted", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.nonConnectionAttempts || 0") == 0 and pg.evaluate("__li.requestsSent") == 2 and pg.evaluate("__li.duplicates") == 0 and states(pg) == ["sent"] * 4, [pg.evaluate("__li.sendProblems"), states(pg)])
+        times = [x["at"] for x in p]
+        check("sent one at a time with the pause between", all(times[i + 1] - times[i] >= 280 for i in range(3)), [times[i + 1] - times[i] for i in range(3)])
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
-        check("the new conversation shows in the list", "You: Hi Rosa, quick question" in pg.inner_text(".list-body"))
-        # the same person again: now there is a conversation, so they can join a batch
+        txt = pg.inner_text(".list-body")
+        check("the new conversations show in the list", "Rosa Lind" in txt and "Tess Moreno" in txt and txt.count("You: Hi, quick question about docs tooling.") == 4, txt[:300])
+        # the same person again: now there is a conversation, so they are an ordinary recipient
         pg.click(".top-actions .btn-new"); time.sleep(0.2)
         paste(link("rosa-lind")); settled()
-        pg.click(".add-input"); pg.keyboard.type("ana"); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
-        check("after the first message, the person is an ordinary conversation", chips() == ["Rosa Lind", "Ana Ruiz"], chips())
+        add_by_name("ana")
+        check("after the first message, the person is an ordinary conversation", chips() == ["Rosa Lind", "Ana Ruiz"] and pg.locator(".req-note").is_hidden(), chips())
         pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
-        # a group context is sent in LinkedIn's fsd_ form
-        pg.click(".top-actions .btn-new"); time.sleep(0.2)
-        paste(link("tess-moreno")); settled()
-        n0 = len(posts(pg))
-        pg.click(".dlg-text"); pg.keyboard.type("Hello Tess."); pg.click(go); finished(pg)
-        p = posts(pg)[n0:]
-        check("a shared group is sent as LinkedIn expects", len(p) == 1 and p[0]["body"]["messageRequestContextByRecipient"][0]["contextEntityUrn"] == "urn:li:fsd_group:9806731" and pg.evaluate("__li.sendProblems") == [], [x["body"].get("messageRequestContextByRecipient") for x in p])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3); idle(pg)
-        # if a mixed list is ever forced, Send stays off and nothing goes out
-        pg.click(".top-actions .btn-new"); time.sleep(0.2)
-        pg.click(".add-input"); pg.keyboard.type("ana"); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
-        pg.evaluate("(() => { const b = LIM.app._state.batch; b.items.push(LIM.send.createItems([{recipientUrn: 'urn:li:fsd_profile:ACoAAUMA_7', requestContextUrn: 'urn:li:fsd_company:1035', name: 'Uma Patel'}], LIM.linkedin.newOriginToken)[0]); document.querySelector('.dlg-text').value = 'x'; document.querySelector('.dlg-text').dispatchEvent(new Event('input')); })()")
-        time.sleep(0.2)
-        check("a request mixed with others cannot be sent", pg.locator(go).is_disabled())
         check("no console errors (requests)", not pg.errs, pg.errs[:5])
         pg.context.close()
 

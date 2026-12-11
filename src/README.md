@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.4.0. Not affiliated with LinkedIn.
+Version 0.4.1. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.4.0.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.4.1.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -82,13 +82,13 @@ Who can be added from a profile link:
 
 - Someone you already have a conversation with: the message goes into that conversation, even if it is not stored here yet.
 - A 1st-degree connection you have never messaged: marked **new**, and sending starts the conversation.
-- Someone you are not connected to but share a company or group with: marked **request**. LinkedIn delivers the message as a message request, which they can accept or decline. A message request goes to one person at a time: while one is in the list, no one else can be added. If you paste their link into a list that already has people in it, they are listed under **Left out** with **Message only …**, which replaces the list with that person.
+- Someone you are not connected to but share a company or group with: marked **request**. LinkedIn delivers the message to each of them as a separate message request, which they can accept or decline. Several of them can go in one batch, alongside your conversations and connections.
 - Anyone else is left out, with the reason and a link to their profile. LinkedIn would send those as InMail, which the Inbox Manager does not send. Send them from LinkedIn.
 
 Limits and safeguards:
 
 - Up to 10 conversations per batch, sent one at a time, 10 seconds apart. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
-- Message requests, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
+- Message requests you have received, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
 - A message is never sent twice automatically. If LinkedIn does not confirm a message (for example the connection drops mid-send), it is marked **not confirmed** and the batch stops: check that conversation in LinkedIn before sending again.
 - If LinkedIn limits your account or signs you out, the batch stops and the rest are marked **not sent**. **Send to the N not sent** continues later.
 - Conversations that got the message leave the selection. The rest stay selected for the next batch.
