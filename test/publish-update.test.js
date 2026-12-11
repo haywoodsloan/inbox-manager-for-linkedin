@@ -4,46 +4,11 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const zlib = require("zlib");
-const { readZip, compareVersions, publish, PublishError } = require("../scripts/publish-update.js");
+const { readZip, compareVersions, publish, status, PublishError } = require("../scripts/publish-update.js");
+const { zip } = require("./zip.js");
 
 const ID = "linkedin-inbox-manager@local";
 const FEED = "https://example.github.io/lim/updates.json";
-
-// A minimal zip writer: { name: string | Buffer }, deflated unless store is true.
-function zip(files, { store = false } = {}) {
-  const locals = [], centrals = [];
-  let offset = 0;
-  for (const [name, content] of Object.entries(files)) {
-    const raw = Buffer.from(content);
-    const data = store ? raw : zlib.deflateRawSync(raw);
-    const nameBuf = Buffer.from(name);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(store ? 0 : 8, 8);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(raw.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(store ? 0 : 8, 10);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(raw.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt32LE(offset, 42);
-    locals.push(local, nameBuf, data);
-    centrals.push(central, nameBuf);
-    offset += 30 + nameBuf.length + data.length;
-  }
-  const dir = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(Object.keys(files).length, 8);
-  end.writeUInt16LE(Object.keys(files).length, 10);
-  end.writeUInt32LE(dir.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, dir, end]);
-}
 
 const manifest = (version, gecko = {}) => JSON.stringify({
   manifest_version: 2, name: "Inbox Manager for LinkedIn", version,
@@ -172,6 +137,22 @@ t("publish: refuses files that would break updates, and leaves docs/ alone", () 
     fs.writeFileSync(path.join(s.root, "src", "manifest.json"), JSON.stringify({ version: "1" }));
     assert.match(s.error(s.xpi("x.xpi", signed("0.8.0"))), /needs browser_specific_settings\.gecko\.id and update_url/);
   } finally { s.cleanup(); }
+});
+t("status: the source version and whether the feed lists it", () => {
+  const s = sandbox();
+  try {
+    assert.deepStrictEqual(status({ root: s.root }), { version: "9.9.9", published: false }, "no feed yet");
+    s.run(s.xpi("a.xpi", signed("0.6.1")));
+    assert.deepStrictEqual(status({ root: s.root }), { version: "9.9.9", published: false });
+    s.run(s.xpi("b.xpi", signed("9.9.9")));
+    assert.deepStrictEqual(status({ root: s.root }), { version: "9.9.9", published: true });
+  } finally { s.cleanup(); }
+});
+t("the repository: published .xpi files in docs/ are not ignored by git", () => {
+  const { spawnSync } = require("child_process");
+  const r = spawnSync("git", ["check-ignore", "-q", "docs/inbox_manager_for_linkedin-1.0.0.xpi"], { cwd: path.join(__dirname, "..") });
+  if (r.error) return; // no git here
+  assert.strictEqual(r.status, 1, "docs/*.xpi must be committed with updates.json");
 });
 t("the repository: src/manifest.json points at the feed in docs/, which lists this add-on", () => {
   const root = path.join(__dirname, "..");

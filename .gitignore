@@ -4,6 +4,7 @@ web-ext-artifacts/
 test/shots/
 __pycache__/
 *.xpi
+!docs/*.xpi
 .DS_Store
 Thumbs.db
 coverage/

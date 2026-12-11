@@ -1,0 +1,110 @@
+# Signs each new version on addons.mozilla.org and publishes it to the self-hosted update feed.
+#
+# On every push to main: if the version in src/manifest.json is not in docs/updates.json yet, run the
+# tests, sign that version on addons.mozilla.org (unlisted), add the signed .xpi to docs/ and commit it.
+# Then deploy docs/ to GitHub Pages, where Firefox looks for updates.
+#
+# Needs two repository secrets, from https://addons.mozilla.org/developers/addon/api/key/ :
+#   AMO_JWT_ISSUER  the "JWT issuer"
+#   AMO_JWT_SECRET  the "JWT secret"
+# and Settings > Pages > Source: GitHub Actions.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Is this version published?
+        id: check
+        run: node scripts/publish-update.js --check
+
+      - name: Check the AMO API key is set
+        if: steps.check.outputs.published == 'false'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "::error::Add the repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET (from https://addons.mozilla.org/developers/addon/api/key/), then run this workflow again."
+            exit 1
+          fi
+
+      - name: Install
+        if: steps.check.outputs.published == 'false'
+        run: npm install --no-audit --no-fund
+
+      - name: Node tests and lint
+        if: steps.check.outputs.published == 'false'
+        run: npm test && npm run lint
+
+      - uses: actions/setup-python@v6
+        if: steps.check.outputs.published == 'false'
+        with:
+          python-version: "3.12"
+
+      - name: Browser tests
+        if: steps.check.outputs.published == 'false'
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python test/ui.py
+
+      - name: Sign on addons.mozilla.org
+        if: steps.check.outputs.published == 'false'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          npm run build
+          node scripts/amo-sign.js "dist/inbox_manager_for_linkedin-$VERSION.zip" "dist/signed-$VERSION.xpi"
+
+      - name: Add it to the update feed
+        if: steps.check.outputs.published == 'false'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          node scripts/publish-update.js "dist/signed-$VERSION.xpi"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs
+          git commit -m "Publish $VERSION update"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+
+  deploy:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

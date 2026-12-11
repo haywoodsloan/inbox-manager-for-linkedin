@@ -4,7 +4,7 @@
   "private": true,
   "description": "Firefox extension: search, sort, filter and reply to LinkedIn conversations locally.",
   "scripts": {
-    "test": "node test/query.test.js && node test/unit.test.js && node test/publish-update.test.js",
+    "test": "node test/query.test.js && node test/unit.test.js && node test/publish-update.test.js && node test/amo-sign.test.js",
     "test:ui": "python3 test/ui.py",
     "coverage": "node test/coverage.js",
     "lint": "web-ext lint --source-dir src --self-hosted",

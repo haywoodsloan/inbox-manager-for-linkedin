@@ -2,7 +2,8 @@
 //   npm run publish-update -- path/to/signed.xpi
 // Copies the file to docs/ and lists it in docs/updates.json with its SHA-256 hash.
 // Firefox reads that file once a day and installs newer versions on its own.
-// Then commit docs/ and push to main.
+// Then commit docs/ and push to main. The Release workflow (.github/workflows/release.yml) does all of this
+// by itself when a new version reaches main; run it by hand only for a file signed outside the workflow.
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -114,8 +115,26 @@ function publish(xpiPath, { root = ROOT, docsDir = path.join(root, "docs") } = {
   return { version, file, entry, unchanged: false };
 }
 
+// The version in src/manifest.json, and whether docs/updates.json already lists it.
+function status({ root = ROOT, docsDir = path.join(root, "docs") } = {}) {
+  const source = parseJson(fs.readFileSync(path.join(root, "src", "manifest.json")), "src/manifest.json");
+  const feedPath = path.join(docsDir, "updates.json");
+  const feed = fs.existsSync(feedPath) ? parseJson(fs.readFileSync(feedPath), "docs/updates.json") : {};
+  const addon = ((feed.addons || {})[gecko(source).id]) || {};
+  const published = (addon.updates || []).some((u) => compareVersions(u.version, source.version) === 0);
+  return { version: source.version, published };
+}
+
 if (require.main === module) {
   const arg = process.argv[2];
+  if (arg === "--check") {
+    // For the release workflow: prints version=… and published=true|false, also to $GITHUB_OUTPUT.
+    const s = status();
+    const out = `version=${s.version}\npublished=${s.published}\n`;
+    process.stdout.write(out);
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+    process.exit(0);
+  }
   if (!arg || arg.startsWith("-")) {
     console.error("Usage: npm run publish-update -- path/to/signed.xpi");
     process.exit(2);
@@ -136,4 +155,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { readZip, compareVersions, publish, PublishError };
+module.exports = { readZip, compareVersions, publish, status, PublishError };
