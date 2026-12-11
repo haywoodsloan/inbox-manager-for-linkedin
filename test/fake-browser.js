@@ -19,6 +19,8 @@
     sendProblems: [], // anything about a send request that the real LinkedIn website would not have sent
     duplicates: 0,
     convs: [],
+    credits: 3,       // InMail credits
+    inmailsSent: 0,
   });
 
   const people = [
@@ -82,6 +84,7 @@
       entityUrn: "urn:li:msg_message:(" + li.me.urn + ",m" + msgSeq++ + ")",
       deliveredAt: at,
       body: { text },
+      subject: x.subject || null,
       messageBodyRenderFormat: x.format || "DEFAULT",
       sender: { hostIdentityUrn: fromMe ? li.me.urn : conv.other },
       actor: fromMe ? meP() : conv.otherP,
@@ -149,6 +152,10 @@
     { slug: "rosa-lind", urn: "urn:li:fsd_profile:ACoAAROSA-5", p: ["Rosa", "Lind", "Technical Writer", "DISTANCE_3"], option: "MESSAGE_REQUEST", ctx: "urn:li:fsd_company:1035" },
     { slug: "tess-moreno", urn: "urn:li:fsd_profile:ACoAATESS-6", p: ["Tess", "Moreno", "Content Designer", "DISTANCE_2"], option: "MESSAGE_REQUEST", ctx: "urn:li:fs_group:9806731" },
     { slug: "uma-patel", urn: "urn:li:fsd_profile:ACoAAUMA_7", p: ["Uma", "Patel", "Writer", "DISTANCE_3"], option: "MESSAGE_REQUEST" },
+    // LinkedIn offers InMail for everyone else who is not a connection (Victor above too).
+    { slug: "wen-li", urn: "urn:li:fsd_profile:ACoAAWEN_8", p: ["Wen", "Li", "Documentation Lead", "DISTANCE_3"], option: "PREMIUM_INMAIL" },
+    { slug: "xavier-ng", urn: "urn:li:fsd_profile:ACoAAXAVI9", p: ["Xavier", "Ng", "Editor in Chief", "DISTANCE_3"], option: "PREMIUM_INMAIL", openProfile: true },
+    { slug: "yara-said", urn: "urn:li:fsd_profile:ACoAAYARA10", p: ["Yara", "Said", "Developer Advocate", "DISTANCE_3"], option: "UPSELL" },
   ];
   function directory() {
     const list = people.map((p, i) => ({ slug: (p[0] + "-" + p[1]).toLowerCase(), urn: "urn:li:fsd_profile:P" + i, p }));
@@ -232,10 +239,15 @@
     try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
     const keys = (o) => Object.keys(o || {}).join(",");
     const toPerson = Array.isArray(b.hostRecipientUrns);
+    // The LinkedIn website's InMail form adds exactly this, and may add a subject.
+    const INMAIL = JSON.stringify({ "com.linkedin.voyager.dash.messaging.MessageCreateContent": { messageCreateContentUnion: { premiumInMail: {} } } });
+    const inmail = "hostMessageCreateContent" in b;
     if (toPerson) {
-      const wantKeys = "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken,hostRecipientUrns" + (b.messageRequestContextByRecipient ? ",messageRequestContextByRecipient" : "");
+      const wantKeys = "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken,hostRecipientUrns" + (b.messageRequestContextByRecipient ? ",messageRequestContextByRecipient" : inmail ? ",hostMessageCreateContent" : "");
       if (keys(b) !== wantKeys) return bad("top-level keys: " + keys(b));
-      if (keys(b.message) !== "body,originToken,renderContentUnions") return bad("message keys: " + keys(b.message));
+      if (inmail && JSON.stringify(b.hostMessageCreateContent) !== INMAIL) return bad("InMail content: " + JSON.stringify(b.hostMessageCreateContent));
+      if (keys(b.message) !== (inmail && "subject" in b.message ? "body,subject,originToken,renderContentUnions" : "body,originToken,renderContentUnions")) return bad("message keys: " + keys(b.message));
+      if ("subject" in b.message && (typeof b.message.subject !== "string" || !b.message.subject || b.message.subject.length > 200 || /[\r\n]/.test(b.message.subject) || b.message.subject !== b.message.subject.trim())) return bad("subject");
       if (b.hostRecipientUrns.length !== 1 || !/^urn:li:fsd_profile:[A-Za-z0-9_-]+$/.test(b.hostRecipientUrns[0])) return bad("recipients");
     } else {
       if (keys(b) !== "message,mailboxUrn,trackingId,dedupeByClientGeneratedToken") return bad("top-level keys: " + keys(b));
@@ -257,6 +269,16 @@
       const mr = b.messageRequestContextByRecipient;
       if (d.p[3] === "DISTANCE_1") {
         if (mr) li.sendProblems.push("message request context sent for a connection");
+        if (inmail) li.sendProblems.push("InMail sent to a connection");
+      } else if (inmail) {
+        // InMail: only where LinkedIn offered it, and only with a credit unless it is free.
+        const offered = (d.option || "PREMIUM_INMAIL") === "PREMIUM_INMAIL";
+        if (!offered) { li.nonConnectionAttempts = (li.nonConnectionAttempts || 0) + 1; return reply({ status: 403, json: { message: "InMail not available" } }); }
+        if (!d.openProfile) {
+          if (li.credits < 1) return reply({ status: 403, json: { message: "no InMail credits" } });
+          li.credits--;
+        }
+        li.inmailsSent++;
       } else {
         // Someone else: only a message request with what you share, as LinkedIn offered it.
         const want = d.ctx && d.ctx.replace("urn:li:fs_", "urn:li:fsd_");
@@ -264,7 +286,7 @@
         if (!okRequest) { li.nonConnectionAttempts = (li.nonConnectionAttempts || 0) + 1; return reply({ status: 403, json: { message: "not a connection" } }); }
         li.requestsSent = (li.requestsSent || 0) + 1;
       }
-      c = directWith(d.urn) || addConv({ id: "2-N" + li.convs.length, other: d.urn, otherP: member(d.p, d.urn), created: Date.now() });
+      c = directWith(d.urn) || addConv({ id: "2-N" + li.convs.length, other: d.urn, otherP: member(d.p, d.urn), created: Date.now(), extraCats: inmail ? ["INMAIL"] : [] });
     } else {
       c = li.convs.find((x) => urnOf(x) === b.message.conversationUrn);
     }
@@ -273,7 +295,7 @@
     const existing = c.messages.find((m) => m.originToken === b.message.originToken);
     if (existing && b.dedupeByClientGeneratedToken) return reply({ json: { value: { entityUrn: existing.entityUrn, deliveredAt: existing.deliveredAt, originToken: existing.originToken } } });
     if (existing) li.duplicates++;
-    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken });
+    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken, subject: b.message.subject });
     c.messages.push(m);
     return reply({ json: { value: { entityUrn: m.entityUrn, deliveredAt: m.deliveredAt, originToken: m.originToken, conversationUrn: urnOf(c) } } });
   }
@@ -306,9 +328,12 @@
       if (!d) return reply({ status: 404, json: {} });
       const existing = directWith(d.urn);
       const type = existing ? "REPLY" : d.option || (d.p[3] === "DISTANCE_1" ? "CONNECTION_MESSAGE" : "PREMIUM_INMAIL");
-      const nav = { existingConversationUrn: existing ? "urn:li:fsd_conversation:" + existing.id : null, paidInMail: type === "PREMIUM_INMAIL", recipientUrns: [d.urn] };
+      const nav = { existingConversationUrn: existing ? "urn:li:fsd_conversation:" + existing.id : null, paidInMail: type === "PREMIUM_INMAIL" && !d.openProfile, recipientUrns: [d.urn] };
       if (type === "MESSAGE_REQUEST" && d.ctx) nav.messageRequestContextUrn = d.ctx;
       return reply({ json: { data: { composeOptionType: type, composeNavigationContext: nav }, included: [] } });
+    }
+    if (u.pathname === "/voyager/api/voyagerMessagingDashCredits") {
+      return reply({ json: { data: { entityUrn: "urn:li:fsd_credits:singleton", inMail: li.credits, $type: "com.linkedin.voyager.dash.messaging.Credits" }, included: [] } });
     }
     if (u.pathname === "/voyager/api/voyagerMessagingGraphQL/graphql") {
       const qid = u.searchParams.get("queryId") || "";

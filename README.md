@@ -1,6 +1,6 @@
 # Inbox Manager for LinkedIn
 
-A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, and send one message to several conversations. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
+A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, and send one message to several conversations, including message requests and InMail to people outside your connections. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
 
 How to install and use it: [src/README.md](src/README.md). That file ships inside the extension package.
 
@@ -33,7 +33,7 @@ npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`).
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`).
 
 ## Release
 

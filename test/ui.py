@@ -512,15 +512,15 @@ def run(pw):
         settled()
         check("a connection without a conversation is added as new", chips() == ["Ana Ruiz", "Dana Whitfield [new]"] and len(lookups()) == n0 + 1, chips())
         pg.screenshot(path=OUT + "/15-new-message.png")
-        # a mixed paste: InMail-only, message-request-only, unknown, yourself, a repeat, and another connection
+        # a mixed paste: no way to message them here, message-request-only, unknown, yourself, a repeat, and another connection
         t0 = len(lookups())
-        paste("\n".join([link("victor-hale"), "see " + link("rosa-lind") + " too", link("nobody-here-123"), link("sloan"), "https://www.linkedin.com/in/ana-ruiz?trk=x", link("imani-okoye-42")]))
+        paste("\n".join([link("yara-said"), "see " + link("rosa-lind") + " too", link("nobody-here-123"), link("sloan"), "https://www.linkedin.com/in/ana-ruiz?trk=x", link("imani-okoye-42")]))
         settled()
         left = pg.inner_text(".left-out")
         check("connections and message-request people are added", chips() == ["Ana Ruiz", "Dana Whitfield [new]", "Rosa Lind [request]", "Imani Okoye [new]"], chips())
-        check("InMail-only people are left out with the reason", "Victor Hale" in left and "InMail" in left and "Rosa Lind" not in left, left[:300])
+        check("people your account cannot reach with InMail are left out with the reason", "Yara Said" in left and "InMail" in left and "does not include" in left and "Rosa Lind" not in left, left[:300])
         check("an unknown link and your own profile are explained", "nobody-here-123" in left and "No LinkedIn profile was found" in left and "your own profile" in left, left[:400])
-        check("left-out people link to their LinkedIn profile", pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)") == ["https://www.linkedin.com/in/victor-hale", "https://www.linkedin.com/in/sloan"], pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)"))
+        check("left-out people link to their LinkedIn profile", pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)") == ["https://www.linkedin.com/in/yara-said", "https://www.linkedin.com/in/sloan"], pg.evaluate("[...document.querySelectorAll('.left-out a')].map(a => a.href)"))
         check("a repeat is noticed", "Ana Ruiz is already in the list" in pg.inner_text(".add-note"), pg.inner_text(".add-note"))
         times = lookups()[t0:]
         check("lookups run one at a time, a second apart", len(times) == 6 and all(times[i + 1] - times[i] >= 950 for i in range(len(times) - 1)), [times[i + 1] - times[i] for i in range(len(times) - 1)])
@@ -655,7 +655,100 @@ def run(pw):
         check("no console errors (requests)", not pg.errs, pg.errs[:5])
         pg.context.close()
 
-    scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("requests", requests)]
+    # ------------------------------------------------------------------ InMail to people LinkedIn offers it for
+    def inmail():
+        pg = page(gap=300)
+        def paste(text):
+            pg.evaluate("t => { const el = document.querySelector('.add-input'); el.focus(); const dt = new DataTransfer(); dt.setData('text/plain', t); el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }", text)
+        def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.querySelector('.rcpt-tag') ? ' [' + li.querySelector('.rcpt-tag').textContent + ']' : ''))")
+        def settled(timeout=30000):
+            pg.wait_for_function("!document.querySelector('.rcpt.is-pending') && !(LIM.app._state.batch && LIM.app._state.batch.creditsBusy)", timeout=timeout); time.sleep(0.15)
+        link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
+        VIC = "urn:li:fsd_profile:ACoAAVICT_4"
+        XAV = "urn:li:fsd_profile:ACoAAXAVI9"
+        go = ".dlg-foot .btn-primary"
+        credit_reads = lambda: pg.evaluate("__li.log.filter(e => /voyagerMessagingDashCredits/.test(e.path)).length")
+        def add_by_name(name):
+            pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
+        def new_dialog():
+            pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        def close_dialog():
+            pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
+
+        # one person on their own
+        new_dialog()
+        check("no subject box until someone gets InMail", pg.locator(".subject-input").is_hidden())
+        paste(link("victor-hale")); settled()
+        check("someone LinkedIn offers InMail for is added as InMail", chips() == ["Victor Hale [InMail]"], chips())
+        info = pg.inner_text(".in-note")
+        check("the dialog says it is InMail and what it uses", "Victor Hale is not one of your connections" in info and "as InMail" in info and "uses 1 of your 3 InMail credits" in info and pg.inner_text("#send-title") == "Send an InMail to Victor Hale", [info, pg.inner_text("#send-title")])
+        check("the credit balance is read from LinkedIn once", credit_reads() == 1, credit_reads())
+        check("a subject box appears for InMail", pg.locator(".subject-input").is_visible() and pg.evaluate("[...document.querySelectorAll('.send-dlg h3')].filter(e => !e.hidden).map(e => e.textContent)") == ["To", "Subject", "Message"], pg.evaluate("[...document.querySelectorAll('.send-dlg h3')].filter(e => !e.hidden).map(e => e.textContent)"))
+        pg.click(".dlg-text"); pg.keyboard.type("Hi Victor, I lead the docs team at Contoso and had a question about your style guide.")
+        check("the button says what is sent", pg.inner_text(go) == "Send InMail" and not pg.locator(go).is_disabled(), pg.inner_text(go))
+        pg.screenshot(path=OUT + "/19-inmail.png")
+        # an Open Profile, someone the account cannot send InMail to, and a stored conversation
+        paste(link("xavier-ng") + " " + link("yara-said")); settled()
+        add_by_name("ana")
+        check("an Open Profile is added as free InMail next to the others", chips() == ["Victor Hale [InMail]", "Xavier Ng [free InMail]", "Ana Ruiz"], chips())
+        info = pg.inner_text(".in-note")
+        check("the note names everyone who gets InMail and what it uses", "Victor Hale and Xavier Ng are not your connections" in info and "separate InMail" in info and "uses 1 of your 3 InMail credits" in info and "Xavier Ng has an Open Profile, so theirs is free" in info, info)
+        check("the balance is not read again for every person", credit_reads() == 1, credit_reads())
+        left = pg.inner_text(".left-out")
+        check("someone LinkedIn only offers Premium for is left out", "Yara Said" in left and "does not include" in left, left[:200])
+        check("with others in the list, the subject box says only InMail has one", pg.evaluate("[...document.querySelectorAll('.send-dlg h3')].filter(e => !e.hidden).map(e => e.textContent)")[1] == "InMail subject" and "Only InMail" in pg.get_attribute(".subject-input", "placeholder"))
+        check("a subject is limited to LinkedIn's 200 characters", pg.get_attribute(".subject-input", "maxlength") == "200")
+        pg.fill(".subject-input", "Docs tooling question")
+        pg.screenshot(path=OUT + "/20-inmail-batch.png")
+        n0 = len(posts(pg))
+        check("the button names how many will get it", pg.inner_text(go) == "Send to 3 conversations", pg.inner_text(go))
+        pg.click(go); finished(pg)
+        p = posts(pg)[n0:]
+        check("one request each, in order", [x["body"].get("hostRecipientUrns") for x in p] == [[VIC], [XAV], None], [x["body"].get("hostRecipientUrns") for x in p])
+        check("InMail carries the subject and LinkedIn's InMail content; the conversation gets neither", [x["body"]["message"].get("subject") for x in p] == ["Docs tooling question", "Docs tooling question", None] and [("hostMessageCreateContent" in x["body"]) for x in p] == [True, True, False], [list(x["body"].keys()) for x in p])
+        check("LinkedIn accepted both InMails and used one credit", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.inmailsSent") == 2 and pg.evaluate("__li.credits") == 2 and pg.evaluate("__li.nonConnectionAttempts || 0") == 0 and pg.evaluate("__li.duplicates") == 0 and states(pg) == ["sent"] * 3, [pg.evaluate("__li.sendProblems"), pg.evaluate("__li.credits"), states(pg)])
+        check("the progress shows the subject", pg.inner_text(".send-subject") == "InMail subject: Docs tooling question", pg.inner_text(".send-subject"))
+        times = [x["at"] for x in p]
+        check("sent one at a time with the pause between", all(times[i + 1] - times[i] >= 280 for i in range(2)), [times[i + 1] - times[i] for i in range(2)])
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        setq(pg, "is:inmail")
+        txt = pg.inner_text(".list-body")
+        check("the new conversations are listed as InMail", "Victor Hale" in txt and "Xavier Ng" in txt, txt[:300])
+        setq(pg, "")
+        # no credits left
+        pg.evaluate("(() => { __li.credits = 0; })()")
+        new_dialog()
+        paste(link("wen-li")); settled()
+        add_by_name("ana")
+        warn = pg.inner_text(".credit-warn")
+        check("without enough credits, Send is off and the dialog says why", "You have 0 InMail credits left" in warn and "Wen Li" in warn and pg.locator(go).is_disabled(), warn)
+        pg.click(".credit-warn .linklike"); time.sleep(0.2)
+        check("one click takes out the people who need a credit", chips() == ["Ana Ruiz"] and pg.locator(".credit-warn").is_hidden() and pg.locator(".in-note").is_hidden() and pg.locator(".subject-input").is_hidden(), chips())
+        close_dialog()
+        # credits used up between adding and sending
+        pg.evaluate("(() => { __li.credits = 1; })()")
+        new_dialog()
+        paste(link("wen-li")); settled()
+        check("one credit left is enough for one InMail", "uses 1 of your 1 InMail credit." in pg.inner_text(".in-note"), pg.inner_text(".in-note"))
+        pg.evaluate("(() => { __li.credits = 0; })()")
+        pg.click(".dlg-text"); pg.keyboard.type("Hello Wen")
+        n0 = len(posts(pg))
+        pg.click(go); time.sleep(1.2); idle(pg)
+        check("the balance is checked again before sending, and nothing goes out without credits", len(posts(pg)) == n0 and "Nothing was sent" in pg.inner_text(".send-dlg") and pg.inner_text("#send-title") == "Send an InMail to Wen Li" and pg.locator(".credit-warn").is_visible(), [len(posts(pg)) - n0, pg.inner_text("#send-title")])
+        close_dialog()
+        # LinkedIn refuses the InMail anyway
+        pg.evaluate("(() => { __li.credits = 5; __li.hook = e => e.method === 'POST' && /hostMessageCreateContent/.test(e.body || '') ? {status: 403, json: {}} : null; })()")
+        new_dialog()
+        paste(link("wen-li")); settled()
+        pg.click(".dlg-text"); pg.keyboard.type("Hello Wen")
+        pg.click(go); finished(pg)
+        check("a refused InMail is explained", states(pg) == ["failed"] and "refused this InMail" in pg.inner_text(".send-item.is-failed"), [states(pg), pg.inner_text(".send-list")])
+        pg.evaluate("(() => { __li.hook = null; })()")
+        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        check("no console errors (InMail)", not pg.errs, pg.errs[:5])
+        pg.context.close()
+
+    scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("requests", requests), ("inmail", inmail)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

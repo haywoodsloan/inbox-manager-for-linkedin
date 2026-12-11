@@ -20,25 +20,37 @@
   }
 
   // One entry per recipient: a conversation (urn), or a person with no conversation yet
-  // (recipientUrn): a connection, or someone else reached by a message request
-  // (requestContextUrn). Every entry is sent on its own, so message requests can share a batch
+  // (recipientUrn): a connection, someone else reached by a message request
+  // (requestContextUrn), or someone reached by InMail (inmail; free when LinkedIn says it uses
+  // no credit). Every entry is sent on its own, so message requests and InMail can share a batch
   // with anyone else. Each keeps its own message ID so a repeat can be recognized by LinkedIn.
   function createItems(list, newToken) {
-    return list.map((x) => ({
-      urn: x.urn || null,
-      recipientUrn: x.recipientUrn || null,
-      requestContextUrn: (!x.urn && x.requestContextUrn) || null,
-      isNew: !x.urn && !!x.recipientUrn,
-      isRequest: !x.urn && !!x.recipientUrn && !!x.requestContextUrn,
-      person: x.person || null,
-      name: x.name,
-      state: "waiting",
-      attempts: 0,
-      originToken: newToken(),
-      error: "",
-      code: "",
-      at: 0,
-    }));
+    return list.map((x) => {
+      const isRequest = !x.urn && !!x.recipientUrn && !!x.requestContextUrn;
+      const isInmail = !x.urn && !!x.recipientUrn && !isRequest && !!x.inmail;
+      return {
+        urn: x.urn || null,
+        recipientUrn: x.recipientUrn || null,
+        requestContextUrn: (isRequest && x.requestContextUrn) || null,
+        isNew: !x.urn && !!x.recipientUrn,
+        isRequest,
+        isInmail,
+        free: isInmail && x.free === true,
+        person: x.person || null,
+        name: x.name,
+        state: "waiting",
+        attempts: 0,
+        originToken: newToken(),
+        error: "",
+        code: "",
+        at: 0,
+      };
+    });
+  }
+
+  // InMail credits the entries still to be sent would use. Free InMail uses none.
+  function creditsNeeded(items) {
+    return items.filter((i) => i.isInmail && !i.free && ["waiting", "failed", "not-sent"].includes(i.state)).length;
   }
 
   function summarize(items) {
@@ -93,6 +105,6 @@
     return Object.assign(summarize(items), { halted, stopped: stopNow() });
   }
 
-  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, summarize, requeue, runBatch };
+  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, creditsNeeded, summarize, requeue, runBatch };
   LIM.send = api;
 })(window.LIM = window.LIM || {});

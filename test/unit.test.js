@@ -377,7 +377,7 @@ t("people: LinkedIn's own messaging option decides what can be sent", () => {
   assert.deepStrictEqual(kind({ composeOptionType: "CONNECTION_MESSAGE", composeNavigationContext: { existingConversationUrn: null, paidInMail: false } }), { kind: "new", conversationUrn: null, reason: "" });
   // a connection whose old conversation LinkedIn still lists: write into that conversation
   assert.strictEqual(kind({ composeOptionType: "CONNECTION_MESSAGE", composeNavigationContext: { existingConversationUrn: "urn:li:fsd_conversation:2-old" } }).kind, "conversation");
-  for (const type of ["PREMIUM_INMAIL", "UPSELL", "FREE_INMAIL", "HIGH_INTENT", "SOMETHING_NEW", "", undefined]) {
+  for (const type of ["UPSELL", "FREE_INMAIL", "RECRUITER_INMAIL", "HIGH_INTENT", "SOMETHING_NEW", "", undefined]) {
     const k = kind({ composeOptionType: type, composeNavigationContext: { paidInMail: false } });
     assert.strictEqual(k.kind, "blocked", String(type));
     assert.ok(/connection/i.test(k.reason) && /from LinkedIn/.test(k.reason), k.reason);
@@ -401,10 +401,14 @@ t("people: a pasted link is looked up and classified", async () => {
   r = await x.c.resolveRecipient("josé-garcía");
   assert.strictEqual(x.calls[0].path, PROFILE("jos%C3%A9-garc%C3%ADa"));
   assert.deepStrictEqual([r.kind, r.conversationUrn], ["conversation", "urn:li:msg_conversation:(" + ME + ",2-zz)"]);
-  // not a connection
+  // not a connection, and the account cannot send InMail
+  x = clientWith((req) => (req.path.includes("/identity/") ? profileRes(DANA, "Dana", "Whitfield") : composeRes("UPSELL")));
+  r = await x.c.resolveRecipient("dana-w");
+  assert.deepStrictEqual([r.kind, /connection/i.test(r.reason), /InMail/.test(r.reason)], ["blocked", true, true]);
+  // not a connection, InMail offered (free here: paidInMail is false)
   x = clientWith((req) => (req.path.includes("/identity/") ? profileRes(DANA, "Dana", "Whitfield") : composeRes("PREMIUM_INMAIL")));
   r = await x.c.resolveRecipient("dana-w");
-  assert.deepStrictEqual([r.kind, /connection/i.test(r.reason)], ["blocked", true]);
+  assert.deepStrictEqual([r.kind, r.free, r.conversationUrn, x.calls.length], ["inmail", true, null, 2]);
   // your own profile: no second request
   x = clientWith(() => profileRes(ME, "Sloan", "Haywood"));
   r = await x.c.resolveRecipient("sloan");
@@ -539,6 +543,107 @@ t("requests: message requests go in a batch with anyone else, each sent on its o
     return { at: 1 };
   } });
   assert.deepStrictEqual([again.map((i) => i.state), res2.halted], [["failed", "sent", "sent"], ""]);
+});
+
+
+// ---------------------------------------------------------------- InMail: people LinkedIn offers InMail for
+t("inmail: LinkedIn's InMail option is accepted; free only when LinkedIn says so", () => {
+  const kind = (nav) => L.composeKind({ composeOptionType: "PREMIUM_INMAIL", composeNavigationContext: nav }, ME);
+  assert.deepStrictEqual(kind({ existingConversationUrn: null, paidInMail: true, recipientUrns: ["urn:li:fsd_profile:V"] }), { kind: "inmail", conversationUrn: null, free: false, reason: "" });
+  assert.strictEqual(kind({ paidInMail: false }).free, true, "Open Profile");
+  for (const unclear of [{}, { paidInMail: null }, { paidInMail: "false" }, { paidInMail: 0 }, undefined]) assert.strictEqual(kind(unclear).free, false, JSON.stringify(unclear));
+  // an account without InMail: left to LinkedIn, and the reason says why
+  const up = L.composeKind({ composeOptionType: "UPSELL", composeNavigationContext: {} }, ME);
+  assert.ok(up.kind === "blocked" && /InMail/.test(up.reason) && /from LinkedIn/.test(up.reason), up.reason);
+});
+t("inmail: the request matches what the LinkedIn website's InMail form sends", async () => {
+  const VIC = "urn:li:fsd_profile:ACoAAVICT_4";
+  const token = "00010203-0405-4607-8809-0a0b0c0d0eff";
+  const ok = { status: 200, text: JSON.stringify({ value: { entityUrn: "urn:li:msg_message:5", deliveredAt: 777, conversationUrn: "urn:li:msg_conversation:(" + ME + ",2-in==)" } }) };
+  const CONTENT = { "com.linkedin.voyager.dash.messaging.MessageCreateContent": { messageCreateContentUnion: { premiumInMail: {} } } };
+  let x = clientWith(() => ok);
+  const sent = await x.c.sendToMember(VIC, " Hello Victor ", { originToken: token, inmail: true, subject: "  Docs\r\ntooling  " });
+  assert.deepStrictEqual([sent.text, sent.subject, sent.at, sent.conversationUrn, x.calls.length], ["Hello Victor", "Docs tooling", 777, "urn:li:msg_conversation:(" + ME + ",2-in==)", 1]);
+  assert.deepStrictEqual([x.calls[0].method, x.calls[0].path, x.calls[0].accept, x.calls[0].contentType], ["POST", L.SEND_PATH, "application/json", "text/plain;charset=UTF-8"]);
+  // LinkedIn's script: the subject inside the message, then the InMail content after hostRecipientUrns.
+  assert.strictEqual(x.calls[0].body, JSON.stringify({
+    message: { body: { text: "Hello Victor", attributes: [] }, subject: "Docs tooling", originToken: token, renderContentUnions: [] },
+    mailboxUrn: ME, trackingId: L.trackingIdFor(token), dedupeByClientGeneratedToken: false, hostRecipientUrns: [VIC],
+    hostMessageCreateContent: CONTENT,
+  }));
+  // no subject: the key is left out, as the website does
+  for (const subject of [undefined, "", "   ", "\n"]) {
+    x = clientWith(() => ok);
+    await x.c.sendToMember(VIC, "hi", { originToken: token, inmail: true, subject });
+    assert.strictEqual(x.calls[0].body, JSON.stringify({ message: { body: { text: "hi", attributes: [] }, originToken: token, renderContentUnions: [] }, mailboxUrn: ME, trackingId: L.trackingIdFor(token), dedupeByClientGeneratedToken: false, hostRecipientUrns: [VIC], hostMessageCreateContent: CONTENT }), JSON.stringify(subject));
+    assert.strictEqual((await x.c.sendToMember(VIC, "hi", { inmail: true, subject })).subject, "");
+  }
+  // a repeat after an unknown result asks LinkedIn to drop the duplicate
+  x = clientWith(() => ok);
+  await x.c.sendToMember(VIC, "hi", { originToken: token, inmail: true, dedupe: true });
+  assert.strictEqual(JSON.parse(x.calls[0].body).dedupeByClientGeneratedToken, true);
+  // a subject only goes with InMail
+  x = clientWith(() => ok);
+  await x.c.sendToMember(VIC, "hi", { subject: "Not InMail" });
+  await x.c.sendToMember(VIC, "hi", { subject: "Not InMail", requestContextUrn: "urn:li:fsd_company:1035" });
+  assert.ok(x.calls.every((c) => !("subject" in JSON.parse(c.body).message) && !("hostMessageCreateContent" in JSON.parse(c.body))));
+  // limits and odd input never leave
+  x = clientWith(() => ok);
+  assert.strictEqual(await codeOf(x.c.sendToMember(VIC, "hi", { inmail: true, subject: "s".repeat(L.MAX_SUBJECT_LENGTH + 1) })), "rejected");
+  assert.strictEqual(await codeOf(x.c.sendToMember(VIC, "x".repeat(L.MAX_MESSAGE_LENGTH + 1), { inmail: true })), "rejected");
+  assert.strictEqual(await codeOf(x.c.sendToMember(VIC, "hi", { inmail: true, requestContextUrn: "urn:li:fsd_company:1035" })), "rejected", "InMail or a message request, not both");
+  for (const bad of [5, {}, ["a"]]) assert.strictEqual(await codeOf(x.c.sendToMember(VIC, "hi", { inmail: true, subject: bad })), "rejected", JSON.stringify(bad));
+  for (const bad of [CONV, ME, "urn:li:fsd_company:1"]) assert.strictEqual(await codeOf(x.c.sendToMember(bad, "hi", { inmail: true })), "rejected", bad);
+  assert.strictEqual(x.calls.length, 0);
+  // exactly 200 characters is fine
+  await x.c.sendToMember(VIC, "hi", { inmail: true, subject: "s".repeat(L.MAX_SUBJECT_LENGTH) });
+  assert.strictEqual(JSON.parse(x.calls[0].body).message.subject.length, 200);
+  // LinkedIn refusing the InMail (for example no credits left) is one refused request
+  for (const [res, want] of [[{ status: 403, text: "" }, "refused"], [{ status: 400, text: "" }, "rejected"], [{ status: 500, text: "" }, "unconfirmed"]]) {
+    x = clientWith(() => res);
+    assert.strictEqual(await codeOf(x.c.sendToMember(VIC, "hi", { inmail: true })), want);
+    assert.strictEqual(x.calls.length, 1);
+  }
+});
+t("inmail: the credit balance is read the way the LinkedIn website reads it", async () => {
+  const credits = (inMail) => ({ status: 200, text: JSON.stringify({ data: { entityUrn: "urn:li:fsd_credits:singleton", inMail, $type: "com.linkedin.voyager.dash.messaging.Credits" }, included: [] }) });
+  let x = clientWith(() => credits(4));
+  assert.strictEqual(await x.c.getInMailCredits(), 4);
+  assert.deepStrictEqual([x.calls[0].path, x.calls[0].method, x.calls[0].accept], ["/voyager/api/voyagerMessagingDashCredits", undefined, "application/vnd.linkedin.normalized+json+2.1"]);
+  assert.strictEqual(await clientWith(() => credits(0)).c.getInMailCredits(), 0);
+  // LinkedIn not saying is "unknown", not zero
+  for (const res of [credits(null), credits("5"), credits(-1), { status: 200, text: "{}" }, { status: 404, text: "{}" }, { status: 403, text: "" }, { status: 500, text: "" }, { status: 200, text: "not json" }]) {
+    assert.strictEqual(await clientWith(() => res).c.getInMailCredits(), null, JSON.stringify(res).slice(0, 80));
+  }
+  // problems with the account or the tab still stop what is going on
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 429, text: "" })).c.getInMailCredits()), "rate-limited");
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 0, error: "x" })).c.getInMailCredits()), "network");
+  assert.strictEqual(await codeOf(clientWith(() => { throw new Error("no tab"); }).c.getInMailCredits()), "no-tab");
+});
+t("inmail: InMail goes in a batch with anyone else; only paid InMail counts against credits", async () => {
+  let k = 0;
+  const make = (list) => SEND.createItems(list, () => "tok" + k++);
+  const vic = { recipientUrn: "urn:li:fsd_profile:V", inmail: true, name: "Victor Hale" };
+  const xav = { recipientUrn: "urn:li:fsd_profile:X", inmail: true, free: true, name: "Xavier Ng" };
+  const items = make([vic, { urn: "c0", name: "Ana" }, xav, { recipientUrn: "urn:li:fsd_profile:R", requestContextUrn: "urn:li:fsd_company:1", name: "Rosa" }]);
+  assert.deepStrictEqual(items.map((i) => [i.isNew, i.isInmail, i.free, i.isRequest]), [[true, true, false, false], [false, false, false, false], [true, true, true, false], [true, false, false, true]]);
+  // InMail cannot also be a message request or go into a conversation
+  assert.deepStrictEqual(make([{ urn: "c1", inmail: true, name: "C" }, { recipientUrn: "urn:li:fsd_profile:Q", inmail: true, requestContextUrn: "urn:li:fsd_company:2", name: "Q" }]).map((i) => [i.isInmail, i.isRequest]), [[false, false], [false, true]]);
+  assert.strictEqual(SEND.creditsNeeded(items), 1);
+  assert.strictEqual(SEND.creditsNeeded(make([vic, vic, xav])), 2);
+  const seen = [];
+  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => {
+    seen.push([it.recipientUrn || it.urn, it.isInmail]);
+    if (it.recipientUrn === "urn:li:fsd_profile:V") { const e = new Error("LinkedIn refused this InMail."); e.code = "refused"; throw e; }
+    return { at: 1 };
+  } });
+  assert.deepStrictEqual(seen, [["urn:li:fsd_profile:V", true], ["c0", false], ["urn:li:fsd_profile:X", true], ["urn:li:fsd_profile:R", false]]);
+  assert.deepStrictEqual(items.map((i) => i.state), ["failed", "sent", "sent", "sent"], "a refused InMail does not stop the others");
+  assert.strictEqual(SEND.creditsNeeded(items), 1, "the refused InMail would still need its credit");
+  SEND.requeue(items);
+  assert.strictEqual(SEND.creditsNeeded(items), 1);
+  items[0].state = "sent";
+  assert.strictEqual(SEND.creditsNeeded(items), 0);
 });
 
 // ---------------------------------------------------------------- storage

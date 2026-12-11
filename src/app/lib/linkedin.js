@@ -19,7 +19,9 @@
 
   const GRAPHQL_PATH = "/voyager/api/voyagerMessagingGraphQL/graphql";
   const SEND_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage";
-  const MAX_MESSAGE_LENGTH = 8000;
+  const CREDITS_PATH = "/voyager/api/voyagerMessagingDashCredits";
+  const MAX_MESSAGE_LENGTH = 8000; // LinkedIn's limit for messages and for InMail
+  const MAX_SUBJECT_LENGTH = 200;  // InMail subject
   const NORMALIZED = "application/vnd.linkedin.normalized+json+2.1";
   const PROFILE_DECORATION = "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93";
   const PROFILE_URN = /^urn:li:fsd_profile:[A-Za-z0-9_-]+$/;
@@ -171,12 +173,15 @@
   }
 
   // What LinkedIn's own "message this person" option allows from here. Returns
-  // { kind: "conversation" | "new" | "request" | "blocked", conversationUrn, reason } (+ contextUrn for a request).
+  // { kind: "conversation" | "new" | "request" | "inmail" | "blocked", conversationUrn, reason }
+  // (+ contextUrn for a request, + free for InMail).
   //   conversation: there is a conversation with this person; write into it.
   //   new: a 1st-degree connection with no conversation yet.
   //   request: not a connection, but you share a company or group, so LinkedIn takes a free
   //     message request. contextUrn names what you share. Each request goes to that one person.
-  //   blocked: anyone else. InMail is not sent from the Inbox Manager.
+  //   inmail: not a connection; LinkedIn offers InMail. free: LinkedIn says this one uses no
+  //     InMail credit (the person has an Open Profile). Otherwise it uses one credit.
+  //   blocked: anyone else, for example when your account cannot send InMail.
   function composeKind(option, meUrn) {
     const o = option || {};
     const type = typeof o.composeOptionType === "string" ? o.composeOptionType : "";
@@ -190,9 +195,12 @@
       if (CONTEXT_URN.test(ctx)) return { kind: "request", conversationUrn: null, contextUrn: ctx, reason: "" };
       return { kind: "blocked", conversationUrn: null, reason: "Not one of your connections, and LinkedIn did not say what you share with them. Send it from LinkedIn." };
     }
+    // The LinkedIn website's own InMail form. paidInMail is false only when the InMail is free.
+    if (type === "PREMIUM_INMAIL") return { kind: "inmail", conversationUrn: null, free: nav.paidInMail === false, reason: "" };
     let reason = "Not one of your connections. Message this person from LinkedIn.";
     if (type === "REPLY") reason = "LinkedIn did not say which conversation to use. Message this person from LinkedIn.";
-    else if (/INMAIL|UPSELL/.test(type)) reason = "Not one of your connections: LinkedIn would send this as InMail. Send it from LinkedIn.";
+    else if (type === "UPSELL") reason = "Not one of your connections. LinkedIn only lets you message them with InMail, which your account does not include. Send it from LinkedIn.";
+    else if (/INMAIL/.test(type)) reason = "Not one of your connections, and LinkedIn offers a kind of InMail the Inbox Manager does not send. Send it from LinkedIn.";
     return { kind: "blocked", conversationUrn: null, reason };
   }
 
@@ -216,19 +224,30 @@
     return out;
   }
 
+  // What the LinkedIn website adds to a first message to make it an InMail.
+  const PREMIUM_INMAIL_CONTENT = { "com.linkedin.voyager.dash.messaging.MessageCreateContent": { messageCreateContentUnion: { premiumInMail: {} } } };
+
+  // An InMail subject as LinkedIn takes it: one line, trimmed. Empty means no subject.
+  function cleanSubject(s) {
+    return typeof s === "string" ? s.replace(/\s*[\r\n\t]+\s*/g, " ").trim() : "";
+  }
+
   // The same request body the LinkedIn website sends for a text message: into an existing
   // conversation (o.conversationUrn), as the first message to a connection (o.recipientUrn),
-  // or as a message request to someone else (o.recipientUrn + o.requestContextUrn).
+  // as a message request to someone else (o.recipientUrn + o.requestContextUrn), or as InMail
+  // (o.recipientUrn + o.inmail, with an optional o.subject).
   function buildSendBody(o) {
     if (o.recipientUrn) {
+      const subject = o.inmail ? cleanSubject(o.subject) : "";
       const body = {
-        message: { body: { text: o.text, attributes: [] }, originToken: o.originToken, renderContentUnions: [] },
+        message: { body: { text: o.text, attributes: [] }, subject: subject || undefined, originToken: o.originToken, renderContentUnions: [] },
         mailboxUrn: o.mailboxUrn,
         trackingId: trackingIdFor(o.originToken),
         dedupeByClientGeneratedToken: !!o.dedupe,
         hostRecipientUrns: [o.recipientUrn],
       };
       if (o.requestContextUrn) body.messageRequestContextByRecipient = [{ contextEntityUrn: o.requestContextUrn, hostRecipientUrn: o.recipientUrn }];
+      else if (o.inmail) body.hostMessageCreateContent = PREMIUM_INMAIL_CONTENT;
       return JSON.stringify(body);
     }
     return JSON.stringify({
@@ -414,6 +433,7 @@
       const body = typeof text === "string" ? text.trim() : "";
       if (!body) throw new LinkedInError("rejected", "Write a message first.");
       if (body.length > MAX_MESSAGE_LENGTH) throw new LinkedInError("rejected", "LinkedIn messages can be up to " + MAX_MESSAGE_LENGTH.toLocaleString("en-US") + " characters.");
+      if (target.inmail && cleanSubject(target.subject).length > MAX_SUBJECT_LENGTH) throw new LinkedInError("rejected", "An InMail subject can be up to " + MAX_SUBJECT_LENGTH + " characters.");
       const originToken = p.originToken || newOriginToken();
       const j = await request({
         method: "POST",
@@ -424,7 +444,7 @@
       });
       const v = (j && j.value && typeof j.value === "object" ? j.value : j) || {};
       const conv = typeof v.conversationUrn === "string" && CONVERSATION_URN.test(v.conversationUrn) ? v.conversationUrn : target.conversationUrn || null;
-      return { originToken, text: body, urn: v.entityUrn || v.backendUrn || "", at: Number(v.deliveredAt) || Date.now(), conversationUrn: conv };
+      return { originToken, text: body, subject: target.inmail ? cleanSubject(target.subject) : "", urn: v.entityUrn || v.backendUrn || "", at: Number(v.deliveredAt) || Date.now(), conversationUrn: conv };
     }
 
     // Into an existing conversation.
@@ -433,14 +453,35 @@
       return post({ conversationUrn }, text, o);
     }
 
-    // The first message to someone you have no conversation with yet: a connection, or, with
-    // o.requestContextUrn from resolveRecipient, a message request to someone who is not.
+    // The first message to someone you have no conversation with yet: a connection; with
+    // o.requestContextUrn from resolveRecipient, a message request to someone who is not; or
+    // with o.inmail, an InMail (o.subject is optional).
     function sendToMember(profileUrn, text, o) {
       const bad = () => Promise.reject(new LinkedInError("rejected", "This person cannot be messaged from the Inbox Manager."));
       if (typeof profileUrn !== "string" || !PROFILE_URN.test(profileUrn) || profileUrn === meUrn) return bad();
-      const ctx = o ? o.requestContextUrn : undefined;
+      const p = o || {};
+      const ctx = p.requestContextUrn;
       if (ctx != null && (typeof ctx !== "string" || !CONTEXT_URN.test(ctx))) return bad();
+      if (p.inmail) {
+        if (ctx != null || (p.subject != null && typeof p.subject !== "string")) return bad();
+        return post({ recipientUrn: profileUrn, inmail: true, subject: p.subject || "" }, text, o);
+      }
       return post(ctx ? { recipientUrn: profileUrn, requestContextUrn: ctx } : { recipientUrn: profileUrn }, text, o);
+    }
+
+    // How many InMail credits the account has, as the LinkedIn website shows it next to its
+    // InMail form. null when LinkedIn does not say.
+    async function getInMailCredits() {
+      let j;
+      try {
+        j = await request({ path: CREDITS_PATH, accept: NORMALIZED });
+      } catch (e) {
+        if (["rate-limited", "no-tab", "network"].includes(e.code)) throw e;
+        return null;
+      }
+      const d = (j && j.data && typeof j.data === "object" ? j.data : j) || {};
+      const n = d.inMail;
+      return typeof n === "number" && isFinite(n) && n >= 0 ? Math.floor(n) : null;
     }
 
     // Looks up the person behind a profile link (its /in/ name or ID) and asks LinkedIn how a
@@ -478,11 +519,11 @@
       return Object.assign(person, composeKind((c && c.data) || c, meUrn));
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, resolveRecipient, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, resolveRecipient, getInMailCredits, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {
-    createClient, normConversation, normMessage, normParticipant, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind,
-    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, SEND_PATH, LinkedInError,
+    createClient, normConversation, normMessage, normParticipant, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
+    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, SEND_PATH, CREDITS_PATH, LinkedInError,
   };
 })(window.LIM = window.LIM || {});

@@ -877,16 +877,17 @@
   }
 
   // Shows a message that LinkedIn accepted in the local copy of the conversation. `person` is
-  // given when the conversation may not be stored here yet (started from a profile link).
-  function recordSent(urn, sent, person) {
+  // given when the conversation may not be stored here yet (started from a profile link);
+  // `inmail` when that conversation was started with InMail.
+  function recordSent(urn, sent, person, inmail) {
     const at = sent.at || Date.now();
-    const m = { urn: sent.urn || "", at, text: sent.text, subject: "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: 0 };
+    const m = { urn: sent.urn || "", at, text: sent.text, subject: sent.subject || "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: 0 };
     let conv = urn ? D.conversations[urn] : null;
     if (!conv && urn && person) {
       const id = (urn.match(/,([^,()]+)\)$/) || [])[1];
       conv = D.conversations[urn] = {
         urn, url: id ? L.safeUrl("https://www.linkedin.com/messaging/thread/" + encodeURIComponent(id) + "/", ["linkedin.com"]) : null,
-        title: "", group: false, participants: [person], categories: ["INBOX", "PRIMARY_INBOX"], folder: "focused", inmail: false,
+        title: "", group: false, participants: [person], categories: inmail ? ["INBOX", "PRIMARY_INBOX", "INMAIL"] : ["INBOX", "PRIMARY_INBOX"], folder: "focused", inmail: !!inmail,
         unread: 0, read: true, lastActivityAt: at, createdAt: at, last: m, local: Date.now(),
       };
     }
@@ -922,6 +923,10 @@
       addList: h("ul", { class: "add-options", id: "add-options", role: "listbox", hidden: true }),
       addNote: h("p", { class: "dlg-note add-note", role: "status" }),
       reqNote: h("p", { class: "dlg-note req-note", role: "note" }),
+      inNote: h("p", { class: "dlg-note in-note", role: "note" }),
+      credits: h("p", { class: "dlg-warn credit-warn", role: "alert" }),
+      subjectHead: h("h3", { text: "Subject" }),
+      subject: h("input", { class: "subject-input", type: "text", autocomplete: "off", maxlength: String(L.MAX_SUBJECT_LENGTH), "aria-label": "InMail subject", placeholder: "Subject (optional)" }),
       leftOut: h("div", { class: "dlg-note left-out" }),
       over: h("p", { class: "dlg-warn", role: "alert" }),
       text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
@@ -929,6 +934,7 @@
       count: h("span", { class: "composer-count" }),
       progress: h("div", { class: "dlg-part", hidden: true }),
       list: h("ol", { class: "send-list" }),
+      sentSubject: h("p", { class: "send-subject" }),
       quote: h("blockquote", { class: "send-quote" }),
       summary: h("p", { class: "dlg-summary", role: "status" }),
       error: h("p", { class: "dlg-warn", role: "alert" }),
@@ -938,15 +944,17 @@
     };
     const sd = els.sd;
     sd.compose.append(
-      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList), sd.reqNote, sd.addNote, sd.over, sd.leftOut,
+      h("h3", { text: "To" }), sd.rcpts, h("div", { class: "add-wrap" }, sd.add, sd.addList), sd.reqNote, sd.inNote, sd.addNote, sd.over, sd.credits, sd.leftOut,
+      sd.subjectHead, sd.subject,
       h("h3", { text: "Message" }), sd.text,
       h("div", { class: "dlg-under" }, sd.howNote, sd.count));
-    sd.progress.append(sd.quote, sd.list, sd.summary);
+    sd.progress.append(sd.sentSubject, sd.quote, sd.list, sd.summary);
     dlg.append(
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
       h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
     sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
+    sd.subject.addEventListener("input", () => { if (S.batch) { S.batch.subject = sd.subject.value; renderSendDialog(); } });
     sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
     sd.add.addEventListener("keydown", onAddKey);
     sd.add.addEventListener("blur", () => setTimeout(() => { els.sd.addList.hidden = true; }, 150));
@@ -979,13 +987,15 @@
   // fromSelection: start with the selected conversations. Otherwise start empty and add people in the dialog.
   function openSendDialog(fromSelection) {
     if (S.batch && (S.batch.running || S.batch.phase === "done")) { els.sendDlg.showModal(); return; }
-    S.batch = { phase: "compose", items: [], left: [], pending: [], text: "", note: "", addIndex: 0, running: false, stop: false, error: "" };
+    // credits: InMail credits as LinkedIn last said (undefined: not asked yet, null: unknown).
+    S.batch = { phase: "compose", items: [], left: [], pending: [], text: "", subject: "", note: "", addIndex: 0, running: false, stop: false, error: "", credits: undefined, creditsBusy: false };
     if (fromSelection) {
       Array.from(S.selected).map((urn) => D.conversations[urn]).filter(Boolean)
         .sort((x, y) => view(x).displayName.localeCompare(view(y).displayName))
         .forEach((c) => addConversation(c));
     }
     els.sd.text.value = "";
+    els.sd.subject.value = "";
     els.sd.add.value = "";
     renderSendDialog();
     els.sendDlg.showModal();
@@ -1003,7 +1013,7 @@
     pushItem({ urn: conv.urn, name, person: person || null });
   }
 
-  // Adds a recipient: a conversation, a connection, or someone reached by a message request.
+  // Adds a recipient: a conversation, a connection, or someone reached by a message request or InMail.
   function pushItem(spec) {
     S.batch.items.push(SEND.createItems([spec], L.newOriginToken)[0]);
   }
@@ -1082,8 +1092,8 @@
   }
 
   // Looks up pasted profile links one at a time and adds each person the Inbox Manager can message:
-  // someone you already have a conversation with, a connection, or someone you share a company or
-  // group with (a message request).
+  // someone you already have a conversation with, a connection, someone you share a company or
+  // group with (a message request), or someone LinkedIn offers InMail for.
   async function addLinks(ids) {
     const b = S.batch;
     if (!b || b.phase !== "compose") return;
@@ -1110,7 +1120,10 @@
           else if (r.kind === "conversation") pushItem({ urn: r.conversationUrn, name: r.name, person });
           else if (r.kind === "new") pushItem({ recipientUrn: r.urn, name: r.name, person });
           else if (r.kind === "request") pushItem({ recipientUrn: r.urn, requestContextUrn: r.contextUrn, name: r.name, person });
-          else b.left.push({ name: r.name, reason: r.reason, url: r.profileUrl });
+          else if (r.kind === "inmail") {
+            pushItem({ recipientUrn: r.urn, inmail: true, free: r.free, name: r.name, person });
+            if (!r.free && b.credits === undefined) await loadCredits(b);
+          } else b.left.push({ name: r.name, reason: r.reason, url: r.profileUrl });
         } catch (e) {
           if (e.code !== "not-found") throw e;
           b.left.push({ name: id, reason: e.message, url: null });
@@ -1126,6 +1139,40 @@
       b.pending.length = 0;
       renderSendDialog();
     }
+  }
+
+  // Asks LinkedIn how many InMail credits are left, once per dialog: when the first InMail that
+  // needs a credit is added. Sending asks again.
+  async function loadCredits(b) {
+    b.credits = null;
+    b.creditsBusy = true;
+    renderSendDialog();
+    try {
+      b.credits = await client.getInMailCredits();
+    } finally {
+      b.creditsBusy = false;
+      if (S.batch === b) renderSendDialog();
+    }
+  }
+
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+
+  // The note under the recipients for everyone who gets InMail.
+  function inmailNote(b) {
+    const ins = b.items.filter((it) => it.isInmail);
+    const paid = ins.filter((it) => !it.free);
+    const free = ins.filter((it) => it.free);
+    const n = b.items.length;
+    let s = ins.length === 1
+      ? ins[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as InMail"
+      : nameList(ins.map((it) => it.name)) + " are not your connections. LinkedIn delivers the message to each of them as a separate InMail";
+    if (!paid.length) return s + (ins.length === 1 ? ", free because they have an Open Profile." : ", free because they have Open Profiles.");
+    const need = SEND.creditsNeeded(b.items);
+    if (b.creditsBusy) s += ". Checking your InMail credits.";
+    else if (typeof b.credits === "number") s += ", which uses " + need + " of your " + plural(b.credits, "InMail credit") + ".";
+    else s += ", which uses " + plural(need, "InMail credit") + ". LinkedIn did not say how many you have.";
+    if (free.length) s += " " + nameList(free.map((it) => it.name)) + (free.length === 1 ? " has an Open Profile, so theirs is free." : " have Open Profiles, so theirs are free.");
+    return s;
   }
 
   function closeSendDialog() {
@@ -1157,12 +1204,17 @@
     sd.log.textContent = day ? "Sent from the Inbox Manager in the last 24 hours: " + day : "";
     if (composing) {
       const reqs = b.items.filter((it) => it.isRequest);
+      const ins = b.items.filter((it) => it.isInmail);
       const oneRequest = n === 1 && reqs.length === 1;
-      sd.title.textContent = !n ? "New message" : oneRequest ? "Send a message request to " + reqs[0].name : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
+      const oneInmail = n === 1 && ins.length === 1;
+      sd.title.textContent = !n ? "New message" : oneRequest ? "Send a message request to " + reqs[0].name : oneInmail ? "Send an InMail to " + ins[0].name : n === 1 ? "Send a message to " + b.items[0].name : "Send one message to " + n + " conversations";
+      const tip = (it) => it.isRequest ? "Not one of your connections. LinkedIn delivers this as a message request."
+        : it.isInmail ? (it.free ? "Not one of your connections. They have an Open Profile, so LinkedIn delivers this as a free InMail." : "Not one of your connections. LinkedIn delivers this as InMail, which uses one of your InMail credits.")
+        : it.isNew ? "No conversation yet. Sending starts one." : null;
       paint(sd.rcpts, b.items.map((i) => i.urn || i.recipientUrn).concat(["|"], b.pending).join("\u0001"), (el) => {
-        b.items.forEach((it) => el.append(h("li", { class: "rcpt" + (it.isRequest ? " is-request" : it.isNew ? " is-new" : ""), title: it.isRequest ? "Not one of your connections. LinkedIn delivers this as a message request." : it.isNew ? "No conversation yet. Sending starts one." : null },
+        b.items.forEach((it) => el.append(h("li", { class: "rcpt" + (it.isRequest ? " is-request" : it.isInmail ? " is-inmail" : it.isNew ? " is-new" : ""), title: tip(it) },
           h("span", { class: "rcpt-name", text: it.name }),
-          it.isNew ? h("span", { class: "rcpt-tag", text: it.isRequest ? "request" : "new" }) : null,
+          it.isNew ? h("span", { class: "rcpt-tag", text: it.isRequest ? "request" : it.isInmail ? (it.free ? "free InMail" : "InMail") : "new" }) : null,
           h("button", { class: "chip-x", type: "button", "aria-label": "Remove " + it.name, onclick: () => { b.items = b.items.filter((x) => x !== it); renderSendDialog(); } }, icon("close")))));
         b.pending.forEach((id) => el.append(h("li", { class: "rcpt is-pending" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "rcpt-name", text: "Looking up " + (id.length > 28 ? id.slice(0, 27) + "…" : id) }))));
       });
@@ -1175,6 +1227,21 @@
       sd.reqNote.textContent = !reqs.length ? ""
         : reqs.length === 1 ? reqs[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as a message request, which they can accept or decline."
         : nameList(reqs.map((it) => it.name)) + " are not your connections. LinkedIn delivers the message to each of them as a separate message request, which they can accept or decline.";
+      sd.inNote.hidden = !ins.length;
+      sd.inNote.textContent = ins.length ? inmailNote(b) : "";
+      // Not enough InMail credits: say so, and offer to take out the people who need one.
+      const need = SEND.creditsNeeded(b.items);
+      const short = typeof b.credits === "number" && need > b.credits;
+      sd.credits.hidden = !short;
+      if (short) {
+        const paid = ins.filter((it) => !it.free);
+        clear(sd.credits).append(
+          "You have " + plural(b.credits, "InMail credit") + " left, and InMail to " + nameList(paid.map((it) => it.name)) + " needs " + need + ". ",
+          h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.filter((x) => !(x.isInmail && !x.free)); b.error = ""; renderSendDialog(); } }, paid.length === 1 ? "Remove " + paid[0].name : "Remove these " + paid.length + " people"));
+      }
+      sd.subjectHead.hidden = sd.subject.hidden = !ins.length;
+      sd.subjectHead.textContent = ins.length === n ? "Subject" : "InMail subject";
+      sd.subject.placeholder = ins.length === n ? "Subject (optional)" : "Optional. Only InMail has a subject; the others get the message without it.";
       const extra = n - SEND.MAX_BATCH;
       sd.over.hidden = extra <= 0;
       if (extra > 0) {
@@ -1197,13 +1264,16 @@
       sd.cancel.textContent = "Cancel";
       sd.cancel.disabled = false;
       sd.go.hidden = false;
-      sd.go.lastChild.textContent = S.busy === "sync" ? "Wait for the sync to finish" : b.pending.length ? "Looking up profiles" : !n ? "Send" : oneRequest ? "Send message request" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
-      sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0;
+      sd.go.lastChild.textContent = S.busy === "sync" ? "Wait for the sync to finish" : b.pending.length ? "Looking up profiles" : !n ? "Send" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
+      sd.go.disabled = !n || extra > 0 || !len || over || !!S.busy || b.pending.length > 0 || short || b.creditsBusy;
       return;
     }
     // sending or done
     const sum = SEND.summarize(b.items);
     sd.title.textContent = b.running ? "Sending to " + n + (n === 1 ? " conversation" : " conversations") : "Finished sending";
+    const subj = b.items.some((it) => it.isInmail) ? L.cleanSubject(b.subject) : "";
+    sd.sentSubject.hidden = !subj;
+    sd.sentSubject.textContent = subj ? "InMail subject: " + subj : "";
     sd.quote.textContent = b.text.trim();
     clear(sd.list);
     const label = {
@@ -1257,12 +1327,27 @@
     try {
       // Confirms the LinkedIn tab is still signed in to the account these conversations belong to.
       await ensureReady({ verify: true });
+      // InMail that needs credits: check the balance again, and send nothing if it is too low.
+      const need = SEND.creditsNeeded(b.items);
+      if (need) {
+        b.credits = await client.getInMailCredits();
+        if (typeof b.credits === "number" && b.credits < need) throw new L.LinkedInError("no-credits", "You have " + plural(b.credits, "InMail credit") + " left, and this message needs " + need + ". Nothing was sent.");
+      }
       await SEND.runBatch(b.items, text, {
         send: async (it, t, o) => {
-          const sent = it.isNew
-            ? await client.sendToMember(it.recipientUrn, t, it.requestContextUrn ? Object.assign({}, o, { requestContextUrn: it.requestContextUrn }) : o)
-            : await client.sendMessage(it.urn, t, o);
-          recordSent(it.urn || sent.conversationUrn, sent, it.person);
+          let sent;
+          try {
+            sent = it.isInmail
+              ? await client.sendToMember(it.recipientUrn, t, Object.assign({}, o, { inmail: true, subject: b.subject }))
+              : it.isNew
+                ? await client.sendToMember(it.recipientUrn, t, it.requestContextUrn ? Object.assign({}, o, { requestContextUrn: it.requestContextUrn }) : o)
+                : await client.sendMessage(it.urn, t, o);
+          } catch (e) {
+            if (it.isInmail && e.code === "refused") e.message = "LinkedIn refused this InMail. Check your InMail credits and this person's message settings in LinkedIn.";
+            throw e;
+          }
+          if (it.isInmail && !it.free && typeof b.credits === "number") b.credits = Math.max(0, b.credits - 1);
+          recordSent(it.urn || sent.conversationUrn, sent, it.person, it.isInmail);
           if (it.person) b.createdNew = true;
           return sent;
         },

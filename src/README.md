@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, and send one message to several conversations. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.4.1. Not affiliated with LinkedIn.
+Version 0.5.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.4.1.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.5.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -76,14 +76,15 @@ Open a conversation, write in the box under the thread, and select **Send** or p
 2. Add or remove people in the **To** box:
    - Type a name to pick from your stored conversations.
    - Paste one or more LinkedIn profile links (`https://www.linkedin.com/in/…`). Each link is looked up on LinkedIn, one per second.
-3. Write the text and select **Send**. Each conversation gets the text as its own message. The dialog shows the result for each one.
+3. Write the text and select **Send**. Each conversation gets the text as its own message. The dialog shows the result for each one. When someone in the list gets InMail, a **Subject** box appears above the message (optional, up to 200 characters). Only InMail has a subject; everyone else gets the message without it.
 
 Who can be added from a profile link:
 
 - Someone you already have a conversation with: the message goes into that conversation, even if it is not stored here yet.
 - A 1st-degree connection you have never messaged: marked **new**, and sending starts the conversation.
 - Someone you are not connected to but share a company or group with: marked **request**. LinkedIn delivers the message to each of them as a separate message request, which they can accept or decline. Several of them can go in one batch, alongside your conversations and connections.
-- Anyone else is left out, with the reason and a link to their profile. LinkedIn would send those as InMail, which the Inbox Manager does not send. Send them from LinkedIn.
+- Someone else LinkedIn offers InMail for: marked **InMail**. Each of them gets the message as a separate InMail, which uses one of your InMail credits. The dialog shows how many credits you have, checks again just before sending, and sends nothing if there are not enough. LinkedIn gives the credit back when the person responds within 90 days. Someone with an Open Profile is marked **free InMail** and uses no credit. InMail can go in the same batch as anyone else.
+- Anyone else is left out, with the reason and a link to their profile, for example when LinkedIn only lets you reach them with InMail and your account does not include it. Send those from LinkedIn.
 
 Limits and safeguards:
 

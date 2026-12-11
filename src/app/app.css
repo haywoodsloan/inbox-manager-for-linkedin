@@ -32,6 +32,8 @@
   --teal-wash: #e2f2f0;
   --plum: #8a3d8d;
   --plum-wash: #f5e9f5;
+  --indigo: #3d4fb3;
+  --indigo-wash: #e9ecfb;
   --marker: #ffe26a;
   --amber: #934600;
   --amber-wash: #fff0da;
@@ -62,6 +64,8 @@
     --teal-wash: #12302e;
     --plum: #db91de;
     --plum-wash: #2d1d30;
+    --indigo: #9aa8ff;
+    --indigo-wash: #1d2240;
     --marker: #6e5b0c;
     --amber: #f2a65c;
     --amber-wash: #3a2710;
@@ -549,9 +553,13 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .rcpt.is-request { border-color: var(--plum); }
 .rcpt.is-request .rcpt-tag { background: var(--plum-wash); color: var(--plum); }
 .req-note { padding: 8px 10px; border-left: 3px solid var(--plum); background: var(--plum-wash); color: var(--ink); }
+.rcpt.is-inmail { border-color: var(--indigo); }
+.rcpt.is-inmail .rcpt-tag { background: var(--indigo-wash); color: var(--indigo); }
+.in-note { padding: 8px 10px; border-left: 3px solid var(--indigo); background: var(--indigo-wash); color: var(--ink); }
+.subject-input { margin-bottom: 8px; }
 .rcpt.is-pending { gap: 8px; padding-right: 12px; border-style: dashed; color: var(--graphite); font-weight: 500; }
 .add-wrap { position: relative; margin-top: 8px; }
-.add-input {
+.add-input, .subject-input {
   width: 100%;
   height: 36px;
   border: 1px solid var(--rule-strong);
@@ -559,7 +567,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   background: var(--panel);
   padding: 0 10px;
 }
-.add-input:focus-visible { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-wash); }
+.add-input:focus-visible, .subject-input:focus-visible { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-wash); }
 .add-options {
   position: absolute;
   z-index: 5;
@@ -593,6 +601,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .dlg-warn .linklike { margin-left: 4px; color: inherit; }
 .dlg-foot { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
 .dlg-log { flex: 1; font-size: var(--small); color: var(--faint); }
+.send-subject { margin: 12px 0 -6px; font-weight: 650; overflow-wrap: anywhere; }
 .send-quote { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--teal); background: var(--hover); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; }
 .send-list { list-style: none; margin: 0; padding: 0; max-height: 44vh; overflow-y: auto; border-top: 1px solid var(--rule); }
 .send-item { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; padding: 8px 2px; border-bottom: 1px solid var(--rule); }
