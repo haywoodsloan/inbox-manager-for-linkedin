@@ -241,13 +241,14 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .q-clear:hover { color: var(--ink); background: var(--hover); }
 
 .tk-key { color: var(--teal); font-weight: 700; }
+.tk-sub { color: var(--teal-ink); font-weight: 600; }
 .tk-colon { color: var(--faint); }
 .tk-val { color: var(--plum); font-weight: 560; }
 .tk-neg { color: var(--alert); font-weight: 800; }
 .tk-phrase { color: var(--ink); background: var(--hover); border-radius: 3px; }
 .tk-term { color: var(--ink); }
 .tk-error { text-decoration: underline wavy var(--alert); text-decoration-skip-ink: none; text-underline-offset: 5px; }
-.tk-error .tk-key, .tk-error .tk-val { color: var(--alert); }
+.tk-error .tk-key, .tk-error .tk-sub, .tk-error .tk-val { color: var(--alert); }
 .tk-warning { text-decoration: underline wavy #c28a00; text-underline-offset: 5px; }
 
 .q-diag {

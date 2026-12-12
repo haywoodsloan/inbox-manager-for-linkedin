@@ -2,7 +2,7 @@
 
 A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, send one message to several conversations, and archive or delete them. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
-Version 0.13.1. Not affiliated with LinkedIn.
+Version 0.14.0. Not affiliated with LinkedIn.
 
 ## Install
 
@@ -12,7 +12,7 @@ Release Firefox only installs extensions that Mozilla has signed. Signing an unl
 
 1. Sign in at https://addons.mozilla.org/developers/ with a Mozilla account.
 2. Choose **Submit a New Add-on**, then **On your own**.
-3. Upload `inbox_manager_for_linkedin-0.13.1.zip`. Wait for the validation result.
+3. Upload `inbox_manager_for_linkedin-0.14.0.zip`. Wait for the validation result.
 4. Platform: leave only **Firefox** selected.
 5. Source code question: **No**. The package is the source: nothing is minified, bundled or generated.
 6. Mozilla emails you when the extension is signed. Open the version page from that email and save the signed `.xpi` file.
@@ -77,9 +77,9 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 | `degree:` | `1`, `2`, `3` | `degree:1` |
 | `name:` | text in the person's name | `name:"de quadros"` |
 | `message:` | text in any message | `message:"budget review"` |
-| `mine:` / `theirs:` | text in a message you sent / they sent | `theirs:"call me"` |
+| `message:mine:` / `message:theirs:` | text in a message you sent / they sent | `message:theirs:"call me"` |
 | `last:` | text in the latest message, whoever sent it | `last:thanks` |
-| `mylast:` / `theirlast:` | text in your latest message / their latest message | `theirlast:"next week"` |
+| `last:mine:` / `last:theirs:` | text in your latest message / their latest message | `last:theirs:"next week"` |
 
 - Put `-` in front of any word or filter to exclude it: `-folder:archived`.
 - Use quotes for phrases: `"style guide"`.
@@ -90,14 +90,16 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 
 Plain words search everything: names, headlines, tags, notes and messages. The message filters look only at what people wrote, and can say who wrote it:
 
-- `message:` finds text in any message, `mine:` in a message you sent and `theirs:` in a message they sent.
-- `last:` looks only at the latest message, `mylast:` at your latest message and `theirlast:` at their latest message, even when someone wrote after it. `theirlast:"next week"` finds the conversations where the last thing they said mentions next week, whether or not you have replied since.
+- `message:` finds text in any message, and `last:` only in the latest message.
+- Put `mine:` or `theirs:` between the filter and the text to say who wrote it: `message:mine:` is a message you sent, `message:theirs:` one they sent, `last:mine:` your latest message and `last:theirs:` their latest message, even when someone wrote after it. `last:theirs:"next week"` finds the conversations where the last thing they said mentions next week, whether or not you have replied since.
+- Type `message:` or `last:` to pick `mine:` or `theirs:` from the list. A misspelled one, such as `message:thiers:`, is underlined in red with what it probably should be. To look for text that has a colon in it, such as `"time:30"`, put it in quotes.
 - In a group conversation, "they" is anyone but you.
 - Messages are matched on their text, InMail subject and the names of attached files. Accents and case are ignored, and line breaks count as spaces, so `"follow up"` also finds "follow" at the end of one line and "up" at the start of the next.
-- They combine with everything else, and `-` turns them around: `from:them theirlast:"?"` is everyone who asked you something and is waiting for an answer; `mine:resume -theirs:thanks` is everyone you sent your resume to who has never written "thanks"; `-mylast:"following up"` leaves out the ones you already nudged.
+- They combine with everything else, and `-` turns them around: `from:them last:theirs:"?"` is everyone who asked you something and is waiting for an answer; `message:mine:resume -message:theirs:thanks` is everyone you sent your resume to who has never written "thanks"; `-last:mine:"following up"` leaves out the ones you already nudged.
 - `last:7d` looks for the text "7d". The line under the filter says so, and that `since:7d` filters by date.
+- Version 0.13 named these filters `mine:`, `theirs:`, `mylast:` and `theirlast:`. Those names now show which filter to use instead.
 
-Each sync brings only the latest message of each conversation. The rest of a conversation's messages are downloaded when you open it, or with **More → Download message text**. Until then, a message filter can't always tell: `theirlast:` can't, for example, when your message came after theirs. Those conversations are not shown. Instead a note above the list says how many more might match, with a button that downloads their messages (one conversation every 1.5 seconds), after which the list shows the ones that do. **More → Download message text** with a message filter also downloads the conversations that might match.
+Each sync brings only the latest message of each conversation. The rest of a conversation's messages are downloaded when you open it, or with **More → Download message text**. Until then, a message filter can't always tell: `last:theirs:` can't, for example, when your message came after theirs. Those conversations are not shown. Instead a note above the list says how many more might match, with a button that downloads their messages (one conversation every 1.5 seconds), after which the list shows the ones that do. **More → Download message text** with a message filter also downloads the conversations that might match.
 
 ## Archive and delete conversations
 

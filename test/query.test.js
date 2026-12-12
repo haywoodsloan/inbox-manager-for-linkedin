@@ -76,7 +76,7 @@ t("unterminated quote", () => {
   assert.strictEqual(Q.parse('"abc').errors.length, 1);
   assert.strictEqual(Q.parse('tag:"abc').errors.length, 1);
 });
-// ---- message filters: message:, mine:, theirs:, last:, mylast:, theirlast:
+// ---- message filters: message:, last:, with mine: or theirs: (message:mine:text)
 const MV = (conv, thread) => Q.messageView(Object.assign({ lastActivityAt: 0 }, conv), thread);
 const m = (urn, fromMe, text, at, o) => Object.assign({ urn, fromMe, text, at, system: false, subject: "" }, o);
 t("messageView: only the latest message, from them", () => {
@@ -155,39 +155,70 @@ t("message filters match, miss, or wait for the messages", () => {
   assert.strictEqual(run('message:"SEND THE"'), "full,part / mine,none");
   assert.strictEqual(run("message:q3"), "full / part,mine,none"); // a file name
   assert.strictEqual(run("-message:budget"), " / part,none");
-  assert.strictEqual(run("mine:budget"), "full,mine / part,none");
-  assert.strictEqual(run("theirs:budget"), " / part,mine,none");
-  assert.strictEqual(run("theirs:deck"), "full,part / mine,none");
+  assert.strictEqual(run("message:mine:budget"), "full,mine / part,none");
+  assert.strictEqual(run("message:theirs:budget"), " / part,mine,none");
+  assert.strictEqual(run("message:theirs:deck"), "full,part / mine,none");
   assert.strictEqual(run("last:thanks"), "full / none");
-  assert.strictEqual(run("mylast:budget"), "full,mine / part,none");
-  assert.strictEqual(run("theirlast:deck"), "part / mine,none");
-  assert.strictEqual(run("-theirlast:deck"), "full / mine,none");
-  assert.strictEqual(run("theirlast:?"), "part / mine,none");
+  assert.strictEqual(run("last:mine:budget"), "full,mine / part,none");
+  assert.strictEqual(run("last:theirs:deck"), "part / mine,none");
+  assert.strictEqual(run("-last:theirs:deck"), "full / mine,none");
+  assert.strictEqual(run("last:theirs:?"), "part / mine,none");
   // another part that fails decides, even when the messages can't
-  assert.strictEqual(run("is:group theirlast:deck"), " / mine");
-  assert.strictEqual(run("is:direct mylast:budget"), "full / part,none");
+  assert.strictEqual(run("is:group last:theirs:deck"), " / mine");
+  assert.strictEqual(run("is:direct last:mine:budget"), "full / part,none");
   assert.strictEqual(run("message:budget message:deck"), "full / part,mine,none");
 });
-t("message filters: values, warnings and descriptions", () => {
-  assert.match(Q.parse("message:").errors[0].diag.message, /Add a value after message:/);
-  assert.match(Q.parse('theirlast:"  "').errors[0].diag.message, /Add the text to look for after theirlast:/);
-  let p = Q.parse("last:7d");
+t("message filters: mine: and theirs:, values, warnings and descriptions", () => {
+  const toks = Q.tokenize('message:mine:"a b" -last:theirs:x tag:event:DevDays').filter((x) => x.type !== "ws");
+  assert.deepStrictEqual(toks.map((x) => [x.key, x.sub, x.value, x.neg]), [["message", "mine", "a b", false], ["last", "theirs", "x", true], ["tag", null, "event:DevDays", false]]);
+  assert.deepStrictEqual([toks[0].subStart, toks[0].subEnd, toks[0].valueStart], [8, 12, 13]);
+  assert.deepStrictEqual(Q.parse("LAST:Theirs:x").clauses.map((c) => [c.key, c.scope, c.value]), [["last", "theirs", "x"]]);
+  // other words before a colon are text; a word close to mine or theirs is a typo
+  assert.deepStrictEqual(Q.parse("message:https://x.com/a").clauses.map((c) => [c.scope, c.value]), [[null, "https://x.com/a"]]);
+  assert.deepStrictEqual(Q.parse('message:"mine:x"').clauses.map((c) => [c.scope, c.value]), [[null, "mine:x"]]);
+  assert.strictEqual(Q.parse("message:thiers:x").errors[0].diag.message, 'Did you mean message:theirs:? To look for the text "thiers:x", put it in quotes.');
+  assert.match(Q.parse("last:me:x").errors[0].diag.message, /Did you mean last:mine:/);
+  // the 0.13 names say what to use now
+  assert.strictEqual(Q.parse("theirlast:x").errors[0].diag.message, 'Unknown filter "theirlast:". Use last:theirs: instead.');
+  assert.match(Q.parse("mylast:x").errors[0].diag.message, /Use last:mine: instead/);
+  assert.match(Q.parse("mine:x").errors[0].diag.message, /Use message:mine: instead/);
+  assert.match(Q.parse("theirs:x").errors[0].diag.message, /Use message:theirs: instead/);
+  // missing text
+  assert.match(Q.parse("message:").errors[0].diag.message, /Add the text to look for after message:/);
+  assert.match(Q.parse("message:mine:").errors[0].diag.message, /Add the text to look for after message:mine:/);
+  assert.match(Q.parse('last:theirs:"  "').errors[0].diag.message, /Add the text to look for after last:theirs:/);
+  // message:mine on its way to message:mine:text searches for "mine", and says so
+  let p = Q.parse("last:mine");
+  assert.deepStrictEqual(p.clauses.map((c) => [c.scope, c.value]), [[null, "mine"]]);
+  assert.strictEqual(p.tokens[0].diag.message, 'Looks for the text "mine". For your latest message, add a colon and the text: last:mine:"…"');
+  assert.strictEqual(Q.parse('message:"theirs"').tokens[0].diag, undefined);
+  p = Q.parse("last:7d");
   assert.strictEqual(p.errors.length, 0);
   assert.strictEqual(p.clauses.length, 1);
   assert.match(p.tokens[0].diag.message, /To filter by date, use since:7d/);
+  assert.match(Q.parse("last:theirs:2W").tokens[0].diag.message, /use since:2w/);
   assert.strictEqual(Q.parse("message:7d").tokens[0].diag, undefined);
-  assert.strictEqual(Q.parse("mylast:today").tokens[0].diag, undefined);
-  assert.match(Q.parse("theirlst:x").errors[0].diag.message, /Did you mean theirlast:/);
-  assert.strictEqual(Q.describe('theirlast:"next week"', 3).text, 'Their latest message contains "next week"');
-  assert.strictEqual(Q.describe("-mine:deck", 3).text, 'Excludes: A message you sent contains "deck"');
+  assert.strictEqual(Q.parse("last:mine:today").tokens[0].diag, undefined);
+  assert.strictEqual(Q.describe('last:theirs:"next week"', 3).text, 'Their latest message contains "next week"');
+  assert.strictEqual(Q.describe("last:x", 3).text, 'The latest message contains "x"');
+  assert.strictEqual(Q.describe("-message:mine:deck", 3).text, 'Excludes: A message you sent contains "deck"');
+  assert.strictEqual(Q.describe("message:theirs:deck", 3).text, 'A message they sent contains "deck"');
   assert.strictEqual(Q.describe("last:7d", 3).level, "warning");
-  assert.deepStrictEqual(Q.highlightTerms(Q.parse('hello -bye theirlast:"next week" -mine:deck tag:x')), ["hello", "next week"]);
+  assert.deepStrictEqual(Q.highlightTerms(Q.parse('hello -bye last:theirs:"next week" -message:mine:deck tag:x')), ["hello", "next week"]);
 });
-t("message filters are suggested", () => {
-  assert.deepStrictEqual(Q.suggest("my", 2, {}).items.map((i) => i.insert), ["mylast:"]);
-  assert.deepStrictEqual(Q.suggest("the", 3, {}).items.map((i) => i.insert), ["theirs:", "theirlast:"]);
+t("message filters are suggested, then mine: and theirs:", () => {
   assert.deepStrictEqual(Q.suggest("-mes", 4, {}).items.map((i) => i.insert), ["message:"]);
-  assert.strictEqual(Q.suggest("theirlast:", 10, {}), null);
+  assert.deepStrictEqual(Q.suggest("la", 2, {}).items.map((i) => i.insert), ["last:"]);
+  let s = Q.suggest("message:", 8, {});
+  assert.deepStrictEqual(s.items.map((i) => [i.insert, i.detail, i.keepOpen]), [["mine:", "Text in a message you sent", true], ["theirs:", "Text in a message they sent", true]]);
+  assert.deepStrictEqual([s.from, s.to], [8, 8]);
+  s = Q.suggest("last:th", 7, {});
+  assert.deepStrictEqual([s.items.map((i) => i.insert), s.from, s.to], [["theirs:"], 5, 7]);
+  s = Q.suggest("last:mi:x", 7, {});
+  assert.deepStrictEqual([s.items.map((i) => i.insert), s.from, s.to], [["mine:"], 5, 8]);
+  assert.strictEqual(Q.suggest("last:mine:x", 11, {}), null);
+  assert.strictEqual(Q.suggest("last:budget", 11, {}), null);
+  assert.strictEqual(Q.suggest('message:"m', 10, {}), null);
   assert.ok(Q.suggest("", 0, {}).items.length <= 16);
   for (const k of Object.keys(Q.KEYS)) assert.ok(Q.KEYS[k].values || Q.KEYS[k].example, k + " has an example for the help");
 });

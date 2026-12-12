@@ -1,7 +1,8 @@
 // The filter language used by the search bar, e.g.  folder:other from:them -tag:done "budget review"
 // Tokenizing keeps character positions so the search bar can color each part and point at errors.
-// Message filters (message:, mine:, theirs:, last:, mylast:, theirlast:) look at message text only.
-// A conversation whose messages are not all downloaded can leave them undecided: see compile().
+// The message filters (message: and last:, with mine: or theirs: for who wrote it, as in
+// last:theirs:"next week") look at message text only. A conversation whose messages are not all
+// downloaded can leave them undecided: see compile().
 (function (LIM) {
   "use strict";
 
@@ -35,14 +36,29 @@
     before: { help: "Latest activity before a date: 7d, 2w, 3m, 1y, today, yesterday or 2026-12-01", values: "date" },
     degree: { help: "Connection degree of the other person", values: { 1: "1st-degree connection", 2: "2nd-degree", 3: "3rd-degree or more" } },
     name: { help: "Match the person's name only", values: null, example: 'name:"Ana Ruiz"' },
-    // msg.who: whose messages count (any, me, them); msg.latest: only the latest of them.
-    message: { help: "Text in any message", values: null, example: 'message:"budget review"', says: "A message contains", msg: { who: "any", latest: false } },
-    mine: { help: "Text in a message you sent", values: null, example: "mine:resume", says: "A message you sent contains", msg: { who: "me", latest: false } },
-    theirs: { help: "Text in a message they sent", values: null, example: 'theirs:"call me"', says: "A message they sent contains", msg: { who: "them", latest: false } },
-    last: { help: "Text in the latest message", values: null, example: "last:thanks", says: "The latest message contains", msg: { who: "any", latest: true } },
-    mylast: { help: "Text in your latest message", values: null, example: 'mylast:"follow up"', says: "Your latest message contains", msg: { who: "me", latest: true } },
-    theirlast: { help: "Text in their latest message", values: null, example: 'theirlast:"next week"', says: "Their latest message contains", msg: { who: "them", latest: true } },
+    // Message filters. msg.latest: only the latest message counts. scopes: the words that can go
+    // between the key and the text to say whose messages count, as in message:mine:resume.
+    message: {
+      help: "Text in a message (mine: or theirs: for who sent it)",
+      values: null,
+      example: 'message:"budget review"  message:mine:resume  message:theirs:"call me"',
+      msg: { latest: false },
+      scopes: { mine: "Text in a message you sent", theirs: "Text in a message they sent" },
+      says: { any: "A message contains", me: "A message you sent contains", them: "A message they sent contains" },
+    },
+    last: {
+      help: "Text in the latest message (mine: your latest, theirs: their latest)",
+      values: null,
+      example: 'last:thanks  last:mine:"follow up"  last:theirs:"next week"',
+      msg: { latest: true },
+      scopes: { mine: "Text in your latest message", theirs: "Text in their latest message" },
+      says: { any: "The latest message contains", me: "Your latest message contains", them: "Their latest message contains" },
+    },
   };
+
+  const SCOPE_WHO = { mine: "me", theirs: "them" };
+  // The message filters' names in 0.13, and what to write now.
+  const RENAMED = { mine: "message:mine:", theirs: "message:theirs:", mylast: "last:mine:", theirlast: "last:theirs:" };
 
   const DATE_HINTS = { "7d": "Last 7 days", "30d": "Last 30 days", "3m": "Last 3 months", "1y": "Last year", today: "Today", yesterday: "Since yesterday" };
 
@@ -126,6 +142,18 @@
         const key = q.slice(i, j).toLowerCase();
         const keyStart = i, keyEnd = j;
         let k = j + 1;
+        // message:mine:text. A word close to mine or theirs counts too, so a typo is pointed out;
+        // other words before a colon are text (message:https://...).
+        let sub = null, subStart = -1, subEnd = -1;
+        const spec = keySpec(key);
+        if (spec && spec.scopes) {
+          let m = k;
+          while (m < q.length && /[a-zA-Z]/.test(q[m])) m++;
+          const word = q.slice(k, m).toLowerCase();
+          if (q[m] === ":" && m > k && (has(spec.scopes, word) || closest(word, Object.keys(spec.scopes)))) {
+            sub = word; subStart = k; subEnd = m; k = m + 1;
+          }
+        }
         let value, valueStart = k, unterminated = false;
         if (q[k] === '"') {
           const close = q.indexOf('"', k + 1);
@@ -136,7 +164,7 @@
           while (k < q.length && !/\s/.test(q[k])) k++;
           value = q.slice(valueStart, k);
         }
-        tokens.push({ type: "filter", start, end: k, raw: q.slice(start, k), neg, key, keyStart, keyEnd, value, valueStart, valueEnd: k, unterminated });
+        tokens.push({ type: "filter", start, end: k, raw: q.slice(start, k), neg, key, keyStart, keyEnd, sub, subStart, subEnd, value, valueStart, valueEnd: k, unterminated });
         i = k;
         continue;
       }
@@ -166,13 +194,20 @@
       // filter
       const spec = keySpec(t.key);
       if (!spec) {
+        if (has(RENAMED, t.key)) { t.diag = { level: "error", message: "Unknown filter \"" + t.key + ":\". Use " + RENAMED[t.key] + " instead." }; continue; }
         const guess = closest(t.key, Object.keys(KEYS));
         t.diag = { level: "error", message: "Unknown filter \"" + t.key + ":\"." + (guess ? " Did you mean " + guess + ":?" : " Type a letter to see the filters.") };
         continue;
       }
       const v = t.value;
+      const lead = t.key + ":" + (t.sub ? t.sub + ":" : "");
+      if (t.sub && !has(spec.scopes, t.sub)) {
+        const guess = closest(t.sub, Object.keys(spec.scopes));
+        t.diag = { level: "error", message: "Did you mean " + t.key + ":" + guess + ":? To look for the text \"" + q.slice(t.subStart, t.end) + "\", put it in quotes." };
+        continue;
+      }
       if (t.unterminated) { t.diag = { level: "error", message: "Add a closing quote to finish this value." }; continue; }
-      if (!v) { t.diag = { level: "error", message: "Add a value after " + t.key + ":" }; continue; }
+      if (!v) { t.diag = { level: "error", message: spec.msg ? "Add the text to look for after " + lead : "Add a value after " + t.key + ":" }; continue; }
       if (spec.values === "date") {
         const ts = parseDate(v, ctx && ctx.now);
         if (ts == null) { t.diag = { level: "error", message: "Use a date like 7d, 2w, 3m, 1y, today or 2026-12-01." }; continue; }
@@ -191,9 +226,14 @@
         continue;
       }
       if (spec.msg) {
-        if (!squash(v)) { t.diag = { level: "error", message: "Add the text to look for after " + t.key + ":" }; continue; }
+        if (!squash(v)) { t.diag = { level: "error", message: "Add the text to look for after " + lead }; continue; }
+        const lv = v.toLowerCase();
         // last:7d reads like "in the last 7 days"; it still searches, but says how to filter by date.
-        if (spec.msg.latest && /^\d+[dwmy]$/i.test(v)) t.diag = { level: "warning", message: "Looks for the text \"" + v + "\" in messages. To filter by date, use since:" + v.toLowerCase() + "." };
+        if (spec.msg.latest && /^\d+[dwmy]$/.test(lv)) t.diag = { level: "warning", message: "Looks for the text \"" + v + "\" in messages. To filter by date, use since:" + lv + "." };
+        // message:mine with no text: probably on the way to message:mine:text.
+        if (!t.sub && t.value === t.raw.slice(t.valueStart - t.start) && has(spec.scopes, lv)) t.diag = { level: "warning", message: "Looks for the text \"" + v + "\". For " + spec.scopes[lv].replace(/^Text in /, "") + ", add a colon and the text: " + t.key + ":" + lv + ":\"…\"" };
+        clauses.push({ kind: "filter", key: t.key, scope: t.sub, value: v, neg: t.neg, token: t });
+        continue;
       }
       if (t.key === "tag" && knownTags.length && !knownTags.some((x) => norm(x) === norm(v))) {
         t.diag = { level: "warning", message: "No conversation has the tag \"" + v + "\" yet." };
@@ -259,7 +299,7 @@
         fn = (conv) => view(conv).blob.includes(needle);
       } else if (spec && spec.msg) {
         const needle = squash(c.value);
-        const who = spec.msg.who;
+        const who = c.scope ? SCOPE_WHO[c.scope] : "any";
         if (spec.msg.latest) {
           fn = (conv) => {
             const t = view(conv).msg.latest[who];
@@ -330,6 +370,14 @@
     if (tok.type === "filter" && caret > tok.keyEnd) {
       const spec = keySpec(tok.key);
       if (!spec) return null;
+      if (spec.scopes) {
+        // Only the word that says whose messages: message:mi -> message:mine:
+        if (tok.sub ? caret > tok.subEnd : q[tok.valueStart] === '"') return null;
+        const from = tok.sub ? tok.subStart : tok.valueStart;
+        const prefix = q.slice(from, caret).toLowerCase();
+        const items = Object.keys(spec.scopes).filter((s) => s.startsWith(prefix)).map((s) => ({ insert: s + ":", label: s + ":", detail: spec.scopes[s], keepOpen: true }));
+        return items.length ? { from, to: tok.sub ? tok.subEnd + 1 : tok.valueEnd, items } : null;
+      }
       const prefix = norm(q.slice(tok.valueStart, caret).replace(/^"/, ""));
       let items = [];
       if (spec.values === "date") {
@@ -371,7 +419,7 @@
         return { level: "info", text: not + (tok.key === "since" ? "Latest activity on or after " : "Latest activity before ") + d };
       }
       if (tok.key === "tag") return { level: "info", text: not + "Tagged \"" + tok.value + "\"" };
-      if (spec.msg) return { level: "info", text: not + spec.says + " \"" + tok.value + "\"" };
+      if (spec.msg) return { level: "info", text: not + spec.says[tok.sub ? SCOPE_WHO[tok.sub] : "any"] + " \"" + tok.value + "\"" };
       if (tok.key === "name") return { level: "info", text: not + "Name contains \"" + tok.value + "\"" };
       return { level: "info", text: not + (vals || spec.help) };
     }

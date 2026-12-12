@@ -456,8 +456,8 @@
       h("p", { text: "Combine words and filters. Every part has to match. Put - in front of any part to exclude it, and quotes around phrases." }),
       h("p", { class: "help-example" }, h("code", { text: 'folder:focused from:them since:30d -tag:done "budget"' })),
       h("table", {}, h("tbody", {}, rows)),
-      h("p", { class: "help-after", text: "message:, mine:, theirs:, last:, mylast: and theirlast: look only at what people wrote: message text, InMail subjects and file names. In a group, theirs: means anyone but you. Until a conversation's messages are downloaded, only its latest message is known: the list says how many more might match and offers to download them." }),
-      h("p", { class: "help-example" }, h("code", { text: 'from:them theirlast:"?"  -mylast:"following up"' })),
+      h("p", { class: "help-after", text: "message: and last: look only at what people wrote: message text, InMail subjects and file names. Put mine: or theirs: before the text for who wrote it. In a group, theirs: means anyone but you. Until a conversation's messages are downloaded, only its latest message is known: the list says how many more might match and offers to download them." }),
+      h("p", { class: "help-example" }, h("code", { text: 'from:them last:theirs:"?"  -last:mine:"following up"' })),
       h("h3", { text: "Keyboard" }),
       h("table", {}, h("tbody", {}, keys)));
     return dlg;
@@ -518,7 +518,9 @@
       const wrap = h("span", { class: "tk" + diag });
       if (t.neg) wrap.append(h("span", { class: "tk-neg", text: "-" }));
       if (t.type === "filter") {
-        wrap.append(h("span", { class: "tk-key", text: q.slice(t.keyStart, t.keyEnd) }), h("span", { class: "tk-colon", text: ":" }), h("span", { class: "tk-val", text: q.slice(t.valueStart, t.valueEnd) }));
+        wrap.append(h("span", { class: "tk-key", text: q.slice(t.keyStart, t.keyEnd) }), h("span", { class: "tk-colon", text: ":" }));
+        if (t.sub) wrap.append(h("span", { class: "tk-sub", text: q.slice(t.subStart, t.subEnd) }), h("span", { class: "tk-colon", text: ":" }));
+        wrap.append(h("span", { class: "tk-val", text: q.slice(t.valueStart, t.valueEnd) }));
       } else if (t.type === "phrase") {
         wrap.append(h("span", { class: "tk-phrase", text: q.slice(t.start + (t.neg ? 1 : 0), t.end) }));
       } else {
