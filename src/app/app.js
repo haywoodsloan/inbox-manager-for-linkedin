@@ -31,6 +31,7 @@
   });
 
   const PAGE = 200;                          // rows drawn at a time
+  const SUGGEST_MAX = 16;                    // options in the filter's suggestion list (every filter fits)
   const OVERLAP_MS = 6 * 3600000;            // how far before the last sync a new sync starts
   const UNREAD_LOOKBACK_MS = 60 * 86400000;  // unread conversations newer than this are re-read on every sync
   const SEND_LOG_MAX = 500;
@@ -62,6 +63,7 @@
   const S = {
     parsed: null,
     filtered: [],
+    maybe: [],    // conversations the filter can't decide on until their messages are downloaded
     selected: new Set(),
     active: null,
     focus: -1,
@@ -134,6 +136,7 @@
     ];
     if (thread && Array.isArray(thread.messages)) parts.push(Q.norm(thread.messages.map((m) => m.text).join("\n")));
     const deg = p0 && p0.distance ? { DISTANCE_1: 1, DISTANCE_2: 2, DISTANCE_3: 3, OUT_OF_NETWORK: 3 }[p0.distance] || null : null;
+    let msgView = null;
     v = {
       blob: parts.join("\n"),
       names,
@@ -142,6 +145,8 @@
       hasNote: !!note.trim(),
       hasThread: !!thread,
       degree: deg,
+      // What the message filters (message:, theirlast: ...) see; worked out the first time one asks.
+      get msg() { return msgView || (msgView = Q.messageView(conv, thread)); },
       displayName,
       primary: p0,
       lastHuman,
@@ -183,7 +188,14 @@
   function applyFilter() {
     S.parsed = Q.parse(D.prefs.query || "", queryCtx());
     const pred = Q.compile(S.parsed, view);
-    S.filtered = sortList(Object.values(D.conversations).filter(pred));
+    const hits = [], maybe = [];
+    for (const c of Object.values(D.conversations)) {
+      const r = pred.check(c);
+      if (r) hits.push(c);
+      else if (r === null) maybe.push(c);
+    }
+    S.filtered = sortList(hits);
+    S.maybe = sortList(maybe);
     const key = (D.prefs.query || "") + "\n" + (D.prefs.sort || "");
     if (key !== S.listKey) { S.listKey = key; S.limit = PAGE; }
     if (S.focus >= S.filtered.length) S.focus = S.filtered.length - 1;
@@ -422,7 +434,7 @@
       let ex;
       if (spec.values === "date") ex = k + ":7d";
       else if (spec.values && typeof spec.values === "object") ex = Object.keys(spec.values).map((v) => k + ":" + v).join("  ");
-      else ex = k === "tag" ? 'tag:weekly  tag:"design review"' : 'name:"Ana Ruiz"';
+      else ex = spec.example || k + ":text";
       return h("tr", {}, h("td", {}, h("code", { text: ex })), h("td", { text: spec.help }));
     });
     const keys = [
@@ -444,6 +456,8 @@
       h("p", { text: "Combine words and filters. Every part has to match. Put - in front of any part to exclude it, and quotes around phrases." }),
       h("p", { class: "help-example" }, h("code", { text: 'folder:focused from:them since:30d -tag:done "budget"' })),
       h("table", {}, h("tbody", {}, rows)),
+      h("p", { class: "help-after", text: "message:, mine:, theirs:, last:, mylast: and theirlast: look only at what people wrote: message text, InMail subjects and file names. In a group, theirs: means anyone but you. Until a conversation's messages are downloaded, only its latest message is known: the list says how many more might match and offers to download them." }),
+      h("p", { class: "help-example" }, h("code", { text: 'from:them theirlast:"?"  -mylast:"following up"' })),
       h("h3", { text: "Keyboard" }),
       h("table", {}, h("tbody", {}, keys)));
     return dlg;
@@ -544,12 +558,12 @@
     const s = Q.suggest(q, caret, queryCtx());
     if (!s || !s.items.length) { closeSuggest(); return; }
     S.suggest = s;
-    S.suggestIndex = Math.min(S.suggestIndex, Math.min(s.items.length, 12) - 1);
+    S.suggestIndex = Math.min(S.suggestIndex, Math.min(s.items.length, SUGGEST_MAX) - 1);
     clear(els.suggest);
     // Like an editor's quick fix: the problem with the current token sits above the options.
     const d = Q.describe(q, caret, queryCtx());
     if (d && d.level !== "info") els.suggest.append(h("li", { class: "q-option-diag is-" + d.level, role: "presentation", text: d.text }));
-    s.items.slice(0, 12).forEach((it, i) => {
+    s.items.slice(0, SUGGEST_MAX).forEach((it, i) => {
       const li = h("li", {
         id: "sugg-" + i,
         role: "option",
@@ -559,6 +573,8 @@
       }, h("span", { class: "q-option-label", text: it.label }), h("span", { class: "q-option-detail", text: it.detail }));
       els.suggest.append(li);
     });
+    const active = els.suggest.querySelector(".q-option.is-active");
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
     const x = els.qfield.offsetLeft + textWidth(q.slice(0, s.from)) - els.qinput.scrollLeft;
     els.suggest.style.left = Math.max(0, Math.min(x, els.qbar.clientWidth - 280)) + "px";
     els.suggest.hidden = false;
@@ -612,7 +628,7 @@
 
   function onQueryKey(ev) {
     if (S.suggest && !els.suggest.hidden) {
-      const n = Math.min(S.suggest.items.length, 12);
+      const n = Math.min(S.suggest.items.length, SUGGEST_MAX);
       if (ev.key === "ArrowDown") { ev.preventDefault(); S.suggestIndex = (S.suggestIndex + 1) % n; openSuggest(); return; }
       if (ev.key === "ArrowUp") { ev.preventDefault(); S.suggestIndex = (S.suggestIndex - 1 + n) % n; openSuggest(); return; }
       if (ev.key === "Tab" || ev.key === "Enter") { ev.preventDefault(); acceptSuggest(S.suggestIndex); return; }
@@ -709,12 +725,14 @@
       return;
     }
     if (!S.filtered.length) {
+      const maybe = S.maybe.length;
       els.listBody.append(h("div", { class: "empty" },
-        h("h2", { text: "No conversations match this filter" }),
-        h("p", { text: S.parsed && S.parsed.errors.length ? "Fix the part of the filter that is underlined in red." : "Remove a part of the filter to widen the search." }),
-        h("button", { class: "btn", type: "button", onclick: () => setQuery("") }, "Clear filter")));
+        h("h2", { text: maybe ? "No conversations match yet" : "No conversations match this filter" }),
+        h("p", { text: maybe ? maybeText() : S.parsed && S.parsed.errors.length ? "Fix the part of the filter that is underlined in red." : "Remove a part of the filter to widen the search." }),
+        h("div", { class: "empty-actions" }, maybe ? maybeButton("btn btn-primary") : null, h("button", { class: "btn", type: "button", onclick: () => setQuery("") }, "Clear filter"))));
       return;
     }
+    if (S.maybe.length) els.listBody.append(h("div", { class: "list-note", role: "status" }, h("span", { class: "list-note-text", text: maybeText() }), maybeButton("btn")));
     const terms = Q.highlightTerms(S.parsed);
     const allSel = S.filtered.every((c) => S.selected.has(c.urn));
     const someSel = !allSel && S.filtered.some((c) => S.selected.has(c.urn));
@@ -748,6 +766,26 @@
       }
     }
     els.listBody.scrollTop = top;
+  }
+
+  // Conversations that a message filter (message:, theirlast: ...) can't decide on, because
+  // not all of their messages are downloaded, are counted and can be downloaded from the list.
+  function maybeText() {
+    const n = S.maybe.length;
+    return (S.filtered.length ? plural(n, "more conversation") : plural(n, "conversation")) + " might match. Not all of " + (n === 1 ? "its" : "their") + " messages are downloaded yet.";
+  }
+
+  function maybeButton(cls) {
+    const n = S.maybe.length;
+    const secs = Math.ceil((n - 1) * 1.5);
+    const time = secs < 60 ? "under a minute" : "about " + plural(Math.ceil(secs / 60), "minute");
+    return h("button", {
+      class: cls + " maybe-download",
+      type: "button",
+      disabled: !!S.busy,
+      title: S.busy ? "Wait for the current task in the status bar to finish" : "One conversation every 1.5 seconds, " + time,
+      onclick: () => downloadThreads(S.maybe.slice()),
+    }, S.busy === "threads" ? "Downloading messages…" : "Download " + (n === 1 ? "its" : "their") + " messages");
   }
 
   function showMore() {
@@ -2765,17 +2803,21 @@
     }
   }
 
-  async function downloadThreads() {
+  // Downloads the threads of `list` (the conversations a message filter can't decide on yet), or
+  // else of the conversations the filter shows or might show, or else of all of them.
+  async function downloadThreads(list) {
     if (S.busy) return;
     S.busy = "threads";
     S.stopRequested = false;
     hideError();
     renderStatus();
+    renderList();
     if (S.batch) renderSendDialog();
     try {
       await ensureReady();
-      const todo = S.filtered.length ? S.filtered.slice() : Object.values(D.conversations);
-      const need = todo.filter((c) => !D.threads[c.urn] || D.threads[c.urn].fetchedAt < c.lastActivityAt);
+      const scope = S.filtered.concat(S.maybe);
+      const todo = list || (scope.length ? scope : Object.values(D.conversations));
+      const need = todo.filter((c) => D.conversations[c.urn] && (list || !D.threads[c.urn] || D.threads[c.urn].fetchedAt < c.lastActivityAt || !view(c).msg.complete));
       let failed = 0;
       for (let i = 0; i < need.length; i++) {
         if (S.stopRequested) break;
@@ -2785,6 +2827,8 @@
         renderStatus();
         // A problem with one conversation is noted and skipped; one that affects every request stops the download.
         try { await loadThread(need[i].urn, { quiet: true }); } catch (e) { if (STOPS_READING.includes(e.code)) throw e; failed++; }
+        // Matches show up while the download goes on.
+        if ((i + 1) % 10 === 0 && i + 1 < need.length) refresh({ keepFocus: true });
       }
       if (failed) showError(new L.LinkedInError("partial", plural(failed, "conversation") + " could not be read. Select Download message text again to retry " + (failed === 1 ? "it." : "them.")));
     } catch (e) {

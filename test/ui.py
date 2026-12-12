@@ -1153,6 +1153,89 @@ def run(pw):
         check("no console errors (download)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ searching message text
+    def msgsearch():
+        pg = page()
+        total = pg.evaluate("__li.convs.length")
+        msg_reqs = lambda: pg.evaluate("__li.log.filter(e => /queryId=messengerMessages/.test(e.path)).length")
+        maybe = lambda: sorted(pg.evaluate("LIM.app._state.maybe.map(c => c.urn)"))
+        shown = lambda: sorted(filtered(pg))
+        # What LinkedIn has: conversations where a message (by who, or only the latest one) contains the text.
+        def truth(who, latest, needle):
+            return sorted(pg.evaluate("""([who, latest, needle]) => __li.convs.filter(c => {
+                const ms = c.messages.filter(m => m.messageBodyRenderFormat !== 'SYSTEM').sort((a, b) => a.deliveredAt - b.deliveredAt)
+                  .filter(m => who === 'any' || (m.sender.hostIdentityUrn === __li.me.urn) === (who === 'me'));
+                return (latest ? ms.slice(-1) : ms).some(m => (m.body.text || '').toLowerCase().includes(needle));
+              }).map(c => 'urn:li:msg_conversation:(' + c.owner + ',' + c.id + ')')""", [who, latest, needle]))
+        def note(): return pg.evaluate("(() => { const n = document.querySelector('.list-note'); return n ? n.textContent : ''; })()")
+        # nothing known matches, but some might: the empty list says so and offers the download
+        setq(pg, 'theirlast:"no such words"')
+        empty = pg.inner_text(".list-body")
+        check("no match yet: the empty list counts the conversations that might match", shown() == [] and len(maybe()) > 0 and ("%d conversations might match" % len(maybe())) in empty and "No conversations match yet" in empty, empty[:200])
+        check("and offers to download their messages", pg.locator(".empty .maybe-download").inner_text() == "Download their messages")
+        # their latest message: the ones known match, the rest wait for their messages
+        want = truth("them", True, "style guide")
+        setq(pg, 'theirlast:"style guide"')
+        known, open_ = shown(), maybe()
+        check("precondition: some conversations match, some can't be told yet", len(want) >= 2 and len(open_) > 0 and len(known) > 0, [len(want), len(known), len(open_)])
+        check("theirlast: shows only real matches", set(known) <= set(want), [k[-8:] for k in set(known) - set(want)])
+        check("and every real match is shown or might match", set(want) <= set(known) | set(open_), [k[-8:] for k in set(want) - set(known) - set(open_)])
+        check("a note above the list counts the rest", ("%d more conversation" % len(open_)) in note() and "might match" in note(), note())
+        check("the text it looks for is marked in the list", "style guide" in pg.evaluate("[...document.querySelectorAll('.list-body .preview mark')].map(m => m.textContent.toLowerCase()).join('|')"))
+        pg.screenshot(path=OUT + "/msgsearch-note.png")
+        before = msg_reqs()
+        pg.click(".list-note .maybe-download")
+        time.sleep(0.3)
+        check("the button says the download is running", "Downloading messages" in note() and pg.locator(".list-note .maybe-download").is_disabled(), note())
+        pg.wait_for_function("!LIM.app._state.busy", timeout=90000); time.sleep(0.3)
+        check("Download their messages reads each of them once", msg_reqs() - before == len(open_), [msg_reqs() - before, len(open_)])
+        check("then theirlast: finds exactly what LinkedIn has", shown() == want and maybe() == [] and note() == "", [len(shown()), len(want), len(maybe())])
+        setq(pg, '-theirlast:"style guide"')
+        check("-theirlast: leaves exactly those out", maybe() == [] and len(shown()) + len(want) == total and not set(shown()) & set(want), [len(shown()), len(want), total])
+        # any message: More > Download message text also reads the ones that might match
+        want = truth("any", False, "budget review")
+        setq(pg, 'message:"budget review"')
+        open_ = maybe()
+        check("message: shows only real matches, the rest might match", set(shown()) <= set(want) and set(want) <= set(shown()) | set(open_) and len(open_) > 0, [len(shown()), len(want), len(open_)])
+        partial = pg.evaluate("(() => { const S = LIM.app._state; return S.filtered.concat(S.maybe).filter(c => !LIM.query.messageView(c, LIM.app._data.threads[c.urn]).complete).length; })()")
+        before = msg_reqs()
+        open_menu_item(pg, "Download message text")
+        pg.wait_for_function("!LIM.app._state.busy", timeout=90000); time.sleep(0.3)
+        check("Download message text includes the conversations that might match", msg_reqs() - before == partial and partial >= len(open_) and shown() == want and maybe() == [], [msg_reqs() - before, partial, len(open_), len(shown()), len(want)])
+        # every conversation's messages are here now
+        any_budget = want
+        want = truth("me", True, "thursday")
+        setq(pg, "mylast:THURSDAY")
+        check("mylast: finds exactly what LinkedIn has, case ignored", shown() == want and len(want) > 0 and maybe() == [], [len(shown()), len(want), len(maybe())])
+        mine, theirs = truth("me", False, "budget review"), truth("them", False, "budget review")
+        setq(pg, 'mine:"budget review"')
+        check("mine: only messages you sent", shown() == mine, [len(shown()), len(mine)])
+        setq(pg, 'theirs:"budget review"')
+        check("theirs: only messages they sent", shown() == theirs and set(mine) | set(theirs) == set(any_budget) and mine != theirs, [len(shown()), len(theirs), len(mine), len(any_budget)])
+        setq(pg, 'last:"budget review" is:unread')
+        unread = pg.evaluate("__li.convs.filter(c => c.unread).map(c => 'urn:li:msg_conversation:(' + c.owner + ',' + c.id + ')')")
+        check("last: combines with other filters", shown() == sorted(set(truth("any", True, "budget review")) & set(unread)), shown())
+        # the filter bar: suggestions, the line under it, the help
+        pg.fill(".q-input", ""); pg.click(".q-input"); pg.keyboard.type("theirl"); time.sleep(0.2)
+        check("typing suggests the message filters", "theirlast:" in pg.inner_text(".q-suggest") and "Text in their latest message" in pg.inner_text(".q-suggest"), pg.inner_text(".q-suggest"))
+        pg.keyboard.press("Tab"); pg.keyboard.type('"next week"'); time.sleep(0.3)
+        check("the line under the bar says what it looks for", pg.inner_text(".q-diag") == 'Their latest message contains "next week"', pg.inner_text(".q-diag"))
+        pg.fill(".q-input", ""); pg.keyboard.type("last:7d"); time.sleep(0.3)
+        check("last:7d searches, and points to since:7d", "since:7d" in pg.inner_text(".q-diag") and "is-warning" in pg.get_attribute(".q-diag", "class"), pg.inner_text(".q-diag"))
+        pg.fill(".q-input", ""); pg.keyboard.type(" "); pg.keyboard.press("Backspace"); time.sleep(0.2)
+        opts = pg.evaluate("[...document.querySelectorAll('.q-suggest .q-option-label')].map(e => e.textContent)")
+        check("every filter fits in the suggestions", len(opts) == len(pg.evaluate("Object.keys(LIM.query.KEYS)")) and "theirlast:" in opts, opts)
+        for _ in range(len(opts) - 1): pg.keyboard.press("ArrowDown")
+        time.sleep(0.2)
+        check("the last suggestion scrolls into view", pg.evaluate("(() => { const a = document.querySelector('.q-option.is-active').getBoundingClientRect(), l = document.querySelector('.q-suggest').getBoundingClientRect(); return a.bottom <= l.bottom + 1 && a.top >= l.top - 1; })()"))
+        pg.keyboard.press("Escape"); pg.keyboard.press("Escape"); time.sleep(0.1)
+        pg.keyboard.press("?"); time.sleep(0.2)
+        helptext = pg.inner_text(".help")
+        check("the help lists the message filters with examples", all(x in helptext for x in ['theirlast:"next week"', 'mylast:"follow up"', 'message:"budget review"', "mine:resume", "last:thanks", 'theirs:"call me"', "might match"]), helptext[:300])
+        pg.screenshot(path=OUT + "/msgsearch-help.png")
+        check("no console errors (msgsearch)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     # ------------------------------------------------------------------ sending again; the LinkedIn tab or account changes
     def resend():
         pg = page(gap=300)
@@ -2080,7 +2163,7 @@ def run(pw):
         done(pg)
 
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("encryption", encryption)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("encryption", encryption)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

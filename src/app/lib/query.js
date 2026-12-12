@@ -1,5 +1,7 @@
 // The filter language used by the search bar, e.g.  folder:other from:them -tag:done "budget review"
 // Tokenizing keeps character positions so the search bar can color each part and point at errors.
+// Message filters (message:, mine:, theirs:, last:, mylast:, theirlast:) look at message text only.
+// A conversation whose messages are not all downloaded can leave them undecided: see compile().
 (function (LIM) {
   "use strict";
 
@@ -24,7 +26,7 @@
       help: "LinkedIn folder",
       values: { focused: "Focused inbox", other: "Other inbox", archived: "Archived", requests: "Message requests", spam: "Spam" },
     },
-    tag: { help: "A tag you added in the Inbox Manager", values: null },
+    tag: { help: "A tag you added in the Inbox Manager", values: null, example: 'tag:weekly  tag:"design review"' },
     has: {
       help: "Has something attached in the Inbox Manager",
       values: { tags: "At least one tag", notes: "A note", messages: "Full message text downloaded" },
@@ -32,7 +34,14 @@
     since: { help: "Latest activity on or after a date: 7d, 2w, 3m, 1y, today, yesterday or 2026-12-01", values: "date" },
     before: { help: "Latest activity before a date: 7d, 2w, 3m, 1y, today, yesterday or 2026-12-01", values: "date" },
     degree: { help: "Connection degree of the other person", values: { 1: "1st-degree connection", 2: "2nd-degree", 3: "3rd-degree or more" } },
-    name: { help: "Match the person's name only", values: null },
+    name: { help: "Match the person's name only", values: null, example: 'name:"Ana Ruiz"' },
+    // msg.who: whose messages count (any, me, them); msg.latest: only the latest of them.
+    message: { help: "Text in any message", values: null, example: 'message:"budget review"', says: "A message contains", msg: { who: "any", latest: false } },
+    mine: { help: "Text in a message you sent", values: null, example: "mine:resume", says: "A message you sent contains", msg: { who: "me", latest: false } },
+    theirs: { help: "Text in a message they sent", values: null, example: 'theirs:"call me"', says: "A message they sent contains", msg: { who: "them", latest: false } },
+    last: { help: "Text in the latest message", values: null, example: "last:thanks", says: "The latest message contains", msg: { who: "any", latest: true } },
+    mylast: { help: "Text in your latest message", values: null, example: 'mylast:"follow up"', says: "Your latest message contains", msg: { who: "me", latest: true } },
+    theirlast: { help: "Text in their latest message", values: null, example: 'theirlast:"next week"', says: "Their latest message contains", msg: { who: "them", latest: true } },
   };
 
   const DATE_HINTS = { "7d": "Last 7 days", "30d": "Last 30 days", "3m": "Last 3 months", "1y": "Last year", today: "Today", yesterday: "Since yesterday" };
@@ -40,6 +49,10 @@
   function norm(s) {
     return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   }
+
+  // Message text as the message filters compare it: accents and case ignored, and any run of
+  // spaces or line breaks counts as one space, so "follow up" finds "follow\nup".
+  const squash = (s) => norm(s).replace(/\s+/g, " ").trim();
 
   function levenshtein(a, b) {
     const m = a.length, n = b.length;
@@ -177,6 +190,11 @@
         clauses.push({ kind: "filter", key: t.key, value: lv, neg: t.neg, token: t });
         continue;
       }
+      if (spec.msg) {
+        if (!squash(v)) { t.diag = { level: "error", message: "Add the text to look for after " + t.key + ":" }; continue; }
+        // last:7d reads like "in the last 7 days"; it still searches, but says how to filter by date.
+        if (spec.msg.latest && /^\d+[dwmy]$/i.test(v)) t.diag = { level: "warning", message: "Looks for the text \"" + v + "\" in messages. To filter by date, use since:" + v.toLowerCase() + "." };
+      }
       if (t.key === "tag" && knownTags.length && !knownTags.some((x) => norm(x) === norm(v))) {
         t.diag = { level: "warning", message: "No conversation has the tag \"" + v + "\" yet." };
       }
@@ -185,14 +203,75 @@
     return { tokens, clauses, errors: tokens.filter((t) => t.diag && t.diag.level === "error") };
   }
 
+  // What the message filters know about a conversation's messages, from its downloaded thread
+  // (if any) and the latest message, which every sync brings. Returns
+  //   { complete, list: [{ me, text }], latest: { any, me, them } }
+  // `list` holds the messages people wrote (not LinkedIn's own notes), oldest first, with their
+  // text, InMail subject and file names squashed for matching. `complete` is true when every
+  // message up to the latest is there. Each `latest` entry is the text of the newest message
+  // (from anyone, from you, from them), null when there is no such message, or undefined when it
+  // may be one that is not downloaded: without the whole thread, only the latest message is sure.
+  function messageView(conv, thread) {
+    const latest = conv && conv.last && typeof conv.last === "object" ? conv.last : null;
+    const stored = thread && Array.isArray(thread.messages) ? thread.messages.filter((m) => m && typeof m === "object") : null;
+    const at = (m) => Number(m.at) || 0;
+    let all = stored ? stored.slice() : [];
+    let complete = false;
+    if (stored) {
+      const newest = all.reduce((t, m) => Math.max(t, at(m)), 0);
+      const seen = !!latest && all.length > 0 && ((!!latest.urn && all.some((m) => m.urn === latest.urn)) || at(latest) <= newest);
+      if (latest && !seen) all.push(latest);
+      // With the latest message in the thread, nothing can be missing before it. Without one,
+      // the thread is whole if it was read after the conversation's latest activity.
+      complete = latest ? seen : (Number(thread.fetchedAt) || 0) >= (Number(conv.lastActivityAt) || 0);
+    } else if (latest) {
+      all = [latest];
+    }
+    all.sort((a, b) => at(a) - at(b));
+    const text = (m) => squash([m.subject, m.text].concat(Array.isArray(m.files) ? m.files : []).filter((x) => typeof x === "string" && x).join(" "));
+    const list = all.filter((m) => !m.system).map((m) => ({ me: !!m.fromMe, text: text(m) }));
+    const newestOf = (pick) => {
+      if (!complete) return latest && !latest.system && pick({ me: !!latest.fromMe }) ? text(latest) : undefined;
+      for (let i = list.length - 1; i >= 0; i--) if (pick(list[i])) return list[i].text;
+      return null;
+    };
+    return {
+      complete,
+      list,
+      latest: { any: newestOf(() => true), me: newestOf((p) => p.me), them: newestOf((p) => !p.me) },
+    };
+  }
+
+  const WHO = { any: () => true, me: (p) => p.me, them: (p) => !p.me };
+
   // Builds a predicate (conversation) => boolean. `view(conv)` supplies derived data:
-  // { blob, names, status, tags, hasNote, hasThread, degree }.
+  // { blob, names, status, tags, hasNote, hasThread, degree, msg } (msg: messageView()).
+  // predicate.check(conv) tells more: true (matches), false (doesn't) or null (can't tell yet,
+  // because a message filter needs messages that are not downloaded). Each part is true, false or
+  // null; -part turns true and false around and leaves null; the whole is false if any part is
+  // false, else null if any is null.
   function compile(parsed, view) {
     const tests = parsed.clauses.map((c) => {
       let fn;
+      const spec = c.kind === "filter" ? keySpec(c.key) : null;
       if (c.kind === "text") {
         const needle = norm(c.value);
         fn = (conv) => view(conv).blob.includes(needle);
+      } else if (spec && spec.msg) {
+        const needle = squash(c.value);
+        const who = spec.msg.who;
+        if (spec.msg.latest) {
+          fn = (conv) => {
+            const t = view(conv).msg.latest[who];
+            return t === undefined ? null : t !== null && t.includes(needle);
+          };
+        } else {
+          const pick = WHO[who];
+          fn = (conv) => {
+            const m = view(conv).msg;
+            return m.list.some((p) => pick(p) && p.text.includes(needle)) ? true : m.complete ? false : null;
+          };
+        }
       } else {
         const v = c.value;
         switch (c.key) {
@@ -218,14 +297,26 @@
           default: fn = () => true;
         }
       }
-      return c.neg ? (conv) => !fn(conv) : fn;
+      const part = spec && spec.msg ? fn : (conv) => !!fn(conv);
+      return c.neg ? (conv) => { const r = part(conv); return r === null ? null : !r; } : part;
     });
-    return (conv) => tests.every((t) => t(conv));
+    const check = (conv) => {
+      let open = false;
+      for (const t of tests) {
+        const r = t(conv);
+        if (r === false) return false;
+        if (r === null) open = true;
+      }
+      return open ? null : true;
+    };
+    const pred = (conv) => check(conv) === true;
+    pred.check = check;
+    return pred;
   }
 
-  // Words to mark in the results (positive text terms only).
+  // Words to mark in the results: positive text terms, and the text message filters look for.
   function highlightTerms(parsed) {
-    return parsed.clauses.filter((c) => c.kind === "text" && !c.neg).map((c) => c.value).filter(Boolean);
+    return parsed.clauses.filter((c) => !c.neg && (c.kind === "text" || (c.kind === "filter" && keySpec(c.key) && keySpec(c.key).msg))).map((c) => c.value).filter(Boolean);
   }
 
   // Autocomplete for the token under the caret.
@@ -280,11 +371,12 @@
         return { level: "info", text: not + (tok.key === "since" ? "Latest activity on or after " : "Latest activity before ") + d };
       }
       if (tok.key === "tag") return { level: "info", text: not + "Tagged \"" + tok.value + "\"" };
+      if (spec.msg) return { level: "info", text: not + spec.says + " \"" + tok.value + "\"" };
       if (tok.key === "name") return { level: "info", text: not + "Name contains \"" + tok.value + "\"" };
       return { level: "info", text: not + (vals || spec.help) };
     }
     return { level: "info", text: not + "Name, headline, notes, tags or message text contains \"" + tok.value + "\"" };
   }
 
-  LIM.query = { KEYS, tokenize, parse, compile, suggest, describe, highlightTerms, norm, parseDate };
+  LIM.query = { KEYS, tokenize, parse, compile, suggest, describe, highlightTerms, messageView, norm, parseDate };
 })(window.LIM = window.LIM || {});

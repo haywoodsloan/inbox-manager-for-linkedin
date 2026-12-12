@@ -22,7 +22,7 @@ scripts/
 .github/workflows/
   release.yml       On each push to main: sign a new version, publish it, deploy docs/ to Pages
 test/
-  query.test.js     Filter-language tests
+  query.test.js     Filter-language tests, message filters included
   unit.test.js      Client, sending, batch, storage, encryption, tab-finding, DOM-helper and bridge tests (Node, no browser)
   publish-update.test.js  Tests for scripts/publish-update.js
   amo-sign.test.js  Tests for scripts/amo-sign.js against a fake addons.mozilla.org
@@ -47,7 +47,7 @@ npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `encryption`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `msgsearch`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `encryption`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
 
 ## Release
 

@@ -463,6 +463,20 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .empty { max-width: 46ch; margin: 72px auto; padding: 0 24px; text-align: center; }
 .empty h2 { font-size: 20px; font-weight: 700; margin-bottom: 8px; }
 .empty p { color: var(--graphite); margin-bottom: 18px; }
+.empty-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.list-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 12px 2px;
+  padding: 6px 6px 6px 12px;
+  border-radius: var(--radius);
+  background: var(--indigo-wash);
+  color: var(--indigo);
+  font-size: 13px;
+  font-weight: 540;
+}
+.list-note-text { flex: 1; }
 
 /* ---------- detail ---------- */
 
@@ -768,6 +782,7 @@ textarea.subject-input { display: block; height: auto; min-height: 36px; margin-
 }
 .help kbd { padding: 1px 6px; border: 1px solid var(--rule-strong); border-radius: 4px; color: var(--ink); }
 .help-example code { color: var(--plum); }
+.help-after { margin-top: 10px; }
 
 /* ---------- asking before a delete ---------- */
 

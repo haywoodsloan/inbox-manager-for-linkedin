@@ -76,4 +76,119 @@ t("unterminated quote", () => {
   assert.strictEqual(Q.parse('"abc').errors.length, 1);
   assert.strictEqual(Q.parse('tag:"abc').errors.length, 1);
 });
+// ---- message filters: message:, mine:, theirs:, last:, mylast:, theirlast:
+const MV = (conv, thread) => Q.messageView(Object.assign({ lastActivityAt: 0 }, conv), thread);
+const m = (urn, fromMe, text, at, o) => Object.assign({ urn, fromMe, text, at, system: false, subject: "" }, o);
+t("messageView: only the latest message, from them", () => {
+  const v = MV({ last: m("m3", false, "Thanks!  Next\nweek works", 30) });
+  assert.strictEqual(v.complete, false);
+  assert.deepStrictEqual(v.list, [{ me: false, text: "thanks! next week works" }]);
+  assert.strictEqual(v.latest.any, "thanks! next week works");
+  assert.strictEqual(v.latest.them, "thanks! next week works");
+  assert.strictEqual(v.latest.me, undefined); // may be among the messages not downloaded
+});
+t("messageView: only the latest message, from you", () => {
+  const v = MV({ last: m("m3", true, "Following up", 30) });
+  assert.strictEqual(v.latest.me, "following up");
+  assert.strictEqual(v.latest.them, undefined);
+});
+t("messageView: a system note as the latest message says nothing", () => {
+  const v = MV({ last: m("m3", false, "Message request accepted", 30, { system: true }) });
+  assert.deepStrictEqual(v.list, []);
+  assert.deepStrictEqual(v.latest, { any: undefined, me: undefined, them: undefined });
+  assert.deepStrictEqual(MV({ last: null }).latest, { any: undefined, me: undefined, them: undefined });
+});
+const thread = { fetchedAt: 100, messages: [m("m1", true, "Hi Ana, can we talk about the budget?", 10), m("m2", false, "Sure — send the deck", 20, { files: ["Q3 plan.pdf"] }), m("m3", false, "Thanks", 30)] };
+t("messageView: a downloaded thread that has the latest message is complete", () => {
+  const v = MV({ last: m("m3", false, "Thanks", 30), lastActivityAt: 500 }, thread);
+  assert.strictEqual(v.complete, true);
+  assert.strictEqual(v.list.length, 3);
+  assert.strictEqual(v.latest.me, "hi ana, can we talk about the budget?");
+  assert.strictEqual(v.latest.them, "thanks");
+  assert.strictEqual(v.list[1].text, "sure — send the deck q3 plan.pdf");
+  // matched by time when the latest message has no ID
+  assert.strictEqual(MV({ last: m("", false, "Thanks", 30) }, thread).complete, true);
+});
+t("messageView: a thread older than the latest message", () => {
+  const v = MV({ last: m("m4", false, "Any news?", 40) }, thread);
+  assert.strictEqual(v.complete, false);
+  assert.strictEqual(v.list.length, 4);
+  assert.strictEqual(v.latest.them, "any news?");
+  assert.strictEqual(v.latest.me, undefined); // you may have written in between
+  const w = MV({ last: m("m4", true, "Still there?", 40) }, thread);
+  assert.strictEqual(w.latest.me, "still there?");
+  assert.strictEqual(w.latest.them, undefined);
+});
+t("messageView: without a latest message, the time the thread was read decides", () => {
+  assert.strictEqual(MV({ last: null, lastActivityAt: 90 }, thread).complete, true);
+  assert.strictEqual(MV({ last: null, lastActivityAt: 120 }, thread).complete, false);
+  assert.strictEqual(MV({ last: m("m9", false, "Hello", 5) }, { fetchedAt: 100, messages: [] }).complete, false);
+});
+t("messageView: you never wrote", () => {
+  const v = MV({ last: m("b", false, "Two", 2) }, { fetchedAt: 9, messages: [m("a", false, "One", 1), m("b", false, "Two", 2)] });
+  assert.strictEqual(v.latest.me, null);
+  assert.strictEqual(v.latest.them, "two");
+});
+t("messageView: subject, accents and odd entries", () => {
+  const v = MV({ last: m("x", false, "Café Résumé", 3, { subject: "Rôle ouvert" }) }, { fetchedAt: 9, messages: [null, "x", m("x", false, "Café Résumé", 3, { subject: "Rôle ouvert" })] });
+  assert.deepStrictEqual(v.list, [{ me: false, text: "role ouvert cafe resume" }]);
+});
+t("message filters match, miss, or wait for the messages", () => {
+  const convs = {
+    full: { urn: "full", group: false, last: m("m3", false, "Thanks", 30), lastActivityAt: 30 },
+    part: { urn: "part", group: false, last: m("p2", false, "Can you send the deck?", 30), lastActivityAt: 30 },
+    mine: { urn: "mine", group: true, last: m("q2", true, "Following up on the budget", 30), lastActivityAt: 30 },
+    none: { urn: "none", group: false, last: null, lastActivityAt: 0 },
+  };
+  const threads = { full: thread };
+  const views = {};
+  for (const k in convs) views[k] = { blob: "", names: "", status: null, tags: [], hasNote: false, hasThread: !!threads[k], degree: null, msg: Q.messageView(convs[k], threads[k]) };
+  const run = (q) => {
+    const p = Q.parse(q);
+    assert.strictEqual(p.errors.length, 0, q);
+    const f = Q.compile(p, (c) => views[c.urn]);
+    const out = { yes: [], maybe: [] };
+    for (const k in convs) { const r = f.check(convs[k]); assert.strictEqual(f(convs[k]), r === true); if (r) out.yes.push(k); else if (r === null) out.maybe.push(k); }
+    return out.yes.join(",") + " / " + out.maybe.join(",");
+  };
+  assert.strictEqual(run("message:budget"), "full,mine / part,none");
+  assert.strictEqual(run('message:"SEND THE"'), "full,part / mine,none");
+  assert.strictEqual(run("message:q3"), "full / part,mine,none"); // a file name
+  assert.strictEqual(run("-message:budget"), " / part,none");
+  assert.strictEqual(run("mine:budget"), "full,mine / part,none");
+  assert.strictEqual(run("theirs:budget"), " / part,mine,none");
+  assert.strictEqual(run("theirs:deck"), "full,part / mine,none");
+  assert.strictEqual(run("last:thanks"), "full / none");
+  assert.strictEqual(run("mylast:budget"), "full,mine / part,none");
+  assert.strictEqual(run("theirlast:deck"), "part / mine,none");
+  assert.strictEqual(run("-theirlast:deck"), "full / mine,none");
+  assert.strictEqual(run("theirlast:?"), "part / mine,none");
+  // another part that fails decides, even when the messages can't
+  assert.strictEqual(run("is:group theirlast:deck"), " / mine");
+  assert.strictEqual(run("is:direct mylast:budget"), "full / part,none");
+  assert.strictEqual(run("message:budget message:deck"), "full / part,mine,none");
+});
+t("message filters: values, warnings and descriptions", () => {
+  assert.match(Q.parse("message:").errors[0].diag.message, /Add a value after message:/);
+  assert.match(Q.parse('theirlast:"  "').errors[0].diag.message, /Add the text to look for after theirlast:/);
+  let p = Q.parse("last:7d");
+  assert.strictEqual(p.errors.length, 0);
+  assert.strictEqual(p.clauses.length, 1);
+  assert.match(p.tokens[0].diag.message, /To filter by date, use since:7d/);
+  assert.strictEqual(Q.parse("message:7d").tokens[0].diag, undefined);
+  assert.strictEqual(Q.parse("mylast:today").tokens[0].diag, undefined);
+  assert.match(Q.parse("theirlst:x").errors[0].diag.message, /Did you mean theirlast:/);
+  assert.strictEqual(Q.describe('theirlast:"next week"', 3).text, 'Their latest message contains "next week"');
+  assert.strictEqual(Q.describe("-mine:deck", 3).text, 'Excludes: A message you sent contains "deck"');
+  assert.strictEqual(Q.describe("last:7d", 3).level, "warning");
+  assert.deepStrictEqual(Q.highlightTerms(Q.parse('hello -bye theirlast:"next week" -mine:deck tag:x')), ["hello", "next week"]);
+});
+t("message filters are suggested", () => {
+  assert.deepStrictEqual(Q.suggest("my", 2, {}).items.map((i) => i.insert), ["mylast:"]);
+  assert.deepStrictEqual(Q.suggest("the", 3, {}).items.map((i) => i.insert), ["theirs:", "theirlast:"]);
+  assert.deepStrictEqual(Q.suggest("-mes", 4, {}).items.map((i) => i.insert), ["message:"]);
+  assert.strictEqual(Q.suggest("theirlast:", 10, {}), null);
+  assert.ok(Q.suggest("", 0, {}).items.length <= 16);
+  for (const k of Object.keys(Q.KEYS)) assert.ok(Q.KEYS[k].values || Q.KEYS[k].example, k + " has an example for the help");
+});
 console.log("ok", n, "tests");
