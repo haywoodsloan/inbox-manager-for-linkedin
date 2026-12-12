@@ -385,11 +385,14 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .c-sel { width: 40px; text-align: center !important; }
 .c-who { width: 34%; }
 .c-state { width: 136px; }
-.c-when { width: 112px; text-align: right !important; }
+.c-when { width: 126px; text-align: right !important; }
 .grid td { padding: 9px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
 .grid td.c-sel { padding-top: 16px; }
 .grid td.c-state { padding-top: 14px; }
 .grid td.c-when { padding-top: 13px; color: var(--graphite); font-size: var(--small); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Room on the right for an overlay scrollbar (Windows 11, macOS, GTK), which is drawn over the
+   list instead of beside it and would otherwise cover the end of the time. */
+.grid th.c-when, .grid td.c-when { padding-right: 24px; }
 
 .row { cursor: pointer; }
 .row:hover { background: var(--hover); }

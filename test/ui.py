@@ -104,6 +104,15 @@ def run(pw):
         check("bridge loaded twice answers once", pg.evaluate("__fake.bridgeListeners.length") == 1)
         check("requests carry the session token and cookies", pg.evaluate("__li.log.filter(e => !e.static).every(e => e.headers['csrf-token'] === 'ajax:1234567890' && e.credentials === 'include')"))
         pg.screenshot(path=OUT + "/01-list.png")
+        # An overlay scrollbar (Windows 11, macOS) is drawn over the list's right edge, up to about
+        # 16px wide, so the When column's text has to end well before that edge.
+        gap = pg.evaluate("""(() => {
+          const lb = document.querySelector('.list-body'), edge = lb.getBoundingClientRect().left + lb.clientLeft + lb.clientWidth;
+          const r = document.createRange(); r.selectNodeContents(document.querySelector('th.c-when'));
+          const rights = [r.getBoundingClientRect().right, ...[...document.querySelectorAll('td.c-when time')].map(t => t.getBoundingClientRect().right)];
+          return Math.min(...rights.map(x => edge - x));
+        })()""")
+        check("the When column leaves room for an overlay scrollbar", gap >= 20, "%.1fpx from the edge" % gap)
         # hostile data stays text
         check("markup in LinkedIn data is shown as text, never run", pg.evaluate("window.__xss === undefined && !document.querySelector('.list script, .list svg[onload], .list img[src^=\"http:\"], .list b[onmouseover]')"))
         check("hostile name is displayed literally", pg.evaluate("[...document.querySelectorAll('.who-name')].some(e => e.textContent.includes('<img src=x onerror='))"))
