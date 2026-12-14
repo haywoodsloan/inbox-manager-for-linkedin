@@ -111,6 +111,16 @@
               "strict_min_version": "142.0"
             }
           }
+        },
+        {
+          "version": "0.16.0",
+          "update_link": "https://haywoodsloan.github.io/inbox-manager-for-linkedin/inbox_manager_for_linkedin-0.16.0.xpi",
+          "update_hash": "sha256:35f5a9c882580f9b5bcb97eb5d6d3a39129f53eeb856a7e2d0bc6c2249028c5b",
+          "applications": {
+            "gecko": {
+              "strict_min_version": "142.0"
+            }
+          }
         }
       ]
     }
