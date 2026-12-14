@@ -1,6 +1,6 @@
 {
   "name": "inbox-manager-for-linkedin",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "private": true,
   "description": "Firefox extension: search, sort, filter and reply to LinkedIn conversations locally.",
   "scripts": {

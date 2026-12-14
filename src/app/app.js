@@ -2462,13 +2462,14 @@
       sd.credits.hidden = sd.credits.hidden || group;
       sd.subjectHead.textContent = ins.length === n ? "Subject" : "InMail subject";
       sd.subject.placeholder = ins.length === n ? "Subject (optional)" : "Optional. Only InMail has a subject; the others get the message without it.";
-      const extra = n - SEND.MAX_BATCH;
+      const cap = batchCap(b);
+      const extra = n - cap;
       sd.over.hidden = extra <= 0;
       if (extra > 0) {
         clear(sd.over).append(
-          group ? "A group conversation started here can have up to " + SEND.MAX_BATCH + " people besides you. Remove " + extra + ", or keep the first " + SEND.MAX_BATCH + ". "
-            : "A batch can hold up to " + SEND.MAX_BATCH + " conversations. Remove " + extra + ", or keep the first " + SEND.MAX_BATCH + " and send the rest in the next batch: they stay selected. ",
-          h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.slice(0, SEND.MAX_BATCH); renderSendDialog(); } }, "Keep the first " + SEND.MAX_BATCH));
+          group ? "A group conversation started here can have up to " + cap + " people besides you. Remove " + extra + ", or keep the first " + cap + ". "
+            : "A batch can hold up to " + cap + " conversations. Remove " + extra + ", or keep the first " + cap + " and send the rest in the next batch: they stay selected. ",
+          h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.slice(0, cap); renderSendDialog(); } }, "Keep the first " + cap));
       }
       sd.leftOut.hidden = !b.left.length;
       paint(sd.leftOut, b.left.map((x) => x.name + x.reason).join("\u0001"), (el) => {
@@ -2541,13 +2542,19 @@
     }
   }
 
+  // How many entries the dialog can send at once. A new group conversation can't have more
+  // people than LinkedIn allows, even when a batch takes more.
+  function batchCap(b) {
+    return b.mode === "group" && b.items.length > 1 ? Math.min(SEND.MAX_BATCH, L.MAX_GROUP) : SEND.MAX_BATCH;
+  }
+
   async function startBatch() {
     const b = S.batch;
     if (!b || b.running || S.busy) return;
     const text = b.text.trim();
     const files = b.files.slice();
     const mc = macroCheck(b);
-    if ((!text && !files.length) || mc.longest > L.MAX_MESSAGE_LENGTH || mc.blocked || !b.items.length || b.items.length > SEND.MAX_BATCH) return;
+    if ((!text && !files.length) || mc.longest > L.MAX_MESSAGE_LENGTH || mc.blocked || !b.items.length || b.items.length > batchCap(b)) return;
     // One group conversation: the people in the list become one entry, sent as one message.
     if (b.phase === "compose" && b.mode === "group" && b.items.length > 1) {
       const members = b.items.map((it) => SEND.groupMember(it, it.urn ? D.conversations[it.urn] : null));

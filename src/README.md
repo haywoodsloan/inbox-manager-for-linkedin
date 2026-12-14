@@ -199,13 +199,13 @@ A tag written as `name: value`, such as `event: DevDays` or `company: Contoso`, 
 Choose **One group conversation** to start a new group conversation with everyone in the **To** box, in one message, as when you add several names in LinkedIn.
 
 - LinkedIn starts group conversations with your 1st-degree connections only. People marked **request** or **InMail**, stored conversations with someone who is not a connection, and existing group conversations can't be in a new group. The dialog names them, and offers to take them out or to send separate messages instead.
-- A group started here can have up to 10 people besides you.
+- A group started here can have up to 49 people besides you (LinkedIn allows 50 members).
 - To write into a group conversation you already have, select it like any other conversation and send separate messages (or reply to it).
 - When the group is started from selected conversations, those conversations leave the selection.
 
 Limits and safeguards:
 
-- Up to 10 conversations per batch, sent one at a time, 10 seconds apart. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
+- Up to 100 conversations per batch for now (normally 10, raised for testing), sent one at a time, 10 seconds apart, so a full batch takes about 17 minutes. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
 - Message requests you have received, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
 - A message is never sent twice automatically. If LinkedIn does not confirm a message (for example the connection drops mid-send), it is marked **not confirmed** and the batch stops: check that conversation in LinkedIn before sending again.
 - If LinkedIn limits your account or signs you out, the batch stops and the rest are marked **not sent**. **Send to the N not sent** continues later.

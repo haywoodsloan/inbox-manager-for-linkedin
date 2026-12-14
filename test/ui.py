@@ -368,7 +368,10 @@ def run(pw):
         pg.keyboard.press("Escape"); time.sleep(0.2)
         pg.evaluate("LIM.send.GAP_MS = 300")
 
-        # more than a batch holds; recipients that cannot be messaged
+        # more than a batch holds; recipients that cannot be messaged. The test data has fewer
+        # conversations than the real batch size, so the batch is made smaller here.
+        real_batch = pg.evaluate("LIM.send.MAX_BATCH")
+        pg.evaluate("LIM.send.MAX_BATCH = 10")
         setq(pg, "")
         pg.click("thead .c-sel input"); time.sleep(0.3)
         total = pg.evaluate("LIM.app._state.selected.size")
@@ -385,6 +388,7 @@ def run(pw):
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
         check("Cancel sends nothing and keeps the selection", len(posts(pg)) == n0 and pg.evaluate("LIM.app._state.selected.size") == total)
         pg.keyboard.press("Escape"); time.sleep(0.2)
+        pg.evaluate("n => { LIM.send.MAX_BATCH = n; }", real_batch)
 
         # signed out before a batch: nothing leaves, the draft is kept
         setq(pg, "folder:focused -is:group -onerror")
@@ -624,14 +628,18 @@ def run(pw):
         check("both go into their existing conversations", len(p) == 2 and all("hostRecipientUrns" not in x["body"] for x in p) and p[1]["body"]["message"]["conversationUrn"] == quinn and pg.evaluate("__li.sendProblems") == [], [list(x["body"].keys()) for x in p])
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
         check("the conversation found through LinkedIn is now stored", "Quinn Avery" in pg.inner_text(".list-body"))
-        # a batch stays a batch: links beyond its size are not looked up
+        # a batch stays a batch: links beyond its size are not looked up (a batch of 10 here, so the
+        # test data can fill it)
+        real_batch = pg.evaluate("LIM.send.MAX_BATCH")
+        pg.evaluate("LIM.send.MAX_BATCH = 10")
         setq(pg, "folder:focused -is:group -onerror")
         select_first(pg, 8); open_dialog(pg)
         t0 = len(lookups())
         paste(" ".join(link(s) for s in ["victor-hale", "uma-patel", "nobody-1", "nobody-2"]))
         settled()
-        check("links beyond the batch size are not looked up", len(lookups()) - t0 == 2 and "2 links were not looked up" in pg.inner_text(".add-note"), [len(lookups()) - t0, pg.inner_text(".add-note")])
+        check("links beyond the batch size are not looked up", len(lookups()) - t0 == 2 and "2 links were not looked up: a batch holds up to 10 conversations." in pg.inner_text(".add-note"), [len(lookups()) - t0, pg.inner_text(".add-note")])
         pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3); pg.keyboard.press("Escape"); time.sleep(0.2)
+        pg.evaluate("n => { LIM.send.MAX_BATCH = n; }", real_batch)
         setq(pg, "")
         # closing the dialog stops the lookups
         pg.click(".top-actions .btn-new"); time.sleep(0.2)
@@ -1437,6 +1445,17 @@ def run(pw):
         paste(link("dana-whitfield")); settled()
         pg.check(".send-mode input[value=group]"); time.sleep(0.15)
         check("group: the title and button say a group conversation starts", pg.inner_text("#send-title") == "Start a group conversation with 3 people" and pg.inner_text(go) == "Start group conversation" and pg.locator(".group-warn").is_hidden(), [pg.inner_text("#send-title"), pg.inner_text(go)])
+        # a group can't have more people than LinkedIn allows, even when a batch takes more
+        real_group = pg.evaluate("LIM.linkedin.MAX_GROUP")
+        pg.evaluate("LIM.linkedin.MAX_GROUP = 2")
+        pg.check(".send-mode input[value=separate]"); pg.check(".send-mode input[value=group]"); time.sleep(0.15)
+        warns = lambda: " ".join(pg.locator(".dlg-warn:visible").all_inner_texts())
+        over = warns()
+        check("group: more people than a group can have is pointed out", "A group conversation started here can have up to 2 people besides you. Remove 1, or keep the first 2." in over and pg.locator(go).is_disabled(), over)
+        pg.check(".send-mode input[value=separate]"); time.sleep(0.15)
+        check("group: the same people can still be sent separately", "up to" not in warns(), warns())
+        pg.evaluate("n => { LIM.linkedin.MAX_GROUP = n; }", real_group)
+        pg.check(".send-mode input[value=group]"); time.sleep(0.15)
         add_by_name("jonas")
         paste(link("rosa-lind")); settled()
         warn = pg.inner_text(".group-warn")
