@@ -623,6 +623,38 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .rcpt.is-inmail { border-color: var(--indigo); }
 .rcpt.is-inmail .rcpt-tag { background: var(--indigo-wash); color: var(--indigo); }
 .in-note { padding: 8px 10px; border-left: 3px solid var(--indigo); background: var(--indigo-wash); color: var(--ink); }
+/* "12 people" in a note: points to the list of them. */
+.people-count {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+.people-count:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 2px; }
+.people-list {
+  position: fixed;
+  z-index: 10;
+  min-width: 160px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(260px, 45vh);
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 10px 28px rgba(16, 24, 40, 0.16);
+  font-size: 13px;
+}
+.people-list ul { margin: 0; padding-left: 18px; }
+.people-list li { padding: 2px 0; overflow-wrap: anywhere; }
+.people-tag { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--indigo-wash); color: var(--indigo); font-size: var(--tiny); font-weight: 680; }
 .subject-input { margin-bottom: 8px; }
 .rcpt.is-pending { gap: 8px; padding-right: 12px; border-style: dashed; color: var(--graphite); font-weight: 500; }
 .add-wrap { position: relative; margin-top: 8px; }

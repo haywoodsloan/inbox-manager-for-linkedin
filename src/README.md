@@ -170,6 +170,8 @@ Who can be added from a profile link:
 - Someone else LinkedIn offers InMail for: marked **InMail**. Each of them gets the message as a separate InMail, which uses one of your InMail credits. The dialog shows how many credits you have, checks again just before sending, and sends nothing if there are not enough. LinkedIn gives the credit back when the person responds within 90 days. Someone with an Open Profile is marked **free InMail** and uses no credit. InMail can go in the same batch as anyone else.
 - Anyone else is left out, with the reason and a link to their profile, for example when LinkedIn only lets you reach them with InMail and your account does not include it. Send those from LinkedIn.
 
+A note under the list says who gets a message request or InMail. One person is named; two or more are counted, as in **12 people**, so the note stays the same size however many there are. Point at the count, focus it or click it for a list of everyone it covers (Esc closes the list).
+
 ### Macros: each person's own name
 
 Put a macro in the message and each person gets it with their own name in its place:

@@ -1630,6 +1630,8 @@
       reqNote: h("p", { class: "dlg-note req-note", role: "note" }),
       inNote: h("p", { class: "dlg-note in-note", role: "note" }),
       credits: h("p", { class: "dlg-warn credit-warn", role: "alert" }),
+      // Lists the people behind a count such as "12 people" in the notes above.
+      tip: h("div", { class: "people-list", id: "people-list", role: "tooltip", hidden: true }),
       subjectHead: h("h3", { text: "Subject" }),
       subject: h("textarea", { class: "subject-input", rows: "1", autocomplete: "off", maxlength: String(L.MAX_SUBJECT_LENGTH), "aria-label": "InMail subject", placeholder: "Subject (optional)" }),
       mode: h("fieldset", { class: "send-mode" }, h("legend", { text: "Send as" })),
@@ -1690,7 +1692,15 @@
     dlg.append(
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
-      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
+      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go), sd.tip);
+    // The list stays open while the pointer is over it, so a long one can be scrolled.
+    sd.tip.addEventListener("mouseenter", () => clearTimeout(sd.tipTimer));
+    sd.tip.addEventListener("mouseleave", () => hideWhoSoon());
+    dlg.addEventListener("scroll", () => hideWho(), true);
+    dlg.addEventListener("pointerdown", (ev) => { if (sd.tipFor && !sd.tipFor.contains(ev.target) && !sd.tip.contains(ev.target)) hideWho(); });
+    window.addEventListener("resize", () => hideWho());
+    // Esc closes the list, and only the list. Caught before anything else sees the key.
+    window.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && sd.tipFor) { ev.preventDefault(); ev.stopPropagation(); hideWho(); } }, true);
     sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
     sd.subject.addEventListener("input", () => { if (S.batch) { S.batch.subject = sd.subject.value; renderSendDialog(); } });
     sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
@@ -1719,10 +1729,11 @@
     // Esc must not close the dialog while messages are going out. With macro suggestions open,
     // it closes those instead.
     dlg.addEventListener("cancel", (ev) => {
+      if (sd.tipFor) { ev.preventDefault(); hideWho(); return; }
       if (sd.mx.suggesting() || sd.subjectMx.suggesting()) { ev.preventDefault(); sd.mx.close(); sd.subjectMx.close(); return; }
       if (S.batch && S.batch.running) ev.preventDefault();
     });
-    dlg.addEventListener("close", () => finishSendDialog());
+    dlg.addEventListener("close", () => { hideWho(); finishSendDialog(); });
     return dlg;
   }
 
@@ -1964,22 +1975,119 @@
 
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 
+  // ---------- notes about who gets a message request or InMail ----------
+  // A note names one person. Two or more are a count, such as "12 people", that lists them when
+  // pointed at, focused or clicked, so a note stays the same size however many people it is about.
+  // A note is a list of parts: text, { label, people } for a count, and { button, onclick } for an
+  // action. An action must not hold on to the batch: the same note can stay on through the next one.
+
+  // One person's name, or a count of them. tag: a word to show after a name in the list.
+  function who(items, label, tag) {
+    return items.length === 1 ? items[0].name : { label, people: items.map((it) => ({ name: it.name, tag: (tag && tag(it)) || "" })) };
+  }
+
+  // Writes a note's parts into `el`, unless they are what it already shows.
+  function paintNote(el, parts) {
+    paint(el, JSON.stringify(parts), () => parts.forEach((p) => el.append(typeof p === "string" ? p
+      : p.button ? h("button", { class: "linklike", type: "button", text: p.button, onclick: p.onclick }) : whoButton(p))));
+  }
+
+  function whoButton(p) {
+    const sd = els.sd;
+    const btn = h("button", { class: "people-count", type: "button", "aria-describedby": "people-list", text: p.label });
+    btn.people = p.people;
+    btn.addEventListener("mouseenter", () => showWho(btn));
+    btn.addEventListener("mouseleave", () => { if (!btn.pinned && document.activeElement !== btn) hideWhoSoon(); });
+    btn.addEventListener("focus", () => showWho(btn));
+    btn.addEventListener("blur", () => { if (!btn.pinned) hideWho(); });
+    // A click keeps the list open after the pointer leaves, for touch screens and browsers that
+    // don't focus a clicked button. Clicking again closes it.
+    btn.addEventListener("click", () => {
+      if (sd.tipFor === btn && btn.pinned) { hideWho(); return; }
+      showWho(btn);
+      btn.pinned = true;
+    });
+    return btn;
+  }
+
+  function showWho(btn) {
+    const sd = els.sd;
+    clearTimeout(sd.tipTimer);
+    if (sd.tipFor !== btn) {
+      if (sd.tipFor) sd.tipFor.pinned = false;
+      sd.tipFor = btn;
+      const list = h("ul", {});
+      btn.people.forEach((p) => list.append(h("li", {}, p.name, p.tag ? h("span", { class: "people-tag", text: p.tag }) : null)));
+      clear(sd.tip).append(list);
+    }
+    sd.tip.hidden = false;
+    placeWho();
+  }
+
+  // Under the count, or above it when there is more room there. Kept inside the window; a list
+  // taller than the room scrolls.
+  function placeWho() {
+    const sd = els.sd;
+    const t = sd.tip;
+    const r = sd.tipFor.getBoundingClientRect();
+    t.style.maxHeight = "";
+    t.style.left = t.style.top = "0px";
+    const gap = 6, edge = 8;
+    const below = innerHeight - r.bottom - gap - edge;
+    const above = r.top - gap - edge;
+    const down = t.offsetHeight <= below || below >= above;
+    const room = Math.max(0, down ? below : above);
+    if (t.offsetHeight > room) t.style.maxHeight = room + "px";
+    t.style.top = (down ? r.bottom + gap : r.top - gap - t.offsetHeight) + "px";
+    t.style.left = Math.max(edge, Math.min(r.left, innerWidth - t.offsetWidth - edge)) + "px";
+  }
+
+  function hideWho() {
+    const sd = els.sd;
+    clearTimeout(sd.tipTimer);
+    if (sd.tipFor) sd.tipFor.pinned = false;
+    sd.tipFor = null;
+    sd.tip.hidden = true;
+  }
+
+  // Leaving the count for the list itself keeps it open.
+  function hideWhoSoon() {
+    clearTimeout(els.sd.tipTimer);
+    els.sd.tipTimer = setTimeout(() => hideWho(), 200);
+  }
+
+  // After the dialog changes: a list whose count is gone or hidden closes; one that stays moves with it.
+  function syncWho() {
+    const btn = els.sd.tipFor;
+    if (!btn) return;
+    if (!btn.isConnected || !btn.getClientRects().length) hideWho();
+    else placeWho();
+  }
+
+  // The note under the recipients for everyone who gets a message request.
+  function requestNote(b, reqs) {
+    const n = b.items.length;
+    return reqs.length === 1
+      ? [reqs[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as a message request, which they can accept or decline."]
+      : [who(reqs, plural(reqs.length, "person", "people")), " are not your connections. LinkedIn delivers the message to each of them as a separate message request, which they can accept or decline."];
+  }
+
   // The note under the recipients for everyone who gets InMail.
   function inmailNote(b) {
     const ins = b.items.filter((it) => it.isInmail);
     const paid = ins.filter((it) => !it.free);
     const free = ins.filter((it) => it.free);
     const n = b.items.length;
-    let s = ins.length === 1
-      ? ins[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as InMail"
-      : nameList(ins.map((it) => it.name)) + " are not your connections. LinkedIn delivers the message to each of them as a separate InMail";
-    if (!paid.length) return s + (ins.length === 1 ? ", free because they have an Open Profile." : ", free because they have Open Profiles.");
+    const parts = ins.length === 1
+      ? [ins[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as InMail"]
+      : [who(ins, plural(ins.length, "person", "people"), (it) => (it.free ? "free InMail" : "")), " are not your connections. LinkedIn delivers the message to each of them as a separate InMail"];
+    if (!paid.length) return parts.concat(ins.length === 1 ? ", free because they have an Open Profile." : ", free because they have Open Profiles.");
     const need = SEND.creditsNeeded(b.items);
-    if (b.creditsBusy) s += ". Checking your InMail credits.";
-    else if (typeof b.credits === "number") s += ", which uses " + need + " of your " + plural(b.credits, "InMail credit") + ".";
-    else s += ", which uses " + plural(need, "InMail credit") + ". LinkedIn did not say how many you have.";
-    if (free.length) s += " " + nameList(free.map((it) => it.name)) + (free.length === 1 ? " has an Open Profile, so theirs is free." : " have Open Profiles, so theirs are free.");
-    return s;
+    if (b.creditsBusy) parts.push(". Checking your InMail credits.");
+    else if (typeof b.credits === "number") parts.push(", which uses " + need + " of your " + plural(b.credits, "InMail credit") + ".");
+    else parts.push(", which uses " + plural(need, "InMail credit") + ". LinkedIn did not say how many you have.");
+    if (free.length) parts.push(" ", who(free, free.length + " of them"), free.length === 1 ? " has an Open Profile, so theirs is free." : " have Open Profiles, so theirs are free.");
+    return parts;
   }
 
   function closeSendDialog() {
@@ -2613,21 +2721,18 @@
       sd.fileNote.hidden = !b.fileNote;
       sd.picker.render();
       sd.reqNote.hidden = !reqs.length;
-      sd.reqNote.textContent = !reqs.length ? ""
-        : reqs.length === 1 ? reqs[0].name + " is not one of your connections. LinkedIn delivers " + (n === 1 ? "this" : "the message to them") + " as a message request, which they can accept or decline."
-        : nameList(reqs.map((it) => it.name)) + " are not your connections. LinkedIn delivers the message to each of them as a separate message request, which they can accept or decline.";
+      paintNote(sd.reqNote, reqs.length ? requestNote(b, reqs) : []);
       sd.inNote.hidden = !ins.length;
-      sd.inNote.textContent = ins.length ? inmailNote(b) : "";
+      paintNote(sd.inNote, ins.length ? inmailNote(b) : []);
       // Not enough InMail credits: say so, and offer to take out the people who need one.
       const need = SEND.creditsNeeded(b.items);
       const short = typeof b.credits === "number" && need > b.credits;
       sd.credits.hidden = !short;
-      if (short) {
-        const paid = ins.filter((it) => !it.free);
-        clear(sd.credits).append(
-          "You have " + plural(b.credits, "InMail credit") + " left, and InMail to " + nameList(paid.map((it) => it.name)) + " needs " + need + ". ",
-          h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.filter((x) => !(x.isInmail && !x.free)); b.error = ""; renderSendDialog(); } }, paid.length === 1 ? "Remove " + paid[0].name : "Remove these " + paid.length + " people"));
-      }
+      const paid = short ? ins.filter((it) => !it.free) : [];
+      const removePaid = () => { const cb = S.batch; if (!cb) return; cb.items = cb.items.filter((x) => !(x.isInmail && !x.free)); cb.error = ""; renderSendDialog(); };
+      paintNote(sd.credits, short ? ["You have " + plural(b.credits, "InMail credit") + " left, and InMail to ", who(paid, plural(paid.length, "person", "people")), " needs " + need + ". ",
+        { button: paid.length === 1 ? "Remove " + paid[0].name : "Remove these " + paid.length + " people", onclick: removePaid }] : []);
+      syncWho();
       sd.subjectHead.hidden = sd.subjectMx.field.hidden = !ins.length;
       sd.credits.hidden = sd.credits.hidden || group;
       sd.subjectHead.textContent = ins.length === n ? "Subject" : "InMail subject";
@@ -2668,6 +2773,7 @@
       return;
     }
     // sending or done
+    hideWho();
     const sum = SEND.summarize(b.items);
     const groupSend = b.items.length === 1 && b.items[0].isGroup;
     sd.title.textContent = b.running ? (groupSend ? "Starting the group conversation" : "Sending to " + n + (n === 1 ? " conversation" : " conversations")) : "Finished sending";
