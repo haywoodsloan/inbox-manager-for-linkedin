@@ -24,6 +24,7 @@
     uploads: {},      // files uploaded for messages, by asset URN: { type, size, name, mediaType, received, used }
     groupsStarted: 0,
     changes: [],      // conversations archived, moved back to the inbox or deleted: { action, ids }
+    edits: [],        // messages edited: { id (conversation), urn, text }
   });
 
   const people = [
@@ -225,7 +226,7 @@
       read: !c.unread,
       lastActivityAt: lastMsg.deliveredAt,
       createdAt: c.created,
-      disabledFeatures: [{ disabledFeature: "ADD_PARTICIPANT" }, { disabledFeature: "RENAMED_CONVERSATION" }].concat(c.noReply ? [{ disabledFeature: "REPLY" }] : []),
+      disabledFeatures: [{ disabledFeature: "ADD_PARTICIPANT" }, { disabledFeature: "RENAMED_CONVERSATION" }].concat(c.noReply ? [{ disabledFeature: "REPLY" }] : [], c.noEdit ? [{ disabledFeature: "EDIT_MESSAGE" }] : []),
       messages: { elements: [lastMsg] },
     };
   }
@@ -239,8 +240,8 @@
   li.markRead = (id) => { find(id).unread = 0; };
   // As on LinkedIn, a reply moves an archived conversation back to the inbox.
   li.incoming = (id, text) => { const c = find(id); c.messages.push(msg(c, false, text, Date.now())); c.unread = 1; if (c.cat === "ARCHIVE") c.cat = c.inboxCat || "PRIMARY_INBOX"; };
-  // A message you sent from LinkedIn itself (the website or the phone app).
-  li.outgoing = (id, text) => { const c = find(id); c.messages.push(msg(c, true, text, Date.now())); c.unread = 0; };
+  // A message you sent from LinkedIn itself (the website or the phone app), `ago` ms ago. Returns its URN.
+  li.outgoing = (id, text, ago, o) => { const c = find(id); const m = msg(c, true, text, Date.now() - (ago || 0), o); c.messages.push(m); c.unread = 0; return m.entityUrn; };
   li.rotateIds = () => { li.ids = { conv: "messengerConversations." + "1f".repeat(16), msgs: "messengerMessages." + "2e".repeat(16) }; };
   li.switchAccount = () => {
     li.me = { urn: "urn:li:fsd_profile:OTHER9", first: "Jordan", last: "Blake" };
@@ -396,6 +397,33 @@
     return reply({ status: 204, body: "" });
   }
 
+  // Editing the text of a message you sent, as the LinkedIn website asks for it. LinkedIn allows it
+  // for 60 minutes after sending, and marks the message as edited.
+  const MSGS_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
+  function editMessage(u, entry) {
+    const bad = (why) => { li.sendProblems.push("edit: " + why); return reply({ status: 400, json: { message: why } }); };
+    const hd = entry.headers;
+    if (hd["content-type"] !== "text/plain;charset=UTF-8") li.sendProblems.push("edit: content-type " + hd["content-type"]);
+    if (hd.accept !== "application/json") li.sendProblems.push("edit: accept " + hd.accept);
+    if (u.search) return bad("query " + u.search);
+    let b;
+    try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
+    const keys = (o) => Object.keys(o || {}).join(",");
+    if (keys(b) !== "patch" || keys(b.patch) !== "$set" || keys(b.patch.$set) !== "body" || keys(b.patch.$set.body) !== "text,attributes") return bad("body " + entry.body);
+    const t = b.patch.$set.body;
+    if (typeof t.text !== "string" || !t.text.trim() || !Array.isArray(t.attributes) || t.attributes.length) return bad("text " + entry.body);
+    const urn = decodeURIComponent(u.pathname.slice(MSGS_PATH.length + 1));
+    const c = li.convs.find((x) => x.owner === li.me.urn && x.messages.some((m) => m.entityUrn === urn));
+    const m = c && c.messages.find((x) => x.entityUrn === urn);
+    if (!m) return reply({ status: 404, json: {} });
+    if (m.sender.hostIdentityUrn !== li.me.urn || ["RECALLED", "SYSTEM"].includes(m.messageBodyRenderFormat) || c.noEdit) return reply({ status: 403, json: {} });
+    if (Date.now() - m.deliveredAt >= H) { li.lateEdits = (li.lateEdits || 0) + 1; return reply({ status: 400, json: { message: "too late to edit" } }); }
+    m.body = { text: t.text };
+    m.messageBodyRenderFormat = "EDITED";
+    li.edits.push({ id: c.id, urn, text: t.text });
+    return reply({ status: 200, body: "" });
+  }
+
   // Uploading a file for a message: LinkedIn hands out an asset and a place to put the file.
   let assetSeq = 0;
   function registerUpload(entry) {
@@ -481,6 +509,7 @@
       return reply({ status: 400, json: { message: "Unknown queryId" } });
     }
     if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerMessages" && u.searchParams.get("action") === "createMessage" && entry.method === "POST") return createMessage(entry);
+    if (u.pathname.startsWith(MSGS_PATH + "/") && entry.method === "POST") return editMessage(u, entry);
     if (u.pathname === "/voyager/api/voyagerVideoDashMediaUploadMetadata" && u.searchParams.get("action") === "upload" && entry.method === "POST") return registerUpload(entry);
     if (u.pathname.startsWith("/dms-uploads/") && entry.method === "PUT") return receiveUpload(u, entry);
     if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerConversations" && entry.method === "POST" && ["addCategory", "removeCategory"].includes(u.searchParams.get("action"))) return changeCategory(entry, u.searchParams.get("action"));

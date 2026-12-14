@@ -84,6 +84,9 @@
     suggest: null,
     suggestIndex: 0,
     threadState: {},
+    edit: null,   // the message being edited: see startEdit
+    editRev: 0,   // goes up with each edit saved, so the thread is drawn again
+    editTimer: 0, // redraws the thread when an Edit button's 60 minutes are up
     sendState: {},
     files: {},    // files attached in the reply box, by conversation; kept in memory only
     batch: null,
@@ -482,8 +485,8 @@
       ["n", "New message"],
       ["e", "Archive the selected conversations, or else the current one (again: move back to the inbox)"],
       ["# or Delete", "Delete the selected conversations, or else the current one (asks first)"],
-      ["Ctrl+Enter", "Send the message you are writing"],
-      ["Esc", "Close suggestions or leave the filter. In the list: clear the selection, then close the details"],
+      ["Ctrl+Enter", "Send the message you are writing, or save the message you are editing"],
+      ["Esc", "Close suggestions, leave the filter or stop editing a message. In the list: clear the selection, then close the details"],
     ].map(([k, d]) => h("tr", {}, h("td", {}, h("kbd", { text: k })), h("td", { text: d })));
     dlg.append(
       h("div", { class: "help-head" }, h("h2", { id: "help-title", text: "Filters and shortcuts" }),
@@ -1173,8 +1176,18 @@
 
     const thread = D.threads[conv.urn];
     const msgs = thread && Array.isArray(thread.messages) ? thread.messages : null;
-    const sig = [msgs ? msgs.length : -1, thread ? thread.fetchedAt : 0, st.loading ? 1 : 0, st.error || "", terms.join("\u0002"), conv.last ? 1 : 0].join("\u0001");
-    const before = d.thread.__sig;
+    // Your messages that can be edited now, and the one being edited.
+    const now = Date.now();
+    const canEdit = new Map();
+    if (msgs) for (const m of msgs) { const e = m.fromMe ? L.editable(m, conv, now) : null; if (e && e.ok) canEdit.set(m.urn, e); }
+    let editing = S.edit && S.edit.conv === conv.urn ? S.edit : null;
+    // A message that is gone after a reload can't be edited any more.
+    if (editing && msgs && !editing.saving && !msgs.some((m) => m.urn === editing.msg)) { S.edit = editing = null; }
+    const base = [msgs ? msgs.length : -1, thread ? thread.fetchedAt : 0, st.loading ? 1 : 0, st.error || "", terms.join("\u0002"), conv.last ? 1 : 0].join("\u0001");
+    const sig = [base, Array.from(canEdit.keys()).join("\u0002"), editing ? editing.msg : "", S.editRev].join("\u0001");
+    const before = d.thread.__base;
+    // Redrawing moves the edit box, which would lose the cursor.
+    const typing = editing && document.activeElement === editing.input ? [editing.input.selectionStart, editing.input.selectionEnd] : null;
     paint(d.thread, sig, (el) => {
       if (st.error) el.append(h("p", { class: "d-error", role: "alert", text: st.error }));
       if (msgs) {
@@ -1186,10 +1199,15 @@
           if (m.system) { list.append(h("li", { class: "msg msg-system", text: m.text })); continue; }
           const who = m.fromMe ? "You" : senderOf(conv, m) || "LinkedIn member";
           if (m.recalled) { list.append(h("li", { class: "msg msg-system", text: who + " deleted a message" })); continue; }
-          list.append(h("li", { class: "msg" + (m.fromMe ? " msg-me" : "") },
-            h("div", { class: "msg-meta" }, h("span", { class: "msg-who", text: who }), h("time", { title: fullTime(m.at), text: new Date(m.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) + (m.edited ? " (edited)" : "") })),
+          const ed = m.fromMe && editing && editing.msg === m.urn ? editing : null;
+          const can = ed ? null : canEdit.get(m.urn);
+          list.append(h("li", { class: "msg" + (m.fromMe ? " msg-me" : "") + (ed ? " is-editing" : "") },
+            h("div", { class: "msg-meta" }, h("span", { class: "msg-who", text: who }),
+              h("span", { class: "msg-meta-end" },
+                can ? h("button", { class: "msg-edit-btn", type: "button", "data-urn": m.urn, "aria-label": "Edit your message from " + clock(m.at), title: "LinkedIn allows edits until " + clock(can.until), onclick: () => startEdit(conv.urn, m.urn) }, "Edit") : null,
+                h("time", { title: fullTime(m.at), text: clock(m.at) + (m.edited ? " (edited)" : "") }))),
             m.subject ? h("div", { class: "msg-subject", text: m.subject }) : null,
-            highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments && !(m.files && m.files.length) ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms),
+            ed ? ed.form : highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments && !(m.files && m.files.length) ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms),
             m.files && m.files.length ? h("div", { class: "msg-files", title: "Open the conversation in LinkedIn to see the file" }, icon("attach"), h("span", { text: m.files.join(", ") })) : null));
         }
         el.append(list);
@@ -1201,8 +1219,145 @@
       }
     });
     // New messages appear at the end: bring them into view, as a chat does.
-    if (before !== sig && msgs && msgs.length) d.scroll.scrollTop = d.scroll.scrollHeight;
+    if (before !== base && msgs && msgs.length) d.scroll.scrollTop = d.scroll.scrollHeight;
+    d.thread.__base = base;
+    if (typing && editing.input.isConnected && document.activeElement !== editing.input) {
+      editing.input.focus({ preventScroll: true });
+      editing.input.setSelectionRange(typing[0], typing[1]);
+    }
+    // When an Edit button's 60 minutes are up, it goes.
+    clearTimeout(S.editTimer);
+    const next = Math.min(...Array.from(canEdit.values(), (e) => e.until));
+    if (isFinite(next)) S.editTimer = setTimeout(() => { if (els.d && els.d.urn === conv.urn) renderDetail(); }, Math.max(0, next - Date.now()) + 50);
+    updateEdit();
     updateComposer();
+  }
+
+  const clock = (t) => new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+  // ---------- editing a message you sent ----------
+
+  const findMessage = (convUrn, msgUrn) => {
+    const thread = D.threads[convUrn];
+    return (thread && Array.isArray(thread.messages) && thread.messages.find((m) => m.urn === msgUrn)) || null;
+  };
+
+  // Puts an edit box in place of one of your messages, as LinkedIn's Edit does. LinkedIn lets you
+  // change the text, for 60 minutes after sending. One message is edited at a time; its box is
+  // kept while you look at other conversations.
+  function startEdit(convUrn, msgUrn) {
+    if (S.edit && S.edit.saving) return;
+    const conv = D.conversations[convUrn];
+    const m = findMessage(convUrn, msgUrn);
+    if (!conv || !m || !L.editable(m, conv).ok) { refresh({ keepFocus: true }); return; }
+    const e = { conv: convUrn, msg: msgUrn, saving: false, error: "" };
+    e.input = h("textarea", { class: "composer-input msg-edit-input", rows: "3", "aria-label": "Edit message" });
+    e.input.value = m.text;
+    // Macros work here as in the reply box, filled in for this conversation.
+    e.ed = macroEditor(e.input, { id: "mx-edit", sample: () => replySample(convUrn), enabled: () => !e.saving, hideEmpty: true });
+    e.preview = buildPreview("mx-edit-preview");
+    e.status = h("p", { class: "composer-status", role: "status" });
+    e.count = h("span", { class: "composer-count" });
+    e.cancel = h("button", { class: "btn btn-quiet msg-edit-cancel", type: "button", title: "Cancel (Esc)", onclick: () => cancelEdit() }, "Cancel");
+    e.save = h("button", { class: "btn btn-primary msg-edit-save", type: "button", title: "Save (Ctrl+Enter)", onclick: () => saveEdit() }, "Save");
+    e.form = h("div", { class: "msg-edit" }, e.ed.field, e.ed.diag, e.preview.root, h("div", { class: "composer-row" }, e.status, e.count, e.cancel, e.save));
+    e.input.addEventListener("input", () => { if (!e.saving) e.error = ""; updateEdit(); });
+    e.input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); saveEdit(); return; }
+      // Esc closes the macro suggestions first.
+      if (ev.key === "Escape" && !e.ed.suggesting()) { ev.preventDefault(); cancelEdit(); }
+    });
+    S.edit = e;
+    renderDetail();
+    e.input.focus({ preventScroll: true });
+    e.input.setSelectionRange(e.input.value.length, e.input.value.length);
+    e.form.scrollIntoView({ block: "nearest" });
+  }
+
+  function cancelEdit() {
+    const e = S.edit;
+    if (!e || e.saving) return;
+    const had = e.form.contains(document.activeElement);
+    S.edit = null;
+    refresh({ keepFocus: true });
+    if (had) focusEditButton(e.msg);
+  }
+
+  // After editing, the keyboard goes back to the message's Edit button.
+  function focusEditButton(msgUrn) {
+    const b = els.d && Array.from(els.d.thread.querySelectorAll(".msg-edit-btn")).find((x) => x.dataset.urn === msgUrn);
+    if (b) b.focus({ preventScroll: true });
+  }
+
+  // What the edit box would save: the text with its macros filled in, and why it can't be saved.
+  function editCheck(e) {
+    const conv = D.conversations[e.conv];
+    const m = findMessage(e.conv, e.msg);
+    const raw = e.input.value.trim();
+    const mx = replyMacros(e.conv, raw);
+    const text = mx.text.trim();
+    const allowed = conv && m ? L.editable(m, conv) : { ok: false, reason: "This message is no longer here. Reload the messages.", until: 0 };
+    const over = text.length > L.MAX_MESSAGE_LENGTH;
+    let problem = mx.problem.replace(/ send this\.$/, " save this.");
+    if (!problem && !allowed.ok) problem = allowed.reason;
+    if (!problem && over) problem = "Shorten the message to save it.";
+    if (!problem && !text) problem = raw ? "With the macros filled in, the message is empty." : "The message can't be empty. To remove it, delete it in LinkedIn.";
+    return { conv, m, text, raw, mx, allowed, over, problem, unchanged: !!m && text === (m.text || "").trim() };
+  }
+
+  function updateEdit() {
+    const e = S.edit;
+    if (!e || !e.input.isConnected) return;
+    const k = editCheck(e);
+    const batchRunning = !!(S.batch && S.batch.running);
+    e.input.readOnly = e.saving; // read-only, not disabled: a disabled box would lose the cursor
+    e.ed.refresh();
+    renderPreview(e.preview, replyPreview(e.conv, e.input.value));
+    e.save.disabled = e.saving || !!k.problem || k.unchanged || batchRunning;
+    e.save.textContent = e.saving ? "Saving" : "Save";
+    e.cancel.disabled = e.saving;
+    e.count.textContent = k.text.length > L.MAX_MESSAGE_LENGTH - 500 ? k.text.length.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
+    e.count.classList.toggle("is-over", k.over);
+    const error = e.error || (e.saving ? "" : k.problem);
+    const note = e.saving ? "Saving the edit" : batchRunning ? "Waiting for the batch to finish." : k.mx.note || "LinkedIn allows edits until " + clock(k.allowed.until) + ".";
+    e.status.textContent = error || note;
+    e.status.className = "composer-status" + (error ? " is-error" : "");
+  }
+
+  async function saveEdit() {
+    const e = S.edit;
+    if (!e || e.saving || (S.batch && S.batch.running)) return;
+    const k = editCheck(e);
+    if (k.problem || k.unchanged) { updateEdit(); return; }
+    // The flag is set before anything else happens, so a double click cannot save twice.
+    e.saving = true;
+    e.error = "";
+    updateEdit();
+    try {
+      // Checks which account LinkedIn is signed in to, so the edit never goes to another one.
+      await ensureReady({ verify: true });
+      await client.editMessage(k.m.urn, k.text);
+      applyEdit(e.conv, e.msg, k.text);
+      if (S.edit === e) S.edit = null;
+    } catch (err) {
+      e.error = err.message || String(err);
+      if (["rate-limited", "signed-out", "no-tab", "account-changed"].includes(err.code)) showError(err);
+    } finally {
+      e.saving = false;
+      const had = e.form.contains(document.activeElement);
+      refresh({ keepFocus: true });
+      if (had && S.edit !== e) focusEditButton(e.msg);
+    }
+  }
+
+  // Shows an edit LinkedIn accepted in the stored copy of the conversation.
+  function applyEdit(convUrn, msgUrn, text) {
+    const m = findMessage(convUrn, msgUrn);
+    if (m) { m.text = text; m.edited = true; store.save("threads", 800); }
+    const conv = D.conversations[convUrn];
+    if (conv && conv.last && conv.last.urn === msgUrn) { conv.last.text = text; conv.last.edited = true; store.save("conversations", 500); }
+    S.editRev++;
+    invalidate(convUrn);
   }
 
   function openConversation(urn) {

@@ -2,9 +2,9 @@
 // they go out from linkedin.com itself, with your normal session, exactly like the LinkedIn
 // website's own requests. It also notes which version of LinkedIn's messaging API the
 // website is using, so the Inbox Manager keeps working after LinkedIn updates.
-// The only requests that change anything: sending a message, uploading a file that a message
-// will carry, archiving conversations or moving them back to the inbox, and deleting one
-// conversation.
+// The only requests that change anything: sending a message, editing the text of a message,
+// uploading a file that a message will carry, archiving conversations or moving them back to the
+// inbox, and deleting one conversation.
 (function () {
   "use strict";
 
@@ -18,6 +18,9 @@
   // Sending a message.
   const WRITE_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
   const WRITE_ACTION = "createMessage";
+  // Editing the text of one message (LinkedIn only lets you edit your own, for 60 minutes).
+  const MESSAGE_URN = /^urn:li:msg_message:\(urn:li:fsd_profile:[A-Za-z0-9_-]+,[A-Za-z0-9_=+\/-]+\)$/;
+  const MAX_TEXT = 8000; // LinkedIn's limit for a message
   // Archiving conversations (adding the ARCHIVE category) and moving them back to the inbox
   // (removing it), and deleting one conversation, the way the LinkedIn website does.
   const CONVERSATIONS_PATH = "/voyager/api/voyagerMessagingDashMessengerConversations";
@@ -84,13 +87,19 @@
     try { return await viaPage(url, init); } catch (e) { return fetch(url, init); }
   }
 
-  // The changes the bridge passes on, and nothing else: "send" (a message), "archive" (the
-  // ARCHIVE category added to or removed from up to 25 of your conversations), "delete" (one
-  // conversation). null for anything else.
+  // The changes the bridge passes on, and nothing else: "send" (a message), "edit" (new text for
+  // one message), "archive" (the ARCHIVE category added to or removed from up to 25 of your
+  // conversations), "delete" (one conversation). null for anything else.
   function writeKind(target, method, body) {
     const path = target.pathname;
     const action = target.searchParams.get("action");
     if (method === "POST" && path === WRITE_PATH && action === WRITE_ACTION) return typeof body === "string" ? "send" : null;
+    if (method === "POST" && !target.search && path.startsWith(WRITE_PATH + "/")) {
+      const id = path.slice(WRITE_PATH.length + 1);
+      let urn = "";
+      try { urn = decodeURIComponent(id); } catch (e) { return null; }
+      return MESSAGE_URN.test(urn) && encodeURIComponent(urn) === id && editBody(body) ? "edit" : null;
+    }
     if (method === "POST" && path === CONVERSATIONS_PATH && CATEGORY_ACTIONS.includes(action) && target.search === "?action=" + action) return archiveBody(body) ? "archive" : null;
     if (method === "DELETE" && !target.search && body == null && path.startsWith(CONVERSATIONS_PATH + "/")) {
       const id = path.slice(CONVERSATIONS_PATH.length + 1);
@@ -99,6 +108,18 @@
       return CONVERSATION_URN.test(urn) && encodeURIComponent(urn) === id ? "delete" : null;
     }
     return null;
+  }
+
+  // Exactly what the LinkedIn website sends to edit a message: {"patch":{"$set":{"body":{"text":
+  // "...","attributes":[]}}}}, with text that is not empty and not too long.
+  function editBody(body) {
+    if (typeof body !== "string") return false;
+    let b;
+    try { b = JSON.parse(body); } catch (e) { return false; }
+    const keys = (o) => (o && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).join(",") : null);
+    if (keys(b) !== "patch" || keys(b.patch) !== "$set" || keys(b.patch.$set) !== "body" || keys(b.patch.$set.body) !== "text,attributes") return false;
+    const t = b.patch.$set.body;
+    return typeof t.text === "string" && !!t.text.trim() && t.text.length <= MAX_TEXT && Array.isArray(t.attributes) && t.attributes.length === 0;
   }
 
   function archiveBody(body) {

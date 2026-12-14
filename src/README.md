@@ -1,6 +1,6 @@
 # Inbox Manager for LinkedIn (Firefox extension)
 
-A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, send one message to several conversations, and archive or delete them. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
+A local inbox for your LinkedIn messages: sort, filter and search conversations, tag them, keep private notes, reply, edit a message you just sent, send one message to several conversations, and archive or delete them. Your conversations, tags and notes stay in Firefox's extension storage on your computer. The only site the extension talks to is LinkedIn.
 
 Version 0.14.0. Not affiliated with LinkedIn.
 
@@ -125,6 +125,14 @@ Each sync brings only the latest message of each conversation. The rest of a con
 
 Open a conversation, write in the box under the thread, and select **Send** or press `Ctrl+Enter`. What you have typed is kept as a draft for that conversation until you send it.
 
+### Edit a message you sent
+
+Your messages have an **Edit** button next to their time for 60 minutes after you send them, the same as on LinkedIn (whether you sent them from here or from LinkedIn). Change the text and select **Save** or press `Ctrl+Enter`; `Esc` or **Cancel** leaves it as it was. LinkedIn changes the message for everyone in the conversation and marks it **(edited)**.
+
+- The limits are LinkedIn's own: only the text can be edited (a file attached to the message stays as it is, and a message that is only a file can't be edited), the text can't be emptied, and after 60 minutes the button goes. LinkedIn can also turn edits off for a whole conversation; its messages then have no button.
+- Macros work in the edit box as in the reply box, filled in for that conversation.
+- A message sent from LinkedIn shows up here after a sync or **Reload messages**.
+
 ### Attach a file
 
 Select **Attach file** under the message box (in a reply, or in the message dialog), drop a file on it, or paste a picture. A message can carry one file of up to 20 MB, with or without text. Picking another file replaces the one attached.
@@ -226,8 +234,8 @@ LinkedIn's User Agreement does not allow third-party tools that automate activit
 | `n` | New message |
 | `e` | Archive the selected conversations, or the current one; on archived ones, move them back to the inbox |
 | `#` or `Delete` | Delete the selected conversations, or the current one (asks first) |
-| `Ctrl+Enter` | Send the message you are writing |
-| `Esc` | Close suggestions or leave the filter; in the list, clear the selection, then close the details |
+| `Ctrl+Enter` | Send the message you are writing, or save the message you are editing |
+| `Esc` | Close suggestions, leave the filter or stop editing a message; in the list, clear the selection, then close the details |
 
 In the filter box, `Tab` or `Enter` accepts a suggestion.
 
@@ -257,8 +265,8 @@ writer.js          In the background page: finishes encrypted saves when the tab
                    the unlocked key after the time you chose
 bridge.js          Content script on linkedin.com; relays API requests with your session.
                    Reads are allowed for LinkedIn API paths only; the only writes are sending a message,
-                   uploading a file that a message carries, archiving or unarchiving conversations,
-                   and deleting a conversation.
+                   editing the text of a message, uploading a file that a message carries, archiving
+                   or unarchiving conversations, and deleting a conversation.
 app/               The Inbox Manager page
   app.js           Interface: list, details, reply box, send dialog, sync, automatic syncs and looks
   lib/linkedin.js  LinkedIn messaging client and data clean-up

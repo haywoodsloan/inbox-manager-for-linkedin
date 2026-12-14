@@ -932,6 +932,61 @@ t("archive and delete: LinkedIn's answers map to the right problem", async () =>
   assert.match(await msg(clientWith(() => ({ status: 400 })).c.deleteConversation(MINE("2-a"))), /did not delete this conversation \(error 400\)/);
 });
 
+// ---------------------------------------------------------------- editing a message you sent
+const MSGS_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
+const MSGURN = (id, box) => "urn:li:msg_message:(" + (box || ME) + "," + id + ")";
+t("edit: only your own messages with text, for 60 minutes, where LinkedIn allows it", () => {
+  const now = 1800000000000;
+  const mine = { urn: MSGURN("2-a=="), at: now - 59 * 60000, text: "Hello", fromMe: true };
+  const ok = L.editable(mine, { urn: CONV }, now);
+  assert.deepStrictEqual(ok, { ok: true, reason: "", until: mine.at + 3600000 });
+  assert.strictEqual(L.EDIT_WINDOW_MS, 3600000);
+  const no = (m, conv, at) => { const r = L.editable(m, conv, at == null ? now : at); assert.strictEqual(r.ok, false, JSON.stringify(m)); return r.reason; };
+  assert.match(no(Object.assign({}, mine, { at: now - 3600000 })), /first 60 minutes/, "exactly 60 minutes is too late");
+  assert.match(no(Object.assign({}, mine, { at: 0 })), /first 60 minutes/);
+  assert.match(no(Object.assign({}, mine, { fromMe: false })), /Only messages you sent/);
+  assert.match(no(Object.assign({}, mine, { system: true })), /Only messages you sent/);
+  assert.match(no(Object.assign({}, mine, { recalled: true })), /Only messages you sent/);
+  assert.match(no(Object.assign({}, mine, { text: "  " })), /Only the text/);
+  assert.match(no(Object.assign({}, mine, { text: "", files: ["plan.pdf"], attachments: 1 })), /Only the text/);
+  assert.match(no(Object.assign({}, mine, { urn: "" })), /Reload the messages/, "a message sent here whose ID LinkedIn did not return");
+  assert.match(no(Object.assign({}, mine, { urn: "urn:li:messagingMessage:2-a" })), /Reload the messages/);
+  assert.match(no(mine, { noEdit: true }), /does not allow editing/);
+  assert.strictEqual(no(null), "Only messages you sent can be edited.");
+  assert.strictEqual(L.editable(Object.assign({}, mine, { files: ["plan.pdf"], attachments: 1 }), null, now).ok, true, "the text of a message with a file can be edited");
+  assert.strictEqual(L.editable(Object.assign({}, mine, { at: Date.now() - 1000 }), null).ok, true, "now is the default");
+  // LinkedIn turns editing off per conversation
+  const seen = [{ disabledFeature: "ADD_PARTICIPANT" }, { disabledFeature: "RENAMED_CONVERSATION" }];
+  assert.strictEqual(L.normConversation({ entityUrn: CONV, disabledFeatures: seen }, ME).noEdit, undefined);
+  const off = L.normConversation({ entityUrn: CONV, disabledFeatures: seen.concat([{ disabledFeature: "EDIT_MESSAGE" }]) }, ME);
+  assert.deepStrictEqual([off.noEdit, off.noReply], [true, undefined], "editing off does not stop replies");
+});
+t("edit: the request is the one the LinkedIn website sends", async () => {
+  const { c, calls } = clientWith(() => ({ status: 200, text: "" }));
+  assert.strictEqual(await c.editMessage(MSGURN("2-YmVl/MjVk+MTE="), "  New text \n with a line  "), true);
+  const [a] = calls;
+  assert.deepStrictEqual([a.method, a.path, a.accept, a.contentType], ["POST", MSGS_PATH + "/" + encodeURIComponent(MSGURN("2-YmVl/MjVk+MTE=")), "application/json", "text/plain;charset=UTF-8"]);
+  assert.strictEqual(a.path, MSGS_PATH + "/urn%3Ali%3Amsg_message%3A(urn%3Ali%3Afsd_profile%3AME000%2C2-YmVl%2FMjVk%2BMTE%3D)");
+  assert.strictEqual(a.body, JSON.stringify({ patch: { $set: { body: { text: "New text \n with a line", attributes: [] } } } }));
+  // only your own mailbox's messages, written out in full, with text that LinkedIn takes
+  const bad = [[MSGURN("2-a", "urn:li:fsd_profile:OTHER"), "x"], [CONV, "x"], ["urn:li:msg_message:(" + ME + ",2-a b)", "x"], [MSGURN("2-a") + "x", "x"], ["", "x"], [null, "x"], [MSGURN("2-a"), "   "], [MSGURN("2-a"), null], [MSGURN("2-a"), "x".repeat(8001)]];
+  for (const [u, text] of bad) assert.strictEqual(await codeOf(c.editMessage(u, text)), "rejected", JSON.stringify([u, text && text.length]));
+  assert.strictEqual(await codeOf(c.editMessage(MSGURN("2-a"), "x".repeat(8000))), "ok");
+  assert.strictEqual(calls.length, 2, "nothing refused here reached LinkedIn");
+  assert.strictEqual(await codeOf(L.createClient(async () => ({ status: 200 })).editMessage(MSGURN("2-a"), "x")), "no-me");
+});
+t("edit: LinkedIn's answers map to the right problem", async () => {
+  const run = (res) => codeOf(clientWith(() => res).c.editMessage(MSGURN("2-a"), "x"));
+  const expect = [[{ status: 200 }, "ok"], [{ status: 204 }, "ok"], [{ status: 401 }, "signed-out"], [{ status: 200, redirected: true }, "signed-out"], [{ status: 429 }, "rate-limited"],
+    [{ status: 403 }, "refused"], [{ status: 404 }, "not-found"], [{ status: 400 }, "rejected"], [{ status: 422 }, "rejected"], [{ status: 500 }, "http"],
+    [{ status: 0, sent: false, error: "This kind of request is not allowed." }, "network"], [{ status: 0, sent: "unknown" }, "unconfirmed"], [undefined, "unconfirmed"]];
+  for (const [res, code] of expect) assert.strictEqual(await run(res), code, JSON.stringify(res));
+  const msg = async (res) => { try { await clientWith(() => res).c.editMessage(MSGURN("2-a"), "x"); return ""; } catch (e) { return e.message; } };
+  assert.match(await msg({ status: 403 }), /refused to edit this message.*60 minutes/);
+  assert.match(await msg({ status: 400 }), /did not save the edit \(error 400\)/);
+  assert.match(await msg({ status: 0, sent: "unknown" }), /did not confirm the edit/);
+});
+
 // ---------------------------------------------------------------- the script that runs in LinkedIn tabs
 const BRIDGE = fs.readFileSync(BASE + "bridge.js", "utf8");
 const SENDP = "/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage";
@@ -1078,6 +1133,57 @@ t("bridge: archiving and deleting your conversations are let through, in the web
   // a failed delete may have reached LinkedIn
   const y = bridge({ fetch: () => { throw new TypeError("NetworkError when attempting to fetch resource."); } });
   r = await y.api.handleApi({ path: del, method: "DELETE" });
+  assert.deepStrictEqual([r.status, r.sent, y.log.fetch.length], [0, "unknown", 1]);
+});
+t("bridge: an edit to one message's text is let through, in the website's form", async () => {
+  const x = bridge({ fetch: () => ({ status: 200, text: "" }) });
+  const urn = "urn:li:msg_message:(urn:li:fsd_profile:ME000,2-YmVl/MjVk+MTE=)";
+  const path = MSGS_PATH + "/" + encodeURIComponent(urn);
+  const body = (text, extra) => JSON.stringify({ patch: { $set: { body: Object.assign({ text, attributes: [] }, extra) } } });
+  let r = await x.api.handleApi({ path, method: "POST", accept: "application/json", body: body("New text") });
+  assert.strictEqual(r.status, 200);
+  const [url, init] = x.log.fetch[0];
+  assert.deepStrictEqual([url, init.method, init.credentials, init.headers["csrf-token"], init.headers.accept, init.headers["content-type"], init.body], ["https://www.linkedin.com" + path, "POST", "include", "ajax:123", "application/json", "text/plain;charset=UTF-8", body("New text")]);
+  r = await x.api.handleApi({ path, method: "POST", body: body("x".repeat(8000)) });
+  assert.strictEqual(r.status, 200);
+  const refused = [
+    { path, method: "POST", body: body("") },
+    { path, method: "POST", body: body("  \n ") },
+    { path, method: "POST", body: body("x".repeat(8001)) },
+    { path, method: "POST", body: body(5) },
+    { path, method: "POST", body: body("x", { extra: 1 }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $set: { body: { text: "x", attributes: [{ start: 0, length: 1 }] } } } }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $set: { body: { attributes: [], text: "x" } } } }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $set: { body: { text: "x", attributes: [] }, subject: "y" } } }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $set: { renderContentUnions: [] } } }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $set: { body: { text: "x", attributes: {} } } } }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $unset: ["body"] } }) },
+    { path, method: "POST", body: JSON.stringify({ patch: { $set: { body: { text: "x", attributes: [] } } }, x: 1 }) },
+    { path, method: "POST", body: JSON.stringify([body("x")]) },
+    { path, method: "POST", body: "not json" },
+    { path, method: "POST", body: "null" },
+    { path, method: "POST" },
+    { path: path + "?action=recall", method: "POST", body: body("x") },
+    { path: MSGS_PATH + "?action=recall", method: "POST", body: JSON.stringify({ messageUrn: urn }) },
+    { path: MSGS_PATH + "?ids=List(" + encodeURIComponent(urn) + ")", method: "POST", body: body("x") },
+    { path: MSGS_PATH + "/", method: "POST", body: body("x") },
+    { path: MSGS_PATH + "/" + urn, method: "POST", body: body("x") },
+    { path: path + "/x", method: "POST", body: body("x") },
+    { path: MSGS_PATH + "/" + encodeURIComponent("urn:li:msg_message:(urn:li:fsd_profile:ME000,2-a/../x)"), method: "POST", body: body("x") },
+    { path: MSGS_PATH + "/" + encodeURIComponent("urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-a)"), method: "POST", body: body("x") },
+    { path: MSGS_PATH + "/%E0%A4%A", method: "POST", body: body("x") },
+    { path, method: "DELETE" },
+    { path, method: "PUT", body: body("x") },
+    { path: CONVS_PATH + "/" + encodeURIComponent(urn), method: "POST", body: body("x") },
+  ];
+  for (const msg of refused) {
+    r = await x.api.handleApi(msg);
+    assert.deepStrictEqual([r.status, r.sent], [0, false], JSON.stringify(msg));
+  }
+  assert.strictEqual(x.log.fetch.length, 2, "nothing else was requested");
+  // a failed edit may have reached LinkedIn
+  const y = bridge({ fetch: () => { throw new TypeError("NetworkError when attempting to fetch resource."); } });
+  r = await y.api.handleApi({ path, method: "POST", body: body("x") });
   assert.deepStrictEqual([r.status, r.sent, y.log.fetch.length], [0, "unknown", 1]);
 });
 t("bridge: page fetch is preferred; only reads fall back; sends are never repeated", async () => {

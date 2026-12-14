@@ -30,6 +30,12 @@
   // form that has been seen to work, so a message carries at most one.
   const MAX_ATTACHMENTS = 1;
   const MAX_GROUP = 49; // people in a group conversation besides you (LinkedIn allows 50 members)
+  // Editing a message you sent. LinkedIn allows it for 60 minutes after sending, and only the
+  // text changes (LinkedIn Help a550661).
+  const MESSAGES_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
+  const EDIT_WINDOW_MS = 60 * 60 * 1000;
+  // A message in full: (the mailbox it is in, its ID).
+  const MESSAGE_URN = /^urn:li:msg_message:\((urn:li:fsd_profile:[A-Za-z0-9_-]+),[A-Za-z0-9_=+\/-]+\)$/;
   // The kinds of file LinkedIn's help lists for messages, and how each is sent.
   const FILE_TYPES = {
     pdf: "application/pdf",
@@ -208,7 +214,23 @@
       last: msgs[0] || null,
     };
     if (disabled.some((f) => /REPLY|SEND_MESSAGE|COMPOSE/.test(f))) out.noReply = true;
+    if (disabled.includes("EDIT_MESSAGE")) out.noEdit = true;
     return out;
+  }
+
+  // Whether a message can be edited now, as the LinkedIn website allows it: one you sent, that has
+  // text, less than 60 minutes after it was sent, in a conversation where LinkedIn has not turned
+  // editing off. Returns { ok, reason, until }: until is when the 60 minutes end (0 when unknown).
+  function editable(m, conv, now) {
+    const at = (m && Number(m.at)) || 0;
+    const until = at ? at + EDIT_WINDOW_MS : 0;
+    const no = (reason) => ({ ok: false, reason, until });
+    if (!m || !m.fromMe || m.system || m.recalled) return no("Only messages you sent can be edited.");
+    if (typeof m.text !== "string" || !m.text.trim()) return no("Only the text of a message can be edited, and this one has none.");
+    if (typeof m.urn !== "string" || !MESSAGE_URN.test(m.urn)) return no("Reload the messages to edit this one.");
+    if (conv && conv.noEdit) return no("LinkedIn does not allow editing messages in this conversation.");
+    if (!at || (now == null ? Date.now() : now) >= until) return no("LinkedIn only allows editing a message in the first 60 minutes after it is sent.");
+    return { ok: true, reason: "", until };
   }
 
   // ---------- people (pure functions) ----------
@@ -702,6 +724,32 @@
       });
     }
 
+    // ---------- editing a message ----------
+
+    // Changes the text of a message you sent, the way the LinkedIn website's Edit does. LinkedIn
+    // allows it for 60 minutes after sending (see editable) and marks the message as edited. A
+    // file the message carries, and an InMail subject, stay as they are.
+    function editMessage(messageUrn, text) {
+      if (!meUrn) return Promise.reject(new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet."));
+      const m = typeof messageUrn === "string" ? messageUrn.match(MESSAGE_URN) : null;
+      if (!m || m[1] !== meUrn) return Promise.reject(new LinkedInError("rejected", "This message cannot be edited from the Inbox Manager."));
+      const body = typeof text === "string" ? text.trim() : "";
+      if (!body) return Promise.reject(new LinkedInError("rejected", "The message can't be empty."));
+      if (body.length > MAX_MESSAGE_LENGTH) return Promise.reject(new LinkedInError("rejected", "LinkedIn messages can be up to " + MAX_MESSAGE_LENGTH.toLocaleString("en-US") + " characters."));
+      return change({
+        method: "POST",
+        path: MESSAGES_PATH + "/" + encodeURIComponent(messageUrn),
+        accept: "application/json",
+        contentType: "text/plain;charset=UTF-8",
+        body: JSON.stringify({ patch: { $set: { body: { text: body, attributes: [] } } } }),
+      }, {
+        refused: "LinkedIn refused to edit this message. LinkedIn only allows edits in the first 60 minutes after a message is sent.",
+        notFound: "LinkedIn could not find this message. It may have been deleted: reload the messages to check.",
+        failed: "LinkedIn did not save the edit",
+        unknown: "LinkedIn did not confirm the edit. Reload the messages to see whether it went through.",
+      });
+    }
+
     // How many InMail credits the account has, as the LinkedIn website shows it next to its
     // InMail form. null when LinkedIn does not say.
     async function getInMailCredits() {
@@ -829,12 +877,12 @@
       return { pages, total, ended, stopped };
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {
     createClient, normConversation, normMessage, normParticipant, normConnection, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
-    checkFile, formatBytes, folderFromCategories, archivedCategories,
-    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, CONNECTIONS_PATH, CONNECTIONS_PAGE, CONVERSATIONS_PATH, MAX_ARCHIVE_BATCH, PROFILE_URN, LinkedInError,
+    checkFile, formatBytes, folderFromCategories, archivedCategories, editable,
+    FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, CONNECTIONS_PATH, CONNECTIONS_PAGE, CONVERSATIONS_PATH, MAX_ARCHIVE_BATCH, MESSAGES_PATH, EDIT_WINDOW_MS, PROFILE_URN, LinkedInError,
   };
 })(window.LIM = window.LIM || {});

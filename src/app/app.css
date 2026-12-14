@@ -528,6 +528,16 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .msg-subject { font-weight: 680; margin-bottom: 4px; }
 .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 72ch; }
 .msg-body:empty { display: none; }
+.msg-meta-end { display: inline-flex; align-items: baseline; gap: 10px; }
+/* Edit, on your own messages for 60 minutes after sending, as on LinkedIn. */
+.msg-edit-btn { border: 0; background: none; padding: 0 2px; border-radius: 3px; color: var(--teal-ink); font: inherit; font-weight: 650; cursor: pointer; }
+.msg-edit-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
+.msg-edit-btn:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.msg.is-editing { width: 92%; }
+.msg-edit { display: flex; flex-direction: column; gap: 8px; }
+.msg-edit .mx-diag { margin-top: -6px; padding-top: 0; }
+.msg-edit .mx-preview { margin-top: 0; }
+.msg-edit .pv-body { max-height: min(160px, 20vh); }
 .msg-files { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 8px; border: 1px solid var(--rule-strong); border-radius: var(--radius); font-size: var(--small); font-weight: 560; overflow-wrap: anywhere; }
 .msg-files .icon { width: 14px; height: 14px; color: var(--graphite); }
 

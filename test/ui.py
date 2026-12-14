@@ -2335,8 +2335,119 @@ def run(pw):
         check("enc: unlocked, the first sync runs and is stored encrypted", rows(pg) == pg.evaluate("__li.convs.length") and plain(pg) == [], plain(pg))
         done(pg)
 
+    # ------------------------------------------------------------------ editing a message you sent
+    def editing():
+        pg = page(gap=300)
+        box = ".msg-edit .msg-edit-input"
+        save = ".msg-edit .msg-edit-save"
+        def open_conv(q, cid):
+            setq(pg, q); pg.locator("tr.row").first.click(); time.sleep(0.6)
+            return pg.evaluate("LIM.app._state.active") == conv_urn(cid)
+        def buttons(): return pg.locator(".d-thread .msg-edit-btn").count()
+        def status(): return pg.inner_text(".msg-edit .composer-status")
+        def editing_now(): return pg.locator(".msg-edit").count()
+        def last_msg(): return pg.evaluate("(() => { const m = [...document.querySelectorAll('.d-thread .msg:not(.msg-system):not(.msg-day)')].pop(); return { body: (m.querySelector('.msg-body') || {}).textContent || '', time: m.querySelector('time').textContent, me: m.classList.contains('msg-me'), button: !!m.querySelector('.msg-edit-btn') }; })()")
+        def edits(): return pg.evaluate("__li.edits.map(e => e.text)")
+        def reply(text):
+            pg.click(".composer .composer-input"); pg.keyboard.type(text); pg.keyboard.press("Control+Enter")
+            pg.wait_for_function("/^Sent /.test(document.querySelector('.composer-status').textContent)", timeout=15000); time.sleep(0.3)
+        ANA, BO = conv_urn("2-T0"), conv_urn("2-T1")
+
+        check("edit: opened Ana's conversation", open_conv('name:"Ana Ruiz" -is:group', "2-T0"))
+        # The harness's newest message here is yours, from a moment ago; the older ones are days old.
+        check("edit: only your messages from the last 60 minutes have an Edit button", buttons() == 1 and last_msg()["button"] and pg.locator(".d-thread .msg:not(.msg-day)").count() > 1, [buttons(), last_msg()])
+        reply("See you Thursday at 3")
+        check("edit: a message you just sent has an Edit button", buttons() == 2 and last_msg()["button"], last_msg())
+        pg.locator(".d-thread .msg-edit-btn").last.click(); time.sleep(0.25)
+        check("edit: Edit puts its text in a box, with the cursor at the end", editing_now() == 1 and pg.input_value(box) == "See you Thursday at 3" and pg.evaluate("document.activeElement.classList.contains('msg-edit-input') && document.activeElement.selectionStart === 21"), pg.input_value(box))
+        check("edit: it says until when LinkedIn allows edits", "LinkedIn allows edits until" in status(), status())
+        check("edit: Save waits for a change; other Edit buttons stay", pg.locator(save).is_disabled() and buttons() == 1)
+        pg.keyboard.type(":30, {"); time.sleep(0.2)
+        check("edit: typing { lists the macros here too", pg.evaluate("[...document.querySelectorAll('#mx-edit-suggest .q-option-label')].map(e => e.textContent)")[:1] == ["{firstName}"])
+        pg.keyboard.press("Escape"); time.sleep(0.15)
+        check("edit: Esc closes the list first, and the box stays", editing_now() == 1 and pg.evaluate("document.querySelector('#mx-edit-suggest').hidden"))
+        pg.keyboard.type("firstName}"); time.sleep(0.2)
+        check("edit: the macro is colored and the preview shows it filled in", pg.evaluate("[...document.querySelectorAll('#mx-edit-hl .mx')].map(s => s.textContent)") == ["{firstName}"] and (preview(pg, "mx-edit-preview") or {}).get("body") == "See you Thursday at 3:30, Ana", preview(pg, "mx-edit-preview"))
+        pg.evaluate("(() => { document.querySelector('.d-scroll').scrollTop = 1e6; })()"); time.sleep(0.1)
+        pg.screenshot(path=OUT + "/40-edit-message.png")
+        pg.keyboard.press("Control+Enter")
+        pg.wait_for_function("!document.querySelector('.msg-edit')", timeout=15000); time.sleep(0.3)
+        check("edit: Ctrl+Enter saves it on LinkedIn, macros filled in, in the website's form", edits() == ["See you Thursday at 3:30, Ana"] and pg.evaluate("__li.sendProblems") == [], [edits(), pg.evaluate("__li.sendProblems")])
+        lm = last_msg()
+        check("edit: after saving, the keyboard is on the message's Edit button", pg.evaluate("document.activeElement.classList.contains('msg-edit-btn')"))
+        check("edit: the message shows the new text, marked edited", lm["body"] == "See you Thursday at 3:30, Ana" and lm["time"].endswith("(edited)") and lm["button"], lm)
+        check("edit: the list shows the new text", "See you Thursday at 3:30, Ana" in pg.locator("tr.row").first.inner_text())
+        time.sleep(1.0)  # stored after a short wait
+        check("edit: the new text is stored", stored(pg, "[S.threads[arg].messages.slice(-1)[0].text, S.threads[arg].messages.slice(-1)[0].edited, S.conversations[arg].last.text]", ANA) == ["See you Thursday at 3:30, Ana", True, "See you Thursday at 3:30, Ana"])
+        check("edit: no new message was sent", pg.evaluate("__li.posts().length") == 1)
+        setq(pg, 'message:"3:30"')
+        check("edit: search finds the new text", pg.evaluate("LIM.app._state.filtered.map(c => c.urn)") == [ANA])
+        setq(pg, 'name:"Ana Ruiz" -is:group')
+        pg.click(".d-actions .btn:has-text('Reload messages')"); idle(pg); time.sleep(0.3)
+        lm = last_msg()
+        check("edit: after a reload LinkedIn has it edited too", lm["body"] == "See you Thursday at 3:30, Ana" and lm["time"].endswith("(edited)") and lm["button"], lm)
+
+        # Cancel, Esc, and a box emptied out
+        pg.locator(".d-thread .msg-edit-btn").last.click(); time.sleep(0.2); pg.keyboard.type(" extra"); pg.keyboard.press("Escape"); time.sleep(0.2)
+        check("edit: Esc stops editing and keeps the conversation open", editing_now() == 0 and pg.evaluate("LIM.app._state.active") == ANA and len(edits()) == 1 and last_msg()["body"] == "See you Thursday at 3:30, Ana")
+        check("edit: the keyboard is back on the message's Edit button", pg.evaluate("document.activeElement.classList.contains('msg-edit-btn') && document.activeElement === [...document.querySelectorAll('.msg-edit-btn')].pop()"))
+        pg.locator(".d-thread .msg-edit-btn").last.click(); time.sleep(0.2)
+        check("edit: opened again, it starts from the message, not from the cancelled text", pg.input_value(box) == "See you Thursday at 3:30, Ana", pg.input_value(box))
+        pg.fill(box, "   "); time.sleep(0.15)
+        check("edit: an empty message can't be saved", pg.locator(save).is_disabled() and "can't be empty" in status(), status())
+        pg.fill(box, "Hi {lastNme}"); time.sleep(0.15)
+        check("edit: a broken macro can't be saved", pg.locator(save).is_disabled() and "to save this" in status(), status())
+        pg.click(".msg-edit .msg-edit-cancel"); time.sleep(0.2)
+        check("edit: Cancel stops editing", editing_now() == 0 and len(edits()) == 1)
+
+        # LinkedIn refuses the edit: the box and the text stay, with LinkedIn's answer
+        pg.evaluate("(() => { __li.hook = (e) => /voyagerMessagingDashMessengerMessages\\/urn/.test(e.path) ? { status: 403, json: {} } : null; })()")
+        pg.locator(".d-thread .msg-edit-btn").last.click(); time.sleep(0.2); pg.keyboard.type("!"); pg.click(save)
+        pg.wait_for_function("document.querySelector('.msg-edit .composer-status').classList.contains('is-error')", timeout=15000)
+        check("edit: refused by LinkedIn, the box keeps the text and says why", editing_now() == 1 and pg.input_value(box) == "See you Thursday at 3:30, Ana!" and "refused to edit" in status() and last_msg()["time"].endswith("(edited)"), status())
+        pg.evaluate("__li.hook = null")
+        pg.click(save); pg.wait_for_function("!document.querySelector('.msg-edit')", timeout=15000); time.sleep(0.3)
+        check("edit: and saves once LinkedIn takes it", edits()[-1] == "See you Thursday at 3:30, Ana!" and last_msg()["body"] == "See you Thursday at 3:30, Ana!")
+
+        # A message sent from the LinkedIn website just under 60 minutes ago: the Edit button goes when the time is up.
+        pg.evaluate("__li.outgoing('2-T1', 'Sent from the website', 3600000 - 4000)")
+        sync_now(pg)
+        check("edit: opened Bo's conversation", open_conv('name:"Bo Chen"', "2-T1"))
+        pg.wait_for_function("document.querySelectorAll('.d-thread .msg').length > 1", timeout=15000); time.sleep(0.2)
+        check("edit: a message sent from LinkedIn 59 minutes ago can be edited", last_msg()["body"] == "Sent from the website" and last_msg()["button"], last_msg())
+        pg.locator(".d-thread .msg-edit-btn").last.click(); time.sleep(0.2); pg.keyboard.type(" (late)")
+        pg.wait_for_function("document.querySelector('.msg-edit .composer-status').textContent.includes('first 60 minutes')", timeout=10000); time.sleep(0.2)
+        check("edit: once the 60 minutes are up, Save is off and it says why", pg.locator(save).is_disabled() and pg.input_value(box) == "Sent from the website (late)", status())
+        pg.keyboard.press("Control+Enter"); time.sleep(0.3)
+        check("edit: and nothing is sent to LinkedIn", len(edits()) == 2 and not pg.evaluate("__li.lateEdits"))
+        pg.click(".msg-edit .msg-edit-cancel"); time.sleep(0.2)
+        check("edit: after that the message has no Edit button", buttons() == 0 and not last_msg()["button"], last_msg())
+
+        # Files: only the text can be edited. Groups: LinkedIn can turn editing off.
+        pg.evaluate("__li.outgoing('2-T1', '', 1000, { renderContent: [{ file: { name: 'deck.pdf' } }] })")
+        pg.evaluate("__li.outgoing('2-T1', 'Here is the deck', 500, { renderContent: [{ file: { name: 'deck2.pdf' } }] })")
+        pg.evaluate("__li.find('2-G1').noEdit = true; __li.outgoing('2-G1', 'Group note', 1000)")
+        sync_now(pg)
+        pg.click(".d-actions .btn:has-text('Reload messages')"); idle(pg); time.sleep(0.3)
+        btns = pg.evaluate("[...document.querySelectorAll('.d-thread .msg')].filter(m => m.querySelector('.msg-edit-btn')).map(m => (m.querySelector('.msg-body') || {}).textContent)")
+        check("edit: a message with only a file has no Edit button; one with text and a file does", btns == ["Here is the deck"], btns)
+        check("edit: opened the group conversation", open_conv("is:group", "2-G1"))
+        pg.wait_for_function("[...document.querySelectorAll('.d-thread .msg-body')].some(b => b.textContent === 'Group note')", timeout=15000); time.sleep(0.2)
+        check("edit: where LinkedIn turned editing off, there is no Edit button", buttons() == 0 and pg.evaluate("u => LIM.app._data.conversations[u].noEdit", conv_urn("2-G1")) is True)
+
+        # The edit box stays while you look at another conversation, and can't save twice.
+        check("edit: back to Ana's conversation", open_conv('name:"Ana Ruiz" -is:group', "2-T0"))
+        pg.locator(".d-thread .msg-edit-btn").last.click(); time.sleep(0.2); pg.keyboard.type("?")
+        open_conv('name:"Bo Chen"', "2-T1"); open_conv('name:"Ana Ruiz" -is:group', "2-T0")
+        check("edit: the edit box is still there with its text", editing_now() == 1 and pg.input_value(box) == "See you Thursday at 3:30, Ana!?", pg.input_value(box) if editing_now() else "")
+        pg.evaluate("(() => { const b = document.querySelector('.msg-edit .msg-edit-save'); b.click(); b.click(); })()")
+        pg.wait_for_function("!document.querySelector('.msg-edit')", timeout=15000); time.sleep(0.3)
+        check("edit: a double click saves once", edits()[-1] == "See you Thursday at 3:30, Ana!?" and len(edits()) == 3 and pg.evaluate("__li.log.filter(e => /voyagerMessagingDashMessengerMessages\\/urn/.test(e.path)).length") == 4, edits())
+        check("no console errors (edit)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)
