@@ -494,7 +494,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .d-head { position: relative; display: flex; gap: 14px; padding: 20px 20px 12px; border-bottom: 1px solid var(--rule); }
 .d-close { position: absolute; top: 10px; right: 10px; padding: 0 8px; }
 .d-title { min-width: 0; padding-right: 32px; }
-.d-title h2 { font-size: 20px; font-weight: 720; line-height: 1.25; }
+.d-title h2 { font-size: 20px; font-weight: 720; line-height: 1.25; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .d-headline { color: var(--graphite); margin-top: 2px; }
 .d-meta { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--small); color: var(--faint); }
 .d-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--rule); }
@@ -615,6 +615,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   font-weight: 560;
 }
 .rcpt .chip-x { color: var(--graphite); }
+.rcpt-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rcpt.is-new { border-color: var(--teal); }
 .rcpt-tag { margin: 0 2px 0 6px; padding: 0 6px; border-radius: 999px; background: var(--teal-wash); color: var(--teal-ink); font-size: var(--tiny); font-weight: 680; }
 .rcpt.is-request { border-color: var(--plum); }
@@ -636,6 +637,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   cursor: help;
 }
 .people-count:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 2px; }
+/* The list sits in the text right after its count, so it sets its own type instead of taking the note's. */
 .people-list {
   position: fixed;
   z-index: 10;
@@ -651,9 +653,16 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   color: var(--ink);
   box-shadow: 0 10px 28px rgba(16, 24, 40, 0.16);
   font-size: 13px;
+  font-weight: 450;
+  font-style: normal;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  cursor: auto;
 }
-.people-list ul { margin: 0; padding-left: 18px; }
-.people-list li { padding: 2px 0; overflow-wrap: anywhere; }
+.people-list .people-ul { margin: 0; padding-left: 18px; list-style: disc; max-height: none; overflow: visible; }
+.people-list .people-ul li { margin: 0; padding: 2px 0; overflow-wrap: anywhere; }
+.people-list a { color: var(--teal); font-weight: 600; }
 .people-tag { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--indigo-wash); color: var(--indigo); font-size: var(--tiny); font-weight: 680; }
 .subject-input { margin-bottom: 8px; }
 .rcpt.is-pending { gap: 8px; padding-right: 12px; border-style: dashed; color: var(--graphite); font-weight: 500; }
@@ -685,12 +694,13 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 }
 .add-option { display: flex; gap: 12px; align-items: baseline; padding: 7px 8px; border-radius: 5px; cursor: pointer; }
 .add-option.is-active, .add-option:hover { background: var(--teal-wash); }
-.add-name { font-weight: 620; white-space: nowrap; }
+.add-name { flex: 0 1 auto; min-width: 0; max-width: 60%; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .add-detail { color: var(--graphite); font-size: var(--small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add-empty { padding: 8px; color: var(--graphite); font-size: var(--small); }
 .add-kind { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--teal-wash); color: var(--teal-ink); font-size: var(--tiny); font-weight: 680; }
 .add-option.is-active .add-kind, .add-option:hover .add-kind { background: var(--panel); }
-.left-out ul { margin: 4px 0 0; padding-left: 18px; }
+/* One line for each reason, so these lists stay short; the scroll is only a last resort. */
+.left-out ul { margin: 4px 0 0; padding-left: 18px; max-height: 9.5em; overflow-y: auto; }
 .left-out li { margin: 2px 0; }
 .left-out a { color: var(--teal); font-weight: 600; }
 .left-head { font-weight: 650; color: var(--ink); }
@@ -763,7 +773,7 @@ textarea.subject-input { display: block; height: auto; min-height: 36px; margin-
 .mode-text { display: flex; flex-direction: column; }
 .mode-label { font-weight: 620; }
 .mode-detail { font-size: var(--small); color: var(--graphite); }
-.group-warn ul { margin: 4px 0; padding-left: 18px; font-weight: 450; }
+.group-warn ul { margin: 4px 0; padding-left: 18px; font-weight: 450; max-height: 9.5em; overflow-y: auto; }
 .group-warn .linklike { margin: 0 12px 0 0; }
 .send-files { margin: -4px 0 12px; font-size: var(--small); font-weight: 600; overflow-wrap: anywhere; }
 .dlg-under .dlg-note { flex: 1; margin: 0; }

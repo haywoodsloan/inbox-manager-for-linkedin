@@ -170,7 +170,7 @@ Who can be added from a profile link:
 - Someone else LinkedIn offers InMail for: marked **InMail**. Each of them gets the message as a separate InMail, which uses one of your InMail credits. The dialog shows how many credits you have, checks again just before sending, and sends nothing if there are not enough. LinkedIn gives the credit back when the person responds within 90 days. Someone with an Open Profile is marked **free InMail** and uses no credit. InMail can go in the same batch as anyone else.
 - Anyone else is left out, with the reason and a link to their profile, for example when LinkedIn only lets you reach them with InMail and your account does not include it. Send those from LinkedIn.
 
-A note under the list says who gets a message request or InMail. One person is named; two or more are counted, as in **12 people**, so the note stays the same size however many there are. Point at the count, focus it or click it for a list of everyone it covers (Esc closes the list).
+No note or warning in the dialog grows with the number of people, even with 100 in the list. Wherever people would be listed (who gets a message request or InMail, who is left out, who can't be in a group conversation, who a macro can't be filled in for), one person is named and two or more are counted, as in **12 people**. Point at the count, focus it or click it for a list of everyone it covers; in **Left out** each name links to LinkedIn. Esc closes the list. Left out and the group conversation warning have one line for each reason, however many people share it.
 
 ### Macros: each person's own name
 
@@ -216,6 +216,7 @@ Choose **One group conversation** to start a new group conversation with everyon
 - LinkedIn starts group conversations with your 1st-degree connections only. People marked **request** or **InMail**, stored conversations with someone who is not a connection, and existing group conversations can't be in a new group. The dialog names them, and offers to take them out or to send separate messages instead.
 - A group started here can have up to 49 people besides you (LinkedIn allows 50 members).
 - To write into a group conversation you already have, select it like any other conversation and send separate messages (or reply to it).
+- A group conversation with more than three people and no name of its own is shown by its first two names and a count, as in "Ana Ruiz, Bo Chen and 38 others". Point at the count in the details for the rest, each linked to their LinkedIn profile.
 - When the group is started from selected conversations, those conversations leave the selection.
 
 Limits and safeguards:

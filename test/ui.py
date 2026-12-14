@@ -787,7 +787,7 @@ def run(pw):
         check("several people who are not connections can be in one message", chips() == ["Rosa Lind [request]", "Ana Ruiz", "Tess Moreno [request]", "Dana Whitfield [new]"], chips())
         info = pg.inner_text(".req-note")
         check("with two or more, the note gives how many get a message request instead of naming them", info.startswith("2 people are not your connections") and "separate message request" in info and "Rosa" not in info and "Tess" not in info, info)
-        tip = lambda: pg.evaluate("(() => { const t = document.querySelector('.people-list'); return t.hidden ? null : [...t.querySelectorAll('li')].map(li => li.textContent); })()")
+        tip = lambda: pg.evaluate("(() => { const t = document.querySelector('.people-list'); return !t || t.hidden ? null : [...t.querySelectorAll('li')].map(li => li.textContent); })()")
         check("no list until asked", tip() is None, tip())
         pg.hover(".req-note .people-count"); time.sleep(0.1)
         check("pointing at the count lists everyone who gets a message request", tip() == ["Rosa Lind", "Tess Moreno"], tip())
@@ -900,7 +900,7 @@ def run(pw):
         info = pg.inner_text(".in-note")
         check("the note says how many get InMail and what it uses", info.startswith("2 people are not your connections") and "separate InMail" in info and "uses 1 of your 3 InMail credits" in info and "Xavier Ng has an Open Profile, so theirs is free" in info and "Victor" not in info, info)
         pg.hover(".in-note .people-count"); time.sleep(0.1)
-        tip = lambda: pg.evaluate("(() => { const t = document.querySelector('.people-list'); return t.hidden ? null : [...t.querySelectorAll('li')].map(li => li.firstChild.textContent + (li.querySelector('.people-tag') ? ' [' + li.querySelector('.people-tag').textContent + ']' : '')); })()")
+        tip = lambda: pg.evaluate("(() => { const t = document.querySelector('.people-list'); return !t || t.hidden ? null : [...t.querySelectorAll('li')].map(li => li.firstChild.textContent + (li.querySelector('.people-tag') ? ' [' + li.querySelector('.people-tag').textContent + ']' : '')); })()")
         check("pointing at the count lists who gets InMail, and whose is free", tip() == ["Victor Hale", "Xavier Ng [free InMail]"], tip())
         pg.screenshot(path=OUT + "/20b-inmail-list.png")
         pg.mouse.move(5, 5); time.sleep(0.35)
@@ -1521,7 +1521,11 @@ def run(pw):
         add_by_name("jonas")
         paste(link("rosa-lind")); settled()
         warn = pg.inner_text(".group-warn")
-        check("people who are not connections can't be in the group, and the dialog says so", "Jonas Lindqvist" in warn and "Rosa Lind" in warn and "only starts group conversations with connections" in warn and pg.locator(go).is_disabled(), warn)
+        check("people who are not connections can't be in the group, and the dialog says so in one line for both", "2 people can't be in a group conversation" in warn and pg.locator(".group-warn li").count() == 1 and "only starts group conversations with connections" in warn and "Jonas" not in warn and pg.locator(go).is_disabled(), warn)
+        pg.hover(".group-warn .people-count"); time.sleep(0.1)
+        names = pg.evaluate("(() => { const t = document.querySelector('.people-list'); return t && !t.hidden ? [...t.querySelectorAll('li')].map(li => li.textContent) : null; })()")
+        check("pointing at the count names them", names == ["Jonas Lindqvist", "Rosa Lind"], names)
+        pg.mouse.move(5, 5); time.sleep(0.35)
         pg.click(".group-warn .linklike >> nth=0"); time.sleep(0.15)
         check("one click takes them out", chips() == ["Zoe Adams", "Elena Petrova", "Dana Whitfield [new]"] and pg.locator(".group-warn").is_hidden(), chips())
         pg.set_input_files(DLG, files=[PNG])
@@ -1870,7 +1874,11 @@ def run(pw):
         paste_into(pg, profile("dana-whitfield") + " " + profile("victor-hale")); lookups_done(pg)
         add_by_name("Ana Ruiz")
         write("At {tag:event}")
-        check("tag macros: someone with no conversation yet has no tags to use", "No “event: …” tag on Dana Whitfield and Victor Hale" in warn() and "no conversations with them to tag yet" in warn() and pg.locator(go).is_disabled(), warn())
+        check("tag macros: someone with no conversation yet has no tags to use", "No “event: …” tag on 2 people" in warn() and "no conversations with them to tag yet" in warn() and pg.locator(go).is_disabled(), warn())
+        pg.focus(".mx-warn .people-count"); time.sleep(0.1)
+        names = pg.evaluate("(() => { const t = document.querySelector('.people-list'); return t && !t.hidden ? [...t.querySelectorAll('li')].map(li => li.textContent) : null; })()")
+        check("tag macros: the count lists who has no tag", names == ["Dana Whitfield", "Victor Hale"], names)
+        pg.keyboard.press("Escape"); time.sleep(0.1)
         pg.click(".mx-warn .linklike"); time.sleep(0.2)
         check("tag macros: one click takes them out", chips() == ["Ana Ruiz"] and warn() == "" and not pg.locator(go).is_disabled(), [chips(), warn()])
         close_dialog()
@@ -2547,8 +2555,87 @@ def run(pw):
         check("andor: the help explains or and parentheses", "Put or between parts" in pg.inner_text("dialog.help[open]"))
         done(pg)
 
+    # ------------------------------------------------------------------ 100 people: no list of names grows with them
+    def longlists():
+        pg = page(h=900)
+        pg.click(".top-actions .btn-new"); time.sleep(0.2)
+        pg.click(".dlg-text"); pg.keyboard.type("Hi {lastName}")
+        # 100 people: 40 message requests, 20 InMail and 10 free, 30 connections, half of them with
+        # no last name; and 60 left out for two reasons
+        pg.evaluate("""(() => {
+          const b = LIM.app._state.batch, tok = () => Math.random().toString(36).slice(2);
+          const spec = (kind, i, extra) => Object.assign({ recipientUrn: 'urn:li:fsd_profile:LONG' + kind + i, name: kind + ' Person ' + i,
+            person: { urn: 'urn:li:fsd_profile:LONG' + kind + i, first: kind, last: i % 2 ? '' : 'Last' + i, name: kind + ' Person ' + i } }, extra);
+          const list = [];
+          for (let i = 0; i < 40; i++) list.push(spec('Req', i, { requestContextUrn: 'urn:li:fsd_company:1035' }));
+          for (let i = 0; i < 30; i++) list.push(spec('Mail', i, { inmail: true, free: i >= 20 }));
+          for (let i = 0; i < 30; i++) list.push(spec('Conn', i, {}));
+          b.items = LIM.send.createItems(list, tok);
+          b.credits = 3;
+          for (let i = 0; i < 60; i++) b.left.push({ name: 'Left Person ' + i, reason: i % 2 ? 'Not one of your connections, and LinkedIn did not say what you share with them. Send it from LinkedIn.' : 'No LinkedIn profile was found at this link.', url: i % 2 ? 'https://www.linkedin.com/in/left-' + i + '/' : null });
+          document.querySelector('.dlg-text').dispatchEvent(new Event('input'));
+        })()""")
+        time.sleep(0.3)
+        hgt = lambda sel: pg.evaluate("s => { const e = document.querySelector(s); return e && !e.hidden ? e.offsetHeight : 0; }", sel)
+        txt = lambda sel: pg.inner_text(sel)
+        tip = lambda: pg.evaluate("(() => { const t = document.querySelector('.people-list'); return !t || t.hidden ? null : [...t.querySelectorAll('li')].map(li => li.textContent); })()")
+        check("100 people: the request note is a count and two lines", txt(".req-note").startswith("40 people are not your connections") and 0 < hgt(".req-note") <= 60, [txt(".req-note")[:80], hgt(".req-note")])
+        check("100 people: the InMail note counts both kinds", txt(".in-note").startswith("30 people are not your connections") and "10 of them have Open Profiles" in txt(".in-note") and 0 < hgt(".in-note") <= 80, [txt(".in-note"), hgt(".in-note")])
+        check("100 people: the credit warning is one line or two", txt(".credit-warn").startswith("You have 3 InMail credits left, and InMail to 20 people needs 20.") and 0 < hgt(".credit-warn") <= 60, [txt(".credit-warn"), hgt(".credit-warn")])
+        lo = txt(".left-out")
+        check("60 left out: one line for each reason", pg.locator(".left-out li").count() == 2 and "30 people Not one of your connections" in lo and "30 people No LinkedIn profile" in lo and "Left Person" not in lo and hgt(".left-out") <= 90, [lo, hgt(".left-out")])
+        pg.hover(".left-out .people-count >> nth=1"); time.sleep(0.1)
+        links = pg.evaluate("[...document.querySelectorAll('.people-list a')].map(a => a.href)")
+        check("the left-out list links each name to LinkedIn", len(tip() or []) == 30 and len(links) == 30 and links[0] == "https://www.linkedin.com/in/left-1/", [len(tip() or []), links[:2]])
+        check("a list with links is opened like a menu", pg.get_attribute(".left-out .people-count >> nth=1", "aria-expanded") == "true" and pg.get_attribute(".people-list", "role") is None)
+        pg.hover(".people-list a >> nth=5"); time.sleep(0.3)
+        check("its links can be reached with the pointer", tip() is not None)
+        pg.evaluate("document.querySelector('.people-list').scrollTop = 200"); time.sleep(0.3)
+        check("scrolling the list keeps it open", tip() is not None and pg.evaluate("document.querySelector('.people-list').scrollTop") > 0)
+        pg.mouse.move(5, 5); time.sleep(0.35)
+        check("and it closes when the pointer leaves", tip() is None)
+        # the keyboard: into the list and back
+        pg.focus(".left-out .people-count >> nth=1"); pg.keyboard.press("Tab")
+        check("Tab goes from the count into its list", pg.evaluate("document.activeElement.closest('.people-list') !== null") and tip() is not None)
+        pg.keyboard.press("Escape"); time.sleep(0.1)
+        check("Esc closes it and goes back to the count", tip() is None and pg.evaluate("document.activeElement.classList.contains('people-count')") and pg.locator(".send-dlg").is_visible())
+        pg.focus(".dlg-text"); pg.focus(".left-out .people-count >> nth=1"); pg.keyboard.press("Tab"); time.sleep(0.1)
+        check("(back in the list)", tip() is not None and pg.evaluate("document.activeElement.closest('.people-list') !== null"))
+        pg.focus(".dlg-text"); time.sleep(0.1)
+        check("focus leaving the list closes it", tip() is None)
+        mx = pg.evaluate("(() => { const d = document.querySelector('.mx-warn'); return d.hidden ? '' : d.innerText; })()")
+        check("50 people without a last name: one line", "LinkedIn has no last name for 50 people, so {lastName} will be blank in their messages." in mx and hgt(".mx-warn") <= 80, [mx, hgt(".mx-warn")])
+        pg.screenshot(path=OUT + "/longlists-dialog.png")
+        # one group conversation with all of them: the warning has one line for each reason
+        pg.check(".send-mode input[value=group]"); time.sleep(0.2)
+        gw = txt(".group-warn")
+        check("group: 70 people who can't be in it, in one line", gw.startswith("70 people can't be in a group conversation") and pg.locator(".group-warn li").count() == 1 and hgt(".group-warn") <= 120, [gw, hgt(".group-warn")])
+        pg.check(".send-mode input[value=separate]"); time.sleep(0.2)
+        pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
+        # a group conversation with 40 people: its name and heading stay short
+        pg.evaluate("""(() => {
+          const D = LIM.app._data, c = Object.values(D.conversations).find(x => x.group);
+          c.title = '';
+          c.participants = Array.from({ length: 40 }, (_, i) => ({ urn: 'urn:li:fsd_profile:GRP' + i, name: 'Group Person ' + i, first: 'Group', last: 'Person ' + i, profileUrl: 'https://www.linkedin.com/in/grp-' + i + '/' }));
+          LIM.app._state.views.clear();
+          LIM.app._state.active = c.urn;
+        })()""")
+        setq(pg, "is:group")
+        pg.locator("tr.row").first.click(); time.sleep(0.3)
+        head = pg.inner_text(".d-title")
+        check("a big group's heading names two and counts the rest", "Group Person 0, Group Person 1 and 38 others" in head and hgt(".d-title h2") <= 60, [head[:200], hgt(".d-title h2")])
+        check("a group's action bar has no stray text", "null" not in pg.inner_text(".d-actions"), pg.inner_text(".d-actions"))
+        pg.hover(".d-headline .people-count"); time.sleep(0.1)
+        t = tip() or []
+        pg.screenshot(path=OUT + "/longlists-group.png")
+        check("the count lists the other 38, with links", len(t) == 38 and t[0] == "Group Person 2" and pg.evaluate("document.querySelectorAll('.people-list a').length") == 38, t[:3])
+        pg.keyboard.press("Escape"); time.sleep(0.1)
+        check("Esc closes it and keeps the conversation open", tip() is None and pg.locator(".d-title").is_visible())
+        check("no console errors (long lists)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

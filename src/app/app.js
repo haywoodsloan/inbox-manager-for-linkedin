@@ -168,6 +168,8 @@
       // What the message filters (message:, theirlast: ...) see; worked out the first time one asks.
       get msg() { return msgView || (msgView = Q.messageView(conv, thread)); },
       displayName,
+      // For headings and sentences: a group named after everyone in it is cut short.
+      shortName: conv.title || fewNames(conv.participants.map((p) => p.name)) || "LinkedIn member",
       primary: p0,
       lastHuman,
     };
@@ -960,7 +962,7 @@
     return out;
   }
 
-  const convName = (urn) => (D.conversations[urn] ? view(D.conversations[urn]).displayName : "LinkedIn member");
+  const convName = (urn) => (D.conversations[urn] ? view(D.conversations[urn]).shortName : "LinkedIn member");
 
   // Moves the conversation here the way LinkedIn just moved it: to Archived, or back to the inbox.
   function moveFolder(urn, archived) {
@@ -1165,25 +1167,27 @@
     meta.push(FOLDER_LABEL[conv.folder] || conv.folder);
     if (conv.inmail) meta.push("InMail");
     if (conv.createdAt) meta.push("Started " + new Date(conv.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }));
-    const headline = conv.group ? conv.participants.map((x) => x.name).join(", ") : (p && p.headline) || "";
+    // In a group: who is in it, the first two by name and the rest as a count.
+    const headline = conv.group ? fewParts(conv.participants.map((x) => ({ name: x.name, url: x.profileUrl || "" }))) : (p && p.headline) ? [p.headline] : [];
 
-    paint(d.head, [v.displayName, headline, meta.join("|"), p && p.photo].join("\u0001"), (el) => el.append(
+    paint(d.head, [v.displayName, JSON.stringify(headline), meta.join("|"), p && p.photo].join("\u0001"), (el) => el.append(
       h("button", { class: "btn btn-quiet d-close", type: "button", "aria-label": "Close details", onclick: () => { S.active = null; refresh(); } }, icon("close")),
       avatar(conv.group || !p ? { name: v.displayName } : p, 48),
       h("div", { class: "d-title" },
-        h("h2", { text: v.displayName }),
-        headline ? h("p", { class: "d-headline", text: headline }) : null,
+        h("h2", { text: v.shortName, title: v.shortName === v.displayName ? null : v.displayName }),
+        headline.length ? h("p", { class: "d-headline" }, partsNodes(headline)) : null,
         h("ul", { class: "d-meta" }, meta.map((m) => h("li", { text: m }))))));
+    syncWho();
 
     const blocked = changeBlocked();
-    paint(d.actions, [conv.url, !conv.group && p && p.profileUrl, st.loading ? 1 : 0, conv.folder, blocked].join("\u0001"), (el) => el.append(
+    paint(d.actions, [conv.url, !conv.group && p && p.profileUrl, st.loading ? 1 : 0, conv.folder, blocked].join("\u0001"), (el) => el.append(...[
       conv.url ? h("a", { class: "btn", href: conv.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), h("span", { text: "Open in LinkedIn" })) : null,
       !conv.group && p && p.profileUrl ? h("a", { class: "btn btn-quiet", href: p.profileUrl, target: "_blank", rel: "noopener noreferrer" }, "View profile") : null,
       h("button", { class: "btn btn-quiet", type: "button", disabled: st.loading || null, onclick: () => loadThread(conv.urn, { force: true }) }, st.loading ? "Loading messages" : "Reload messages"),
       h("span", { class: "d-actions-end" },
         canArchive(conv) ? h("button", { class: "btn btn-quiet d-archive", type: "button", disabled: blocked ? true : null, title: blocked || "Archive (e)", onclick: () => archive([conv.urn], true) }, icon("archive"), h("span", { text: "Archive" })) : null,
         canUnarchive(conv) ? h("button", { class: "btn btn-quiet d-unarchive", type: "button", disabled: blocked ? true : null, title: blocked || "Move to inbox (e)", onclick: () => archive([conv.urn], false) }, icon("archive"), h("span", { text: "Move to inbox" })) : null,
-        h("button", { class: "btn btn-quiet btn-danger d-delete", type: "button", disabled: blocked ? true : null, title: blocked || "Delete (#)", onclick: () => confirmDelete([conv.urn]) }, icon("trash"), h("span", { text: "Delete" })))));
+        h("button", { class: "btn btn-quiet btn-danger d-delete", type: "button", disabled: blocked ? true : null, title: blocked || "Delete (#)", onclick: () => confirmDelete([conv.urn]) }, icon("trash"), h("span", { text: "Delete" })))].filter(Boolean)));
 
     paint(d.chips, v.tags.join("\u0001"), (el) => v.tags.forEach((t) => el.append(h("span", { class: "chip chip-edit" }, t,
       h("button", { type: "button", class: "chip-x", "aria-label": "Remove tag " + t, onclick: () => { setTag(conv.urn, t, false); refresh(); } }, icon("close"))))));
@@ -1630,8 +1634,6 @@
       reqNote: h("p", { class: "dlg-note req-note", role: "note" }),
       inNote: h("p", { class: "dlg-note in-note", role: "note" }),
       credits: h("p", { class: "dlg-warn credit-warn", role: "alert" }),
-      // Lists the people behind a count such as "12 people" in the notes above.
-      tip: h("div", { class: "people-list", id: "people-list", role: "tooltip", hidden: true }),
       subjectHead: h("h3", { text: "Subject" }),
       subject: h("textarea", { class: "subject-input", rows: "1", autocomplete: "off", maxlength: String(L.MAX_SUBJECT_LENGTH), "aria-label": "InMail subject", placeholder: "Subject (optional)" }),
       mode: h("fieldset", { class: "send-mode" }, h("legend", { text: "Send as" })),
@@ -1692,15 +1694,7 @@
     dlg.append(
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
-      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go), sd.tip);
-    // The list stays open while the pointer is over it, so a long one can be scrolled.
-    sd.tip.addEventListener("mouseenter", () => clearTimeout(sd.tipTimer));
-    sd.tip.addEventListener("mouseleave", () => hideWhoSoon());
-    dlg.addEventListener("scroll", () => hideWho(), true);
-    dlg.addEventListener("pointerdown", (ev) => { if (sd.tipFor && !sd.tipFor.contains(ev.target) && !sd.tip.contains(ev.target)) hideWho(); });
-    window.addEventListener("resize", () => hideWho());
-    // Esc closes the list, and only the list. Caught before anything else sees the key.
-    window.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && sd.tipFor) { ev.preventDefault(); ev.stopPropagation(); hideWho(); } }, true);
+      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
     sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
     sd.subject.addEventListener("input", () => { if (S.batch) { S.batch.subject = sd.subject.value; renderSendDialog(); } });
     sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
@@ -1729,7 +1723,7 @@
     // Esc must not close the dialog while messages are going out. With macro suggestions open,
     // it closes those instead.
     dlg.addEventListener("cancel", (ev) => {
-      if (sd.tipFor) { ev.preventDefault(); hideWho(); return; }
+      if (whoOpen()) { ev.preventDefault(); hideWho(); return; }
       if (sd.mx.suggesting() || sd.subjectMx.suggesting()) { ev.preventDefault(); sd.mx.close(); sd.subjectMx.close(); return; }
       if (S.batch && S.batch.running) ev.preventDefault();
     });
@@ -1761,7 +1755,7 @@
 
   function addConversation(conv, person) {
     const b = S.batch;
-    const name = view(conv).displayName;
+    const name = view(conv).shortName;
     if (b.items.some((it) => it.urn === conv.urn)) { b.note = name + " is already in the list."; return; }
     const ok = SEND.eligibility(conv);
     if (!ok.ok) { b.left.push({ name, reason: ok.reason, url: conv.url }); return; }
@@ -1870,7 +1864,7 @@
         }
         const v = view(o.conv);
         sd.addList.append(h("li", attrs,
-          h("span", { class: "add-name", text: v.displayName }),
+          h("span", { class: "add-name", text: v.shortName, title: v.shortName === v.displayName ? null : v.displayName }),
           h("span", { class: "add-detail", text: o.conv.group ? o.conv.participants.length + 1 + " people" : (v.primary && v.primary.headline) || "" })));
       });
       if (!b.addOptions.length && text.trim().length >= 2) {
@@ -1975,61 +1969,125 @@
 
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 
-  // ---------- notes about who gets a message request or InMail ----------
-  // A note names one person. Two or more are a count, such as "12 people", that lists them when
-  // pointed at, focused or clicked, so a note stays the same size however many people it is about.
+  // ---------- counts of people, and the list behind each ----------
+  // A list of names can be as long as a batch (up to 100 people) or a group conversation. Where
+  // one would be written out, one person is named and two or more are a count, such as
+  // "12 people", which lists them when pointed at, focused or clicked. So no note, warning or
+  // heading grows with the number of people.
   // A note is a list of parts: text, { label, people } for a count, and { button, onclick } for an
   // action. An action must not hold on to the batch: the same note can stay on through the next one.
+  const POP = { el: null, btn: null, timer: 0, quiet: false };
 
-  // One person's name, or a count of them. tag: a word to show after a name in the list.
-  function who(items, label, tag) {
-    return items.length === 1 ? items[0].name : { label, people: items.map((it) => ({ name: it.name, tag: (tag && tag(it)) || "" })) };
+  // One person's name, or a count of them. tag: a word to show after a name in the list;
+  // url: where the name links to.
+  function who(items, label, tag, url) {
+    return items.length === 1 ? items[0].name
+      : { label, people: items.map((it) => ({ name: it.name, tag: (tag && tag(it)) || "", url: (url && url(it)) || "" })) };
+  }
+
+  // "Ana", "Ana and Ben", "Ana, Ben and Cy", then "Ana, Ben and 47 others".
+  function fewNames(names) {
+    return names.length <= 3 ? nameList(names) : names.slice(0, 2).join(", ") + " and " + (names.length - 2) + " others";
+  }
+
+  // The same, with the others as a count that lists them. people: [{ name, url }].
+  function fewParts(people) {
+    if (people.length <= 3) return [nameList(people.map((p) => p.name))];
+    const rest = people.slice(2);
+    return [people.slice(0, 2).map((p) => p.name).join(", ") + " and ", who(rest, rest.length + " others", null, (p) => p.url)];
+  }
+
+  function groupBy(xs, key) {
+    const m = new Map();
+    xs.forEach((x) => { const k = key(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); });
+    return m;
+  }
+
+  function partsNodes(parts) {
+    return parts.map((p) => (typeof p === "string" ? p
+      : p.button ? h("button", { class: "linklike", type: "button", text: p.button, onclick: p.onclick }) : whoButton(p)));
   }
 
   // Writes a note's parts into `el`, unless they are what it already shows.
   function paintNote(el, parts) {
-    paint(el, JSON.stringify(parts), () => parts.forEach((p) => el.append(typeof p === "string" ? p
-      : p.button ? h("button", { class: "linklike", type: "button", text: p.button, onclick: p.onclick }) : whoButton(p))));
+    paint(el, JSON.stringify(parts), () => el.append(...partsNodes(parts)));
   }
 
   function whoButton(p) {
-    const sd = els.sd;
-    const btn = h("button", { class: "people-count", type: "button", "aria-describedby": "people-list", text: p.label });
+    const btn = h("button", { class: "people-count", type: "button", text: p.label });
+    // A list with links is something to go into, the others only describe the count.
+    if (p.people.some((x) => x.url)) { btn.setAttribute("aria-expanded", "false"); btn.setAttribute("aria-controls", "people-list"); }
+    else btn.setAttribute("aria-describedby", "people-list");
     btn.people = p.people;
     btn.addEventListener("mouseenter", () => showWho(btn));
-    btn.addEventListener("mouseleave", () => { if (!btn.pinned && document.activeElement !== btn) hideWhoSoon(); });
+    btn.addEventListener("mouseleave", () => hideWhoSoon());
     btn.addEventListener("focus", () => showWho(btn));
-    btn.addEventListener("blur", () => { if (!btn.pinned) hideWho(); });
+    btn.addEventListener("blur", (ev) => { if (!btn.pinned && !peopleList().contains(ev.relatedTarget)) hideWho(); });
     // A click keeps the list open after the pointer leaves, for touch screens and browsers that
     // don't focus a clicked button. Clicking again closes it.
     btn.addEventListener("click", () => {
-      if (sd.tipFor === btn && btn.pinned) { hideWho(); return; }
+      if (POP.btn === btn && btn.pinned) { hideWho(); return; }
       showWho(btn);
       btn.pinned = true;
     });
     return btn;
   }
 
+  // One list for every count, made the first time one is shown.
+  function peopleList() {
+    if (POP.el) return POP.el;
+    const el = (POP.el = h("div", { class: "people-list", id: "people-list", hidden: true }));
+    // It stays open while the pointer is over it, so a long one can be scrolled and its links used.
+    el.addEventListener("mouseenter", () => clearTimeout(POP.timer));
+    el.addEventListener("mouseleave", () => hideWhoSoon());
+    el.addEventListener("focusout", (ev) => { if (!el.contains(ev.relatedTarget) && ev.relatedTarget !== POP.btn) hideWho(); });
+    document.addEventListener("scroll", (ev) => { if (POP.btn && !el.contains(ev.target)) hideWho(); }, true);
+    document.addEventListener("pointerdown", (ev) => { if (POP.btn && !POP.btn.contains(ev.target) && !el.contains(ev.target)) hideWho(); }, true);
+    window.addEventListener("resize", () => hideWho());
+    // Esc closes the list, and only the list. Caught before anything else sees the key.
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || !whoOpen()) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const back = el.contains(document.activeElement) ? POP.btn : null;
+      hideWho();
+      if (back) { POP.quiet = true; back.focus(); POP.quiet = false; }
+    }, true);
+    return el;
+  }
+
+  function whoOpen() {
+    return !!(POP.btn && POP.el.isConnected && !POP.el.hidden);
+  }
+
   function showWho(btn) {
-    const sd = els.sd;
-    clearTimeout(sd.tipTimer);
-    if (sd.tipFor !== btn) {
-      if (sd.tipFor) sd.tipFor.pinned = false;
-      sd.tipFor = btn;
-      const list = h("ul", {});
-      btn.people.forEach((p) => list.append(h("li", {}, p.name, p.tag ? h("span", { class: "people-tag", text: p.tag }) : null)));
-      clear(sd.tip).append(list);
+    if (POP.quiet) return;
+    const el = peopleList();
+    clearTimeout(POP.timer);
+    if (POP.btn !== btn) {
+      hideWho();
+      POP.btn = btn;
+      const links = btn.people.some((p) => p.url);
+      if (links) el.removeAttribute("role"); else el.setAttribute("role", "tooltip");
+      const list = h("ul", { class: "people-ul" });
+      btn.people.forEach((p) => list.append(h("li", {},
+        p.url ? h("a", { href: p.url, target: "_blank", rel: "noopener noreferrer", text: p.name }) : p.name,
+        p.tag ? h("span", { class: "people-tag", text: p.tag }) : null)));
+      clear(el).append(list);
     }
-    sd.tip.hidden = false;
+    // Right after the count, so Tab goes from the count into the list's links. It is drawn over
+    // the page, wherever it sits.
+    if (btn.nextSibling !== el) btn.after(el);
+    if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "true");
+    el.hidden = false;
     placeWho();
   }
 
   // Under the count, or above it when there is more room there. Kept inside the window; a list
   // taller than the room scrolls.
   function placeWho() {
-    const sd = els.sd;
-    const t = sd.tip;
-    const r = sd.tipFor.getBoundingClientRect();
+    const t = POP.el;
+    const r = POP.btn.getBoundingClientRect();
     t.style.maxHeight = "";
     t.style.left = t.style.top = "0px";
     const gap = 6, edge = 8;
@@ -2043,25 +2101,29 @@
   }
 
   function hideWho() {
-    const sd = els.sd;
-    clearTimeout(sd.tipTimer);
-    if (sd.tipFor) sd.tipFor.pinned = false;
-    sd.tipFor = null;
-    sd.tip.hidden = true;
+    clearTimeout(POP.timer);
+    const btn = POP.btn;
+    if (!btn) return;
+    btn.pinned = false;
+    if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
+    POP.btn = null;
+    POP.el.hidden = true;
   }
 
-  // Leaving the count for the list itself keeps it open.
+  // Leaving the count for the list itself keeps it open, and so does a click or the keyboard focus.
   function hideWhoSoon() {
-    clearTimeout(els.sd.tipTimer);
-    els.sd.tipTimer = setTimeout(() => hideWho(), 200);
+    const btn = POP.btn;
+    if (!btn || btn.pinned || document.activeElement === btn || POP.el.contains(document.activeElement)) return;
+    clearTimeout(POP.timer);
+    POP.timer = setTimeout(() => hideWho(), 200);
   }
 
-  // After the dialog changes: a list whose count is gone or hidden closes; one that stays moves with it.
+  // After a redraw: a list whose count is gone or hidden closes; one that stays moves with it.
   function syncWho() {
-    const btn = els.sd.tipFor;
+    const btn = POP.btn;
     if (!btn) return;
     if (!btn.isConnected || !btn.getClientRects().length) hideWho();
-    else placeWho();
+    else if (whoOpen()) placeWho();
   }
 
   // The note under the recipients for everyone who gets a message request.
@@ -2523,7 +2585,7 @@
   // The reply box's version: the conversation's one person (none in a group conversation) and its tags.
   function replySample(urn) {
     const conv = D.conversations[urn];
-    return { who: conv ? view(conv).displayName : "They", person: macroPerson({ urn }), fields: macroFields({ urn }) };
+    return { who: conv ? view(conv).shortName : "They", person: macroPerson({ urn }), fields: macroFields({ urn }) };
   }
 
   // What the macros in a reply need before it can go out. text: the reply, filled in. problem:
@@ -2619,10 +2681,16 @@
       mc.unclear.map((x) => [x.key, x.it.name, x.values]), mc.differ, mc.blank.map((x) => [x.it.name, x.ids]), mc.subjectErrors.map((t) => t.diag.message), Object.keys(ctx.fields)]);
     const show = mc.groupNames || mc.noPerson.length || mc.noTag.length || mc.unclear.length || mc.differ.length || mc.blank.length || mc.subjectErrors.length;
     sd.mxWarn.hidden = !show;
-    const remove = (its, what) => h("button", { class: "linklike", type: "button", onclick: () => { const gone = new Set(its); b.items = b.items.filter((x) => !gone.has(x)); renderSendDialog(); } },
-      its.length === 1 ? "Remove " + its[0].name : "Remove these " + its.length + " " + what);
-    const separate = () => h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead");
+    // The buttons act on the dialog's batch as it is when clicked, not on the one this was drawn for.
+    const remove = (its, what) => {
+      const keys = new Set(its.map(itemKey));
+      return h("button", { class: "linklike", type: "button", onclick: () => { const cb = S.batch; if (!cb) return; cb.items = cb.items.filter((x) => !keys.has(itemKey(x))); renderSendDialog(); } },
+        its.length === 1 ? "Remove " + its[0].name : "Remove these " + its.length + " " + what);
+    };
+    const separate = () => h("button", { class: "linklike", type: "button", onclick: () => { if (S.batch) { S.batch.mode = "separate"; renderSendDialog(); } } }, "Send separate messages instead");
     const example = exampleTag(ctx);
+    const people = (its) => who(its, plural(its.length, "person", "people"));
+    const say = (parts) => h("p", {}, partsNodes(parts));
     paint(sd.mxWarn, sig, (el) => {
       if (!show) return;
       const first = M.label(mc.used[0] || "firstName");
@@ -2631,32 +2699,35 @@
       }
       if (mc.noPerson.length) {
         const out = mc.noPerson;
-        el.append(h("p", { text: first + " needs one person's name, so it can't be filled in for " + (out.length === 1 ? "the group conversation " + out[0].name : "these group conversations: " + nameList(out.map((it) => it.name))) + ". Tag macros such as " + example + " work there." }),
+        el.append(say([first + " needs one person's name, so it can't be filled in for " + (out.length === 1 ? "the group conversation " : ""),
+          who(out, plural(out.length, "group conversation")), ". Tag macros such as " + example + " work there."]),
           remove(out, "conversations"));
       }
       for (const x of mc.noTag) {
         const one = x.items.length === 1;
         const fresh = x.items.filter((it) => !it.urn).length;
-        el.append(h("p", { text: "No " + tagWord(x.key, ctx) + " tag on " + nameList(x.items.map((it) => it.name)) + ", so " + tagLabel(x.key, ctx) + " can't be filled in. "
-          + (fresh === x.items.length ? (one ? "There is no conversation with them to tag yet. Take them out" : "There are no conversations with them to tag yet. Take them out") : "Tag " + (one ? "the conversation" : "their conversations") + ", or take " + (one ? "it" : "them") + " out") + "." }),
+        el.append(say(["No " + tagWord(x.key, ctx) + " tag on ", people(x.items), ", so " + tagLabel(x.key, ctx) + " can't be filled in. "
+          + (fresh === x.items.length ? (one ? "There is no conversation with them to tag yet. Take them out" : "There are no conversations with them to tag yet. Take them out") : "Tag " + (one ? "the conversation" : "their conversations") + ", or take " + (one ? "it" : "them") + " out") + "."]),
           remove(x.items, "from the list"));
       }
-      for (const x of mc.unclear) el.append(h("p", { text: x.it.name + " has more than one " + tagWord(x.key, ctx) + " tag (" + x.values.join(", ") + "). Keep one, so " + tagLabel(x.key, ctx) + " is clear." }));
+      // Two values for one tag: one line for each tag, the values of each person in the list.
+      groupBy(mc.unclear, (x) => x.key).forEach((xs, key) => {
+        if (xs.length === 1) el.append(h("p", { text: xs[0].it.name + " has more than one " + tagWord(key, ctx) + " tag (" + xs[0].values.join(", ") + "). Keep one, so " + tagLabel(key, ctx) + " is clear." }));
+        else el.append(say([who(xs.map((x) => ({ name: x.it.name, values: x.values })), xs.length + " people", (y) => y.values.join(", ")),
+          " have more than one " + tagWord(key, ctx) + " tag. Keep one each, so " + tagLabel(key, ctx) + " is clear."]));
+      });
       for (const x of mc.differ) {
-        el.append(h("p", { text: "The people in the group have different " + tagWord(x.key, ctx) + " tags (" + x.values.join(", ") + "), and everyone sees the same message. Give them the same one, or send separate messages." }), separate());
+        const tags = x.values.length <= 3 ? "different " + tagWord(x.key, ctx) + " tags (" + x.values.join(", ") + ")"
+          : who(x.values.map((v) => ({ name: v })), x.values.length + " different " + tagWord(x.key, ctx) + " tags");
+        el.append(say(["The people in the group have ", tags, ", and everyone sees the same message. Give them the same one, or send separate messages."]), separate());
       }
       for (const t of mc.subjectErrors) el.append(h("p", { text: "Subject: " + t.diag.message }));
-      if (mc.blank.length) {
-        const what = (x) => nameList(x.ids.map((id) => MACRO_WORD[id]));
-        if (mc.blank.length === 1) {
-          const x = mc.blank[0];
-          el.append(h("p", { text: "LinkedIn has no " + what(x) + " for " + x.it.name + ", so " + nameList(x.ids.map(M.label)) + " will be blank in their message." }));
-        } else {
-          const list = h("ul", {});
-          mc.blank.forEach((x) => list.append(h("li", {}, h("strong", { text: x.it.name }), " has no " + what(x) + " on LinkedIn")));
-          el.append(h("p", { text: "These macros will be blank for some people:" }), list);
-        }
-      }
+      // Missing names: one line for each set of missing names.
+      groupBy(mc.blank, (x) => x.ids.join(" ")).forEach((xs) => {
+        const ids = xs[0].ids;
+        el.append(say(["LinkedIn has no " + nameList(ids.map((id) => MACRO_WORD[id])) + " for ", people(xs.map((x) => x.it)),
+          ", so " + nameList(ids.map(M.label)) + " will be blank in " + (xs.length === 1 ? "their message." : "their messages.")]));
+      });
     });
   }
 
@@ -2700,16 +2771,19 @@
       sd.mode.hidden = n < 2;
       sd.modeInputs.separate.checked = b.mode !== "group";
       sd.modeInputs.group.checked = b.mode === "group";
-      const blocked = group ? b.items.map((it) => ({ it, m: SEND.groupMember(it, it.urn ? D.conversations[it.urn] : null) })).filter((x) => !x.m.ok) : [];
+      const blocked = group ? groupBlocked(b) : [];
       sd.groupWarn.hidden = !blocked.length;
+      // One line for each reason, so the warning is as long with 40 people as with 2.
       paint(sd.groupWarn, blocked.map((x) => x.it.name + x.m.reason).join("\u0001"), (el) => {
         if (!blocked.length) return;
         el.append(h("span", { text: (blocked.length === 1 ? "1 person can't" : blocked.length + " people can't") + " be in a group conversation:" }));
         const list = h("ul", {});
-        blocked.forEach((x) => list.append(h("li", {}, h("strong", { text: x.it.name }), " ", x.m.reason)));
+        groupBy(blocked, (x) => x.m.reason).forEach((xs, reason) => list.append(h("li", {},
+          xs.length === 1 ? h("strong", { text: xs[0].it.name }) : whoButton(who(xs.map((x) => x.it), plural(xs.length, "person", "people"))), " ", reason)));
+        // These act on the dialog's batch as it is when clicked, not on the one this was drawn for.
         el.append(list,
-          h("button", { class: "linklike", type: "button", onclick: () => { const out = new Set(blocked.map((x) => x.it)); b.items = b.items.filter((x) => !out.has(x)); renderSendDialog(); } }, blocked.length === 1 ? "Remove " + blocked[0].it.name : "Remove these " + blocked.length + " people"),
-          h("button", { class: "linklike", type: "button", onclick: () => { b.mode = "separate"; renderSendDialog(); } }, "Send separate messages instead"));
+          h("button", { class: "linklike", type: "button", onclick: () => { const cb = S.batch; if (!cb) return; const out = new Set(groupBlocked(cb).map((x) => x.it)); cb.items = cb.items.filter((x) => !out.has(x)); renderSendDialog(); } }, blocked.length === 1 ? "Remove " + blocked[0].it.name : "Remove these " + blocked.length + " people"),
+          h("button", { class: "linklike", type: "button", onclick: () => { if (S.batch) { S.batch.mode = "separate"; renderSendDialog(); } } }, "Send separate messages instead"));
       });
       const files = b.files;
       sd.howNote.hidden = n < 2;
@@ -2732,7 +2806,6 @@
       const removePaid = () => { const cb = S.batch; if (!cb) return; cb.items = cb.items.filter((x) => !(x.isInmail && !x.free)); cb.error = ""; renderSendDialog(); };
       paintNote(sd.credits, short ? ["You have " + plural(b.credits, "InMail credit") + " left, and InMail to ", who(paid, plural(paid.length, "person", "people")), " needs " + need + ". ",
         { button: paid.length === 1 ? "Remove " + paid[0].name : "Remove these " + paid.length + " people", onclick: removePaid }] : []);
-      syncWho();
       sd.subjectHead.hidden = sd.subjectMx.field.hidden = !ins.length;
       sd.credits.hidden = sd.credits.hidden || group;
       sd.subjectHead.textContent = ins.length === n ? "Subject" : "InMail subject";
@@ -2747,11 +2820,17 @@
           h("button", { class: "linklike", type: "button", onclick: () => { b.items = b.items.slice(0, cap); renderSendDialog(); } }, "Keep the first " + cap));
       }
       sd.leftOut.hidden = !b.left.length;
-      paint(sd.leftOut, b.left.map((x) => x.name + x.reason).join("\u0001"), (el) => {
+      // One line for each reason. Several people with the same reason are a count, whose list
+      // links each name to LinkedIn.
+      paint(sd.leftOut, b.left.map((x) => x.name + x.reason + x.url).join("\u0001"), (el) => {
         el.append(h("span", { class: "left-head", text: "Left out" }));
         const list = h("ul", {});
-        b.left.forEach((x) => list.append(h("li", {}, h("strong", { text: x.name }), " ", x.reason, x.url ? " " : null,
-          x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", text: "Open in LinkedIn" }) : null)));
+        groupBy(b.left, (x) => x.reason).forEach((xs, reason) => {
+          const x = xs[0];
+          list.append(xs.length === 1
+            ? h("li", {}, h("strong", { text: x.name }), " ", reason, x.url ? " " : null, x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", text: "Open in LinkedIn" }) : null)
+            : h("li", {}, whoButton(who(xs, plural(xs.length, "person", "people"), null, (y) => y.url)), " ", reason));
+        });
         el.append(list);
       });
       // Macros: names filled in per person. The longest message anyone gets counts for the limit.
@@ -2770,6 +2849,7 @@
       sd.go.hidden = false;
       sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : group ? "Start group conversation" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
       sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || !!S.busy || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0 || mc.blocked;
+      syncWho();
       return;
     }
     // sending or done
@@ -2818,6 +2898,11 @@
     }
   }
 
+  // Who can't be in a new group conversation, and why.
+  function groupBlocked(b) {
+    return b.items.map((it) => ({ it, m: SEND.groupMember(it, it.urn ? D.conversations[it.urn] : null) })).filter((x) => !x.m.ok);
+  }
+
   // How many entries the dialog can send at once. A new group conversation can't have more
   // people than LinkedIn allows, even when a batch takes more.
   function batchCap(b) {
@@ -2844,7 +2929,7 @@
       });
       if (urns.length < 2) { b.error = "A group conversation needs two or more different people."; renderSendDialog(); return; }
       b.recipients = b.items;
-      b.items = SEND.createItems([{ group: true, recipientUrns: urns, people, covers: b.items.map((it) => it.urn), name: "Group with " + nameList(people.map((p) => p.name)) }], L.newOriginToken);
+      b.items = SEND.createItems([{ group: true, recipientUrns: urns, people, covers: b.items.map((it) => it.urn), name: "Group with " + fewNames(people.map((p) => p.name)) }], L.newOriginToken);
     }
     b.running = true;
     b.stop = false;
