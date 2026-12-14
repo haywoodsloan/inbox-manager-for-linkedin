@@ -36,7 +36,7 @@ Do not change the add-on ID or `update_url` in `manifest.json`: Firefox uses the
 
 1. Sign in to LinkedIn in Firefox and keep one LinkedIn tab open. The extension reaches LinkedIn through that tab, with the session you are already signed in to. It never sees your password. If no tab is open, it offers to open one.
 2. Select the toolbar button (teal braces) to open the Inbox Manager in its own tab.
-3. Select **Sync**. The first sync reads Focused, Other, Archived and Message requests (change this under **More**).
+3. The Inbox Manager syncs by itself each time it opens, and keeps up with new messages while it stays open (see below). **Sync** syncs at any other time. The first sync reads Focused, Other, Archived and Message requests (change this under **More**).
 
 Message previews come with the sync. A full thread loads when you open a conversation, or all at once with **More → Download message text** (one thread every 1.5 seconds, for the conversations that match the filter). If LinkedIn cannot return one thread, the download goes on with the rest and says how many it skipped; run it again to retry them.
 
@@ -46,6 +46,14 @@ Message previews come with the sync. A full thread loads when you open a convers
 - Each sync also reads the connections you made since the previous one, so the **To** box can suggest them. The first sync reads all of them (40 per request, about a second apart).
 - **More → Full resync** reads every conversation, and your whole list of connections, again. Use it now and then to pick up older conversations you archived or deleted on LinkedIn, and to drop people you are no longer connected with.
 - Tags and notes are never removed by a sync.
+
+### Keeping up while it is open
+
+- **When it opens**, the Inbox Manager syncs new activity. If no LinkedIn tab answers then, the status bar says so, and the sync starts as soon as one does. Turn this off under **More → Sync when this page opens** (the very first sync always runs).
+- **While it stays open**, it looks for new messages every minute: one request each for the newest conversations in Focused, Other and Message requests (the ones of those you sync). Messages you receive, and ones you send from LinkedIn itself or your phone, show up by themselves; so do conversations you read on LinkedIn. An open conversation shows its new messages too, and what you are typing stays put. When there are more changes than those newest conversations show, it syncs. The status bar says **Checked just now** after each look.
+- In a background tab it looks at most every 5 minutes, and right away when you come back to the tab. Change how often (every 1, 2, 5 or 15 minutes, or never) under **More → New messages**.
+- A reply to an archived conversation moves it back to your inbox on LinkedIn, so the look finds it there. Conversations you archive or delete on LinkedIn, and changes to older ones, still need a sync.
+- Nothing starts by itself while a sync, a download, archiving, deleting or a batch of messages is running, and a look gives way to any of them. If a sync that started by itself fails, it is tried again after 2 minutes, then 4, 8, up to 30. After LinkedIn limits requests, nothing starts by itself for an hour.
 
 ## Encryption
 
@@ -226,7 +234,7 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 ## If something stops working
 
 - **"LinkedIn updated its inbox…"**: LinkedIn changes the internal version numbers of its messaging requests from time to time. The extension looks up the current ones by itself. If it cannot, open `linkedin.com/messaging` in a tab, wait for it to load, then try again.
-- **"LinkedIn is limiting requests"**: wait an hour. Full resyncs of large inboxes are the most likely cause.
+- **"LinkedIn is limiting requests"**: wait an hour. Full resyncs of large inboxes are the most likely cause. Nothing syncs or looks for new messages by itself in that hour; to make fewer requests afterwards, choose a longer time under **More → New messages**.
 - **Signed out**: sign in to LinkedIn in Firefox, then try again.
 - **"LinkedIn is signed in as…"**: the LinkedIn tab uses a different account than the conversations stored here. Sign in to the original account, or select **Switch to …** to start over with the new one (tags and notes are kept).
 - **Containers**: if you use Firefox containers, keep the LinkedIn tab that is signed in open. The extension uses a signed-in LinkedIn tab when it finds one.
@@ -252,9 +260,10 @@ bridge.js          Content script on linkedin.com; relays API requests with your
                    uploading a file that a message carries, archiving or unarchiving conversations,
                    and deleting a conversation.
 app/               The Inbox Manager page
-  app.js           Interface: list, details, reply box, send dialog, sync
+  app.js           Interface: list, details, reply box, send dialog, sync, automatic syncs and looks
   lib/linkedin.js  LinkedIn messaging client and data clean-up
   lib/send.js      Batch sending: order, pause, stop, results
+  lib/live.js      Keeping up while the page is open: what a look at the newest conversations found
   lib/query.js     Filter language: tokenizer, parser, matching (message filters too), suggestions
   lib/macros.js    Macros in messages ({firstName}, {tag:event}, ...): tokenizer, filling in, suggestions
   lib/store.js     Local storage; encrypts every value it writes

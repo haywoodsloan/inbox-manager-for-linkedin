@@ -237,7 +237,10 @@
   li.archive = (id) => { const c = find(id); if (c.cat !== "ARCHIVE") c.inboxCat = c.cat; c.cat = "ARCHIVE"; };
   li.remove = (id) => { li.convs = li.convs.filter((c) => c.id !== id); };
   li.markRead = (id) => { find(id).unread = 0; };
-  li.incoming = (id, text) => { const c = find(id); c.messages.push(msg(c, false, text, Date.now())); c.unread = 1; };
+  // As on LinkedIn, a reply moves an archived conversation back to the inbox.
+  li.incoming = (id, text) => { const c = find(id); c.messages.push(msg(c, false, text, Date.now())); c.unread = 1; if (c.cat === "ARCHIVE") c.cat = c.inboxCat || "PRIMARY_INBOX"; };
+  // A message you sent from LinkedIn itself (the website or the phone app).
+  li.outgoing = (id, text) => { const c = find(id); c.messages.push(msg(c, true, text, Date.now())); c.unread = 0; };
   li.rotateIds = () => { li.ids = { conv: "messengerConversations." + "1f".repeat(16), msgs: "messengerMessages." + "2e".repeat(16) }; };
   li.switchAccount = () => {
     li.me = { urn: "urn:li:fsd_profile:OTHER9", first: "Jordan", last: "Blake" };
@@ -504,7 +507,7 @@
   const store = {};
   const storageListeners = [];
   const fake = (window.__fake = {
-    tabs: [{ id: 7, url: "https://www.linkedin.com/messaging/", status: "complete", active: false, windowId: 1 }],
+    tabs: params.has("notab") ? [] : [{ id: 7, url: "https://www.linkedin.com/messaging/", status: "complete", active: false, windowId: 1 }],
     otherApp: params.has("other"),
     bridgeListeners: [],
     store,
@@ -531,6 +534,8 @@
     store.conversations = conversations;
     store.me = { urn: li.me.urn, first: li.me.first, last: li.me.last, publicId: "sloan" };
     store.sync = { lastSyncAt: NOW - 60000, folders: {} };
+    // These conversations are not on the fake LinkedIn, so a sync would remove them: none when the page opens.
+    store.prefs = { syncOnOpen: false };
   }
 
   // Encryption (src/app/lib/vault.js). By default the stored data is encrypted with no passphrase

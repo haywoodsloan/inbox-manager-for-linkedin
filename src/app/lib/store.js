@@ -11,6 +11,8 @@
     sort: "activity-desc",
     syncFolders: ["focused", "other", "archived", "requests"],
     query: "",
+    syncOnOpen: true,   // sync each time the Inbox Manager opens
+    checkMinutes: 1,    // look for new messages this often while it stays open (0 = never; see live.js)
   };
 
   function blank() {

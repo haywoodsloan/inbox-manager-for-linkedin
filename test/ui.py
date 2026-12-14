@@ -54,7 +54,9 @@ def save_coverage(pg):
 def run(pw):
     b = pw.chromium.launch(executable_path=CHROMIUM)
 
-    def page(params="", gap=400, wait_sync=True, w=1440, h=900, locked=False):
+    # live=False stops the page's timer, so nothing is synced or looked at by itself while a
+    # scenario counts requests. The "live" scenario runs those steps itself.
+    def page(params="", gap=400, wait_sync=True, w=1440, h=900, locked=False, live=False):
         ctx = b.new_context(viewport={"width": w, "height": h})
         pg = ctx.new_page()
         pg.errs = []
@@ -69,6 +71,7 @@ def run(pw):
         if wait_sync:
             pg.wait_for_function(SYNCED, timeout=60000)
         pg.evaluate("g => { LIM.send.GAP_MS = g; }", gap)
+        if not live: pg.evaluate("LIM.app._auto && LIM.app._auto.stop()")
         return pg
 
     def done(pg):
@@ -2046,6 +2049,139 @@ def run(pw):
         done(pg)
 
     # ------------------------------------------------------------------ encryption
+    # ------------------------------------------------------------------ keeping up while the page stays open
+    def live():
+        pg = page()
+        total = rows(pg)
+        st = lambda cid: pg.evaluate("id => { const c = LIM.app._data.conversations[__li.urnOf(id)]; return c ? [c.folder, c.unread, c.last && c.last.text] : null; }", cid)
+        reads = lambda: pg.evaluate("__li.log.filter(e => /graphql/.test(e.path) && /messengerConversations/.test(e.path)).map(e => decodeURIComponent(e.path))")
+        right = lambda: pg.inner_text(".st-right")
+        def look():
+            pg.evaluate("__li.log.length = 0")
+            pg.evaluate("LIM.app._auto.check()"); time.sleep(0.2); idle(pg)
+        def tick(): pg.evaluate("LIM.app._auto.tick()"); time.sleep(0.2); idle(pg)
+        def since_sync(ms): pg.evaluate("ms => { LIM.app._data.sync.lastSyncAt = Date.now() - ms; Object.assign(LIM.app._auto.state, {lastCheck: 0, checkedAt: 0}); }", ms)
+
+        look()
+        log = reads()
+        check("live: a look reads the newest page of Focused, Other and Message requests, once each", len(log) == 3 and all(any("category:" + c in l for l in log) for c in ["PRIMARY_INBOX", "SECONDARY_INBOX", "MESSAGE_REQUEST_PENDING"]) and not any("nextCursor" in l for l in log), log)
+        check("live: nothing new changes nothing, and the status bar says when it looked", rows(pg) == total and right() == "Checked just now", right())
+
+        # a message arrives, and one is sent from the phone
+        pg.evaluate("(() => { __li.incoming('2-T12', 'Are you free Friday?'); __li.outgoing('2-T15', 'Sent from my phone'); })()")
+        look()
+        top = pg.inner_text("tr.row >> nth=0")
+        check("live: a new message shows on top, unread, waiting on you", st("2-T12")[1] == 1 and "Are you free Friday?" in top and "Waiting on you" in top and len(reads()) == 3, [top, st("2-T12")])
+        second = pg.inner_text("tr.row >> nth=1")
+        check("live: a message sent from LinkedIn itself shows too, waiting on them", "Sent from my phone" in second and "Waiting on them" in second, second)
+        check("live: kept in storage", stored(pg, "S.conversations[arg].last.text", conv_urn("2-T12")) == "Are you free Friday?")
+
+        # read on LinkedIn
+        pg.evaluate("__li.markRead('2-T12')"); look()
+        check("live: read on LinkedIn, no longer unread here", st("2-T12")[1] == 0, st("2-T12"))
+
+        # the open conversation shows the new message, and what you are typing stays
+        setq(pg, 'name:"Grace Kim" -is:group'); pg.locator("tr.row").first.click(); time.sleep(0.6)
+        active = pg.evaluate("LIM.app._state.active")
+        n0 = pg.locator(".msgs .msg").count()
+        pg.click(".composer .composer-input"); pg.keyboard.type("Half a reply")
+        pg.evaluate("__li.incoming('2-T6', 'One more thing: the deadline moved')"); look(); time.sleep(0.5)
+        check("live: a reply to an archived conversation brings it back to the inbox here too", st("2-T6")[0] == "focused", st("2-T6"))
+        check("live: the open conversation shows the new message", active == conv_urn("2-T6") and pg.locator(".msgs .msg").count() == n0 + 1 and "deadline moved" in pg.inner_text(".msgs .msg >> nth=-1"), [active, n0, pg.locator(".msgs .msg").count()])
+        check("live: what you are typing stays, with the cursor in the box", pg.input_value(".composer .composer-input") == "Half a reply" and pg.evaluate("document.activeElement === document.querySelector('.composer .composer-input')"), pg.input_value(".composer .composer-input"))
+        pg.fill(".composer .composer-input", ""); pg.locator(".composer .composer-input").dispatch_event("input")
+        pg.keyboard.press("Escape"); setq(pg, ""); pg.evaluate("(() => { LIM.app._state.active = null; })()")
+
+        # more new conversations than one page shows: a sync reads the rest
+        pg.evaluate("(() => { __li.convs.filter(c => c.cat === 'PRIMARY_INBOX').slice(0, 22).forEach((c, i) => __li.incoming(c.id, 'Batch ' + i)); })()")
+        look()
+        log = reads()
+        batch = pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => c.last && /^Batch /.test(c.last.text)).length")
+        check("live: more changes than one page: a sync reads them all", batch == 22 and any("nextCursor" in l for l in log) and right() == "Synced just now", [batch, len(log), right()])
+
+        # the timer: when a look is due
+        since_sync(30000); pg.evaluate("__li.log.length = 0"); tick()
+        check("live: no look before a minute has passed", len(reads()) == 0, reads())
+        since_sync(61000); tick()
+        check("live: a look once a minute has passed", len(reads()) == 3, reads())
+        pg.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
+        since_sync(2 * 60000); pg.evaluate("__li.log.length = 0"); tick()
+        hidden_early = len(reads())
+        since_sync(5 * 60000 + 1000); tick()
+        check("live: in a background tab, at most every 5 minutes", hidden_early == 0 and len(reads()) == 3, [hidden_early, len(reads())])
+        pg.evaluate("delete document.hidden")
+        # the More menu
+        pg.click(".menu > summary"); time.sleep(0.2)
+        menu = pg.inner_text(".menu-panel")
+        check("live: More has the automatic settings, on by default", "Sync when this page opens" in menu and pg.is_checked(".menu-check:has-text('Sync when this page opens') input") and pg.input_value("select[aria-label='Look for new messages']") == "1", menu[-400:])
+        pg.screenshot(path=OUT + "/40-auto-menu.png")
+        pg.select_option("select[aria-label='Look for new messages']", "0"); time.sleep(0.3)
+        pg.click(".menu > summary"); time.sleep(0.1)
+        since_sync(20 * 60000); pg.evaluate("__li.log.length = 0"); tick()
+        check("live: Never stops the looks, and is kept", len(reads()) == 0 and stored(pg, "S.prefs.checkMinutes") == 0, [len(reads())])
+        pg.evaluate("(() => { LIM.app._data.prefs.checkMinutes = 1; })()")
+
+        # LinkedIn tab closed: said quietly in the status bar; a sync runs once a tab answers again
+        pg.evaluate("__fake.saved = __fake.tabs.splice(0)"); since_sync(61000); tick()
+        check("live: no LinkedIn tab: the status bar says so, no message box", banner(pg) == "" and "No LinkedIn tab is open" in pg.inner_text(".status"), [banner(pg), pg.inner_text(".status")])
+        pg.evaluate("(() => { __fake.tabs.push(...__fake.saved); __li.incoming('2-T20', 'While the tab was closed'); LIM.app._auto.state.lastPing = 0; __li.log.length = 0; })()")
+        tick(); pg.wait_for_function(SYNCED, timeout=30000)
+        check("live: once a tab answers, a sync catches up", st("2-T20")[2] == "While the tab was closed" and "Connected to LinkedIn" in pg.inner_text(".status") and banner(pg) == "", [st("2-T20"), pg.inner_text(".status")])
+
+        # LinkedIn limits requests: said once, then nothing automatic for an hour
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {status: 429} : null; })()")
+        look()
+        check("live: a rate limit during a look is explained", "limiting requests" in banner(pg), banner(pg))
+        pg.evaluate("__li.hook = null"); pg.click(".banner [aria-label=Dismiss]")
+        since_sync(10 * 60000); pg.evaluate("__li.log.length = 0"); tick()
+        check("live: and nothing automatic happens for a while after it", len(reads()) == 0 and pg.evaluate("LIM.app._auto.state.retryAt") > pg.evaluate("Date.now() + 3000000"), reads())
+        sync_now(pg)
+        check("live: a sync you start still runs, and ends the pause", banner(pg) == "" and pg.evaluate("LIM.app._auto.state.retryAt") == 0)
+
+        # another problem during a look: a sync says what it is, and is tried again later
+        pg.evaluate("(() => { __li.hook = e => /graphql/.test(e.path) ? {status: 500} : null; })()")
+        look()
+        check("live: another problem during a look is explained by a sync", "returned an error (500)" in banner(pg), banner(pg))
+        retry_at = pg.evaluate("LIM.app._auto.state.retryAt - Date.now()")
+        pg.evaluate("__li.hook = null; __li.log.length = 0"); tick()
+        check("live: the failed sync waits before trying again", 60000 < retry_at <= 120000 and len(reads()) == 0, [retry_at, len(reads())])
+        pg.evaluate("LIM.app._auto.state.retryAt = 0"); tick(); pg.wait_for_function(SYNCED, timeout=30000)
+        check("live: then syncs by itself and clears the message", banner(pg) == "" and pg.evaluate("LIM.app._auto.state.fails") == 0 and not pg.evaluate("LIM.app._auto.state.resync"), banner(pg))
+
+        # a note such as Undo stays when a sync starts by itself
+        setq(pg, 'name:"Ana Ruiz" -is:group'); pg.locator("tr.row").first.click(); time.sleep(0.6)
+        pg.click(".d-archive"); idle(pg)
+        note = banner(pg)
+        pg.evaluate("(() => { __li.convs.filter(c => c.cat === 'PRIMARY_INBOX').slice(0, 22).forEach((c, i) => __li.incoming(c.id, 'Again ' + i)); })()")
+        look()
+        check("live: Undo stays when a sync starts by itself", "Archived" in note and "Undo" in banner(pg), [note, banner(pg)])
+        setq(pg, "")
+        check("no console errors (live)", not pg.errs, pg.errs[:5])
+        done(pg)
+
+        # syncs when the page opens, and not when that is turned off
+        pg = page("?persist", live=True)
+        # (and a stored value that can't be decrypted, whose warning must stay through that sync)
+        pg.evaluate("(() => { __fake.store.notes = 'lim1:' + btoa('x'.repeat(48)); sessionStorage.setItem('__fake_store', JSON.stringify(__fake.store)); })()")
+        pg.reload(); pg.wait_for_function("window.LIM && LIM.app && document.querySelector('.status')", timeout=20000)
+        pg.wait_for_function("__li.log.some(e => /graphql/.test(e.path))", timeout=20000); idle(pg)
+        check("live: opening the page again syncs", rows(pg) == total and right() == "Synced just now", [rows(pg), right()])
+        check("live: a warning about stored data stays through that sync", "could not be decrypted" in banner(pg), banner(pg))
+        pg.click(".menu > summary"); time.sleep(0.1); pg.click(".menu-check:has-text('Sync when this page opens') input"); time.sleep(0.3)
+        pg.reload(); pg.wait_for_function("window.LIM && LIM.app && document.querySelector('.status')", timeout=20000); time.sleep(1.5)
+        check("live: with that turned off, opening the page reads nothing", pg.evaluate("__li.log.filter(e => /graphql/.test(e.path)).length") == 0 and rows(pg) == total and "Connected" in pg.inner_text(".status"), pg.evaluate("__li.log.map(e => e.path.slice(0, 60))"))
+        done(pg)
+
+        # no LinkedIn tab when the page opens: syncs once one answers
+        pg = page("?notab", wait_sync=False)
+        time.sleep(0.5)
+        check("live: no LinkedIn tab at the start: said quietly", "No LinkedIn tab is open" in pg.inner_text(".status") and banner(pg) == "", [pg.inner_text(".status"), banner(pg)])
+        pg.evaluate("(() => { __fake.tabs.push({id: 7, url: 'https://www.linkedin.com/messaging/', status: 'complete', active: false, windowId: 1}); LIM.app._auto.state.lastPing = 0; })()")
+        pg.evaluate("LIM.app._auto.tick()"); pg.wait_for_function(SYNCED, timeout=30000)
+        check("live: the first sync runs once a LinkedIn tab answers", rows(pg) == total, rows(pg))
+        check("no console errors (live, no tab)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     def encryption():
         LOCKED = ".lock-card"
         OPEN = "document.querySelector('.status') && !document.querySelector('.lock-card')"
@@ -2073,7 +2209,7 @@ def run(pw):
         check("enc: later changes are encrypted too", "secret plan" not in raw(pg) and stored(pg, "S.notes[arg]", u) == "the secret plan")
         device_key = vault(pg, "key")
         pg.click(".menu > summary"); time.sleep(0.15)
-        check("enc: the menu offers a passphrase", menu_items(pg) == ["Set a passphrase"] and pg.locator(".menu-select-input").count() == 0, menu_items(pg))
+        check("enc: the menu offers a passphrase", menu_items(pg) == ["Set a passphrase"] and pg.locator(".menu-enc .menu-select-input").count() == 0, menu_items(pg))
         pg.screenshot(path=OUT + "/40-enc-menu.png")
         pg.keyboard.press("Escape"); pg.click(".list-body", position={"x": 5, "y": 5})
 
@@ -2098,7 +2234,7 @@ def run(pw):
         check("enc: the old stored key no longer opens anything", pg.evaluate("async ([k, n]) => { const c = await LIM.vault.cipher(LIM.vault.fromB64(k)); try { await c.decrypt('notes', n); return false; } catch (e) { return true; } }", [device_key, pg.evaluate("__fake.store.notes")]))
         check("enc: the key is kept in memory only (session storage)", pg.evaluate("!!__fake.session.vaultKey && !JSON.stringify(__fake.store).includes(__fake.session.vaultKey)"))
         pg.click(".menu > summary"); time.sleep(0.15)
-        check("enc: the menu now offers locking and changes", menu_items(pg) == ["Lock now", "Change passphrase", "Turn off passphrase"] and pg.input_value(".menu-select-input") == "30", menu_items(pg))
+        check("enc: the menu now offers locking and changes", menu_items(pg) == ["Lock now", "Change passphrase", "Turn off passphrase"] and pg.input_value(".menu-enc .menu-select-input") == "30", menu_items(pg))
         pg.keyboard.press("Escape"); pg.click(".list-body", position={"x": 5, "y": 5})
 
         # Reopened in the same Firefox session: no passphrase needed.
@@ -2127,7 +2263,7 @@ def run(pw):
 
         # Auto-lock
         pg.click(".menu > summary"); time.sleep(0.15)
-        pg.select_option(".menu-select-input", "5"); time.sleep(0.3)
+        pg.select_option(".menu-enc .menu-select-input", "5"); time.sleep(0.3)
         check("enc: the lock time can be chosen", vault(pg, "lockAfterMin") == 5 and "after 5 minutes unused" in banner(pg), banner(pg))
         pg.keyboard.press("Escape"); pg.click(".list-body", position={"x": 5, "y": 5}); time.sleep(0.1)
         pg.evaluate("LIM.app._lock._idle(6 * 60000)")
@@ -2181,7 +2317,7 @@ def run(pw):
         done(pg)
 
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("encryption", encryption)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

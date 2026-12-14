@@ -4,8 +4,8 @@ const vm = require("vm");
 const fs = require("fs");
 const BASE = require("path").join(__dirname, "..", "src") + "/";
 global.window = {};
-for (const f of ["query", "macros", "linkedin", "send", "store"]) require(BASE + "app/lib/" + f + ".js");
-const { query: Q, macros: M, linkedin: L, send: SEND, store: STORE } = window.LIM;
+for (const f of ["query", "macros", "linkedin", "send", "store", "live"]) require(BASE + "app/lib/" + f + ".js");
+const { query: Q, macros: M, linkedin: L, send: SEND, store: STORE, live: LIVE } = window.LIM;
 window.hashwasm = require(BASE + "app/lib/vendor/argon2.umd.min.js");
 require(BASE + "app/lib/vault.js");
 require(BASE + "writer.js");
@@ -786,6 +786,78 @@ t("store: connections are kept; a bad connections sync record is dropped", async
   assert.deepStrictEqual([Object.keys(d.connections), d.sync.connections], [["urn:li:fsd_profile:A1"], undefined]);
   const d2 = await STORE.createStore(STORE.memoryArea({ connections: ["x"], sync: { lastSyncAt: 5, folders: {}, connections: { lastSyncAt: 4, count: 1 } } })).load();
   assert.deepStrictEqual([d2.connections, d2.sync.connections], [{}, { lastSyncAt: 4, count: 1 }]);
+});
+
+t("store: automatic sync settings default to on, every minute", async () => {
+  const d = await STORE.createStore(STORE.memoryArea({})).load();
+  assert.deepStrictEqual([d.prefs.syncOnOpen, d.prefs.checkMinutes], [true, 1]);
+  const d2 = await STORE.createStore(STORE.memoryArea({ prefs: { syncOnOpen: false, checkMinutes: 0 } })).load();
+  assert.deepStrictEqual([d2.prefs.syncOnOpen, d2.prefs.checkMinutes], [false, 0]);
+});
+
+// ---------------------------------------------------------------- keeping up while the page is open (live.js)
+const liveConv = (id, at, o) => Object.assign({ urn: "urn:li:msg_conversation:(" + ME + "," + id + ")", lastActivityAt: at, unread: 0, read: true, categories: ["INBOX", "PRIMARY_INBOX"], folder: "focused", last: { urn: "m-" + id + "-" + at, text: "hi" }, participants: [{ name: "Ana", photo: "https://media.licdn.com/a?e=1" }] }, o || {});
+const byUrn = (list) => Object.fromEntries(list.map((c) => [c.urn, c]));
+
+t("live: how often to look, and the account a conversation belongs to", () => {
+  assert.deepStrictEqual([LIVE.checkMinutes({}), LIVE.checkMinutes({ checkMinutes: 5 }), LIVE.checkMinutes({ checkMinutes: 0 }), LIVE.checkMinutes({ checkMinutes: 3 }), LIVE.checkMinutes({ checkMinutes: "1" }), LIVE.checkMinutes(null)], [1, 5, 0, 1, 1, 1]);
+  assert.deepStrictEqual([LIVE.checkGap({ checkMinutes: 1 }, false), LIVE.checkGap({ checkMinutes: 1 }, true), LIVE.checkGap({ checkMinutes: 15 }, true), LIVE.checkGap({ checkMinutes: 0 }, false)], [60000, 300000, 900000, 0]);
+  assert.strictEqual(LIVE.mailboxOf(CONV), ME);
+  assert.deepStrictEqual([LIVE.mailboxOf("urn:li:msg_conversation:2-abc"), LIVE.mailboxOf(null), LIVE.mailboxOf(5)], [null, null, null]);
+  assert.ok(LIVE.CHECK_FOLDERS.every((f) => L.FOLDER_BY_ID[f]) && !LIVE.CHECK_FOLDERS.includes("archived") && !LIVE.CHECK_FOLDERS.includes("spam"));
+});
+
+t("live: a look keeps new and changed conversations, and knows when a page is not enough", () => {
+  const now = 10 * 86400000;
+  const a = liveConv("A", now - 1000), b = liveConv("B", now - 2000), c = liveConv("C", now - 3000);
+  const stored = byUrn([a, b, c]);
+  // Nothing new: the page reaches known conversations, so it is complete even with more pages.
+  let r = LIVE.compare(stored, [liveConv("A", now - 1000), liveConv("B", now - 2000)], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.length, r.complete, r.foreign], [0, true, false]);
+  // A picture link that changed is not a change.
+  r = LIVE.compare(stored, [liveConv("A", now - 1000, { participants: [{ name: "Ana", photo: "https://media.licdn.com/a?e=2" }] })], { hasMore: true, me: ME, now });
+  assert.strictEqual(r.changed.length, 0);
+  // A new message, a new conversation, and one read on LinkedIn.
+  const a2 = liveConv("A", now - 10, { unread: 1, read: false });
+  const d = liveConv("D", now - 20);
+  const b2 = liveConv("B", now - 2000, { unread: 0, read: true });
+  stored[b.urn] = Object.assign({}, b, { unread: 1, read: false });
+  r = LIVE.compare(stored, [a2, d, b2, liveConv("C", now - 3000)], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.map((x) => x.urn), r.complete], [[a2.urn, d.urn, b2.urn], true]);
+  // Every conversation on the page is new or newer, and LinkedIn has more: a sync reads the rest.
+  r = LIVE.compare(stored, [a2, d], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.length, r.complete], [2, false]);
+  // ... unless that was the whole folder.
+  assert.strictEqual(LIVE.compare(stored, [a2, d], { hasMore: false, me: ME, now }).complete, true);
+  assert.strictEqual(LIVE.compare(stored, [], { hasMore: false, me: ME, now }).complete, true);
+  // Moved to another folder on LinkedIn.
+  r = LIVE.compare(stored, [liveConv("C", now - 3000, { categories: ["ARCHIVE"], folder: "archived" })], { hasMore: true, me: ME, now });
+  assert.strictEqual(r.changed.length, 1);
+});
+
+t("live: a conversation archived here moments ago is left alone until LinkedIn's list shows it", () => {
+  const now = 10 * 86400000;
+  const archivedHere = liveConv("A", now - 5000, { categories: ["ARCHIVE"], folder: "archived", local: now - 60000, archivedFrom: "focused" });
+  const stored = byUrn([archivedHere]);
+  const lagging = liveConv("A", now - 5000);
+  let r = LIVE.compare(stored, [lagging], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.length, r.complete], [0, true]);
+  // Ten minutes on, LinkedIn's word counts again.
+  r = LIVE.compare(stored, [lagging], { hasMore: true, me: ME, now: now + LIVE.LOCAL_GRACE_MS });
+  assert.strictEqual(r.changed.length, 1);
+  // A new message counts at once: LinkedIn moves a conversation with a reply back to the inbox.
+  r = LIVE.compare(stored, [liveConv("A", now - 100)], { hasMore: true, me: ME, now });
+  assert.strictEqual(r.changed.length, 1);
+});
+
+t("live: conversations of another account are never kept", () => {
+  const now = 10 * 86400000;
+  const other = liveConv("X", now - 10, { urn: "urn:li:msg_conversation:(urn:li:fsd_profile:OTHER9,2-X)" });
+  const mine = liveConv("Y", now - 20);
+  const r = LIVE.compare({}, [other, mine, null, {}], { hasMore: false, me: ME, now });
+  assert.deepStrictEqual([r.foreign, r.changed.map((x) => x.urn)], [true, [mine.urn]]);
+  // Without a known account nothing is foreign.
+  assert.strictEqual(LIVE.compare({}, [other], {}).foreign, false);
 });
 
 // ---------------------------------------------------------------- archiving and deleting conversations

@@ -7,6 +7,7 @@
   const L = LIM.linkedin;
   const SEND = LIM.send;
   const M = LIM.macros;
+  const LIVE = LIM.live;
   const env = LIM.env;
 
   const store = LIM.store.createStore(env.storageArea, {
@@ -40,6 +41,10 @@
   // Problems that affect every change: archiving or deleting stops instead of repeating them.
   const STOPS_CHANGING = STOPS_READING.concat(["unconfirmed", "http", "no-me"]);
   const DELETE_GAP_MS = 1000;                // pause between two deletes (one request each)
+  const AUTO_TICK_MS = 15000;                // how often the page asks itself whether a look at LinkedIn is due
+  const CHECK_GAP_MS = 700;                  // pause between the folders of one look
+  const PING_MS = 30000;                     // how often to look for a LinkedIn tab while none answers
+  const RATE_PAUSE_MS = 3600000;             // after LinkedIn limits requests, nothing automatic for an hour
   const ACCEPT = Object.keys(L.FILE_TYPES).map((e) => "." + e).join(",");
 
   const FOLDER_LABEL = Object.fromEntries(L.FOLDERS.map((f) => [f.id, f.label]));
@@ -84,6 +89,18 @@
     batch: null,
     connectionsError: "", // why the last sync could not read your connections
     lastListRender: 0,
+  };
+  // Syncs and looks for new messages that nobody clicked for (see "keeping up" below).
+  const AUTO = {
+    timer: null,
+    running: false,   // a look is under way
+    lastCheck: 0,     // when the last look started
+    checkedAt: 0,     // when the last look finished without a problem
+    resync: false,    // sync as soon as LinkedIn can be reached
+    retryAt: 0,       // nothing automatic before this time
+    fails: 0,         // automatic syncs that failed in a row
+    lastPing: 0,
+    stopped: false,   // tests: no timer
   };
 
   const els = {};
@@ -417,6 +434,24 @@
       });
       panel.append(h("label", { class: "menu-check" }, cb, f.label));
     }
+    // Keeping up with LinkedIn without pressing Sync.
+    const onOpen = h("input", { type: "checkbox", checked: D.prefs.syncOnOpen !== false });
+    onOpen.addEventListener("change", () => { D.prefs.syncOnOpen = onOpen.checked; store.save("prefs"); });
+    const every = h("select", { class: "menu-select-input", "aria-label": "Look for new messages" },
+      LIVE.CHECK_CHOICES.map((c) => h("option", { value: String(c.min) }, c.label)));
+    every.value = String(LIVE.checkMinutes(D.prefs));
+    every.addEventListener("change", () => {
+      D.prefs.checkMinutes = Number(every.value);
+      store.save("prefs");
+      renderStatus();
+      autoTick();
+    });
+    panel.append(
+      h("div", { class: "menu-sep" }),
+      h("div", { class: "menu-head", text: "Automatic" }),
+      h("label", { class: "menu-check" }, onOpen, "Sync when this page opens"),
+      h("label", { class: "menu-select" }, h("span", { text: "New messages" }), every),
+      h("p", { class: "menu-desc menu-note", text: "Looks at the newest conversations in Focused, Other and Message requests while this page is open, and syncs when there is more. In a background tab, at most every " + LIVE.HIDDEN_MIN + " minutes." }));
     els.encMenu = h("div", { class: "menu-enc" });
     els.encItem = item;
     panel.append(els.encMenu);
@@ -2646,6 +2681,8 @@
     renderStatus();
   }
 
+  // Looks for a LinkedIn tab, without asking LinkedIn anything. When one answers and a sync is
+  // waiting for it (the one when the page opens, or one that could not reach LinkedIn), it starts.
   async function checkConnection() {
     try {
       const link = await env.connect();
@@ -2653,15 +2690,21 @@
       if (!link.pong.signedIn || link.pong.looksSignedIn === false) return setConn("signed-out", "Signed out of LinkedIn");
       setConn("ok", "Connected to LinkedIn" + (D.me && D.me.first ? " as " + fullName(D.me) : ""));
     } catch (e) {
-      setConn("no-tab", "No LinkedIn tab is open");
+      return setConn("no-tab", "No LinkedIn tab is open");
     }
+    if (AUTO.resync) autoSync();
   }
 
-  async function sync(mode) {
+  // opts.auto: nobody clicked for this sync. If it fails it is tried again later, waiting longer
+  // each time.
+  async function sync(mode, opts) {
     if (S.busy) return;
+    const auto = !!(opts && opts.auto);
     S.busy = "sync";
     S.stopRequested = false;
-    hideError();
+    // A sync that started by itself leaves a note (such as Undo after archiving) and a problem
+    // with storage in place; a problem with LinkedIn is shown again if it is still there.
+    if (!auto || (S.error && S.error.code !== "storage")) hideError();
     renderStatus();
     if (S.batch) renderSendDialog();
     const seen = new Set();
@@ -2707,8 +2750,21 @@
       if (!S.stopRequested) await syncConnections(mode);
       await resolveUnknownStatus();
       await store.flush();
+      AUTO.resync = false;
+      AUTO.fails = 0;
+      AUTO.retryAt = 0;
     } catch (e) {
       showError(e);
+      // Once LinkedIn can be reached again, sync then. A sync that started by itself waits longer
+      // after each failure (2 minutes, 4, 8, up to 30), so a problem is not repeated every minute.
+      if (auto || ["no-tab", "signed-out", "network"].includes(e.code)) AUTO.resync = true;
+      // With no LinkedIn tab, the sync starts again as soon as one answers.
+      if (auto && e.code !== "no-tab") {
+        AUTO.fails++;
+        AUTO.retryAt = Date.now() + (e.code === "rate-limited" ? RATE_PAUSE_MS : Math.min(30, 2 ** AUTO.fails) * 60000);
+      } else if (e.code === "rate-limited") {
+        AUTO.retryAt = Date.now() + RATE_PAUSE_MS;
+      }
     } finally {
       S.busy = null;
       S.progress = "";
@@ -2802,6 +2858,106 @@
       renderStatus();
       try { await loadThread(todo[i].urn, { quiet: true }); } catch (e) { if (STOPS_READING.includes(e.code)) throw e; }
       await sleep(1200);
+    }
+  }
+
+  // ---------- keeping up with LinkedIn while the page is open ----------
+  //
+  // The page syncs when it opens (unless turned off under More), and as soon as LinkedIn can be
+  // reached if it couldn't be then. While it stays open it looks at the newest page of Focused,
+  // Other and Message requests every minute (or as chosen under More), keeps what changed there,
+  // and syncs when a page is not enough. A look never runs next to a sync, a download, archiving,
+  // deleting or a batch of messages, and gives way to any of them that starts.
+
+  const otherWork = () => !!S.busy || !!(S.batch && S.batch.running);
+
+  // Starts a sync nobody clicked for, unless something else is running or an earlier one failed
+  // moments ago (then it is tried again later).
+  function autoSync() {
+    AUTO.resync = true;
+    if (otherWork() || Date.now() < AUTO.retryAt) return false;
+    AUTO.resync = false;
+    sync("new", { auto: true });
+    return true;
+  }
+
+  // Runs every few seconds: is a sync or a look due?
+  async function autoTick() {
+    if (AUTO.running || otherWork()) return;
+    const now = Date.now();
+    const gap = LIVE.checkGap(D.prefs, document.hidden);
+    if (S.conn.state !== "ok") {
+      // Only worth asking the tabs when something is waiting for LinkedIn.
+      if (!AUTO.resync && !gap) return;
+      if (now - AUTO.lastPing < (document.hidden ? LIVE.HIDDEN_MIN * 60000 : PING_MS)) return;
+      AUTO.lastPing = now;
+      AUTO.running = true;
+      try { await checkConnection(); } finally { AUTO.running = false; }
+      return;
+    }
+    if (AUTO.resync) { autoSync(); return; }
+    if (!gap || !D.sync.lastSyncAt || now < AUTO.retryAt) return;
+    if (now - Math.max(AUTO.lastCheck, D.sync.lastSyncAt) < gap) return;
+    await checkForNew();
+  }
+
+  // Looks at the newest conversations of the folders where new messages land, one request per
+  // folder, and keeps the ones that changed. Syncs instead when that page may not show every change.
+  async function checkForNew() {
+    if (AUTO.running || otherWork()) return;
+    AUTO.running = true;
+    AUTO.lastCheck = Date.now();
+    try {
+      await ensureReady();
+      const folders = (D.prefs.syncFolders || []).filter((id) => LIVE.CHECK_FOLDERS.includes(id));
+      // A folder that was never synced is read from start to finish first.
+      if (folders.some((id) => !(D.sync.folders[id] && D.sync.folders[id].lastSyncAt))) { autoSync(); return; }
+      const changed = new Map();
+      let more = false;
+      for (let i = 0; i < folders.length; i++) {
+        if (i) await sleep(CHECK_GAP_MS);
+        if (otherWork()) return;
+        const page = await client.listConversationsPage(folders[i]);
+        // Whatever started meanwhile reads LinkedIn itself; this look leaves everything to it.
+        if (otherWork()) return;
+        const res = LIVE.compare(D.conversations, page.conversations, { hasMore: !!page.nextCursor && page.received > 0, me: D.me && D.me.urn });
+        // Another account's conversations: a sync checks who is signed in before anything is kept.
+        if (res.foreign) { autoSync(); return; }
+        for (const c of res.changed) changed.set(c.urn, c);
+        if (!res.complete) more = true;
+      }
+      AUTO.checkedAt = Date.now();
+      if (changed.size) {
+        for (const c of changed.values()) { D.conversations[c.urn] = c; invalidate(c.urn); }
+        store.save("conversations");
+        refresh({ keepFocus: true });
+      }
+      if (more) { autoSync(); return; }
+      renderStatus();
+      await freshenThreads(Array.from(changed.values()));
+    } catch (e) {
+      if (e.code === "no-tab") { setConn("no-tab", "No LinkedIn tab is open"); AUTO.resync = true; }
+      else if (e.code === "signed-out") { setConn("signed-out", "Signed out of LinkedIn"); AUTO.resync = true; }
+      else if (e.code === "rate-limited") { AUTO.retryAt = Date.now() + RATE_PAUSE_MS; showError(e); }
+      // A short network problem: the next look tries again. Anything else: a sync says what is wrong.
+      else if (e.code !== "network") autoSync();
+    } finally {
+      AUTO.running = false;
+    }
+  }
+
+  // After a look: the open conversation shows its new messages, and a conversation whose newest
+  // message is a LinkedIn notice shows who wrote last.
+  async function freshenThreads(changed) {
+    const active = S.active && changed.find((c) => c.urn === S.active);
+    const notices = changed.filter((c) => c !== active && c.last && c.last.system && (!D.threads[c.urn] || D.threads[c.urn].fetchedAt < c.lastActivityAt)).slice(0, 5);
+    const todo = (active ? [active] : []).concat(notices);
+    for (let i = 0; i < todo.length; i++) {
+      if (i) await sleep(1200);
+      if (otherWork()) return;
+      const t = D.threads[todo[i].urn];
+      if (t && t.fetchedAt >= todo[i].lastActivityAt) continue;
+      try { await loadThread(todo[i].urn, { quiet: true }); } catch (e) { if (STOPS_READING.includes(e.code)) return; }
     }
   }
 
@@ -2921,9 +3077,16 @@
         renderStatus();
       } }, "Stop"));
     }
-    const rel = D.sync.lastSyncAt ? relTime(D.sync.lastSyncAt) : "";
-    const last = D.sync.lastSyncAt ? (rel === "now" ? "Synced just now" : /^\d+m$/.test(rel) ? "Synced " + rel + " ago" : "Synced " + rel) : "Not synced yet";
-    els.status.append(conn, prog, h("span", { class: "st-right", title: D.sync.lastSyncAt ? fullTime(D.sync.lastSyncAt) : "" }, last));
+    // The last sync, or the last look for new messages when that came after it.
+    const checked = AUTO.checkedAt > D.sync.lastSyncAt;
+    const at = checked ? AUTO.checkedAt : D.sync.lastSyncAt;
+    const rel = at ? relTime(at) : "";
+    const verb = checked ? "Checked" : "Synced";
+    const last = at ? (rel === "now" ? verb + " just now" : /^\d+m$/.test(rel) ? verb + " " + rel + " ago" : verb + " " + rel) : "Not synced yet";
+    const every = LIVE.checkMinutes(D.prefs);
+    const tip = !D.sync.lastSyncAt ? "" : "Last sync: " + fullTime(D.sync.lastSyncAt) + (checked ? ". Last looked for new messages: " + fullTime(AUTO.checkedAt) : "") +
+      (every ? ". Looks for new messages " + (every === 1 ? "every minute" : "every " + every + " minutes") + " while this page is open." : ".");
+    els.status.append(conn, prog, h("span", { class: "st-right", title: tip }, last));
     els.syncBtn.disabled = !!S.busy;
   }
 
@@ -3019,7 +3182,8 @@
     if (env.onStorageChanged) env.onStorageChanged((changes) => { if (changes.queryIds) { D.queryIds = changes.queryIds.newValue || {}; client.setQueryIds(D.queryIds); } });
     // Write anything still waiting to be saved when the tab closes.
     window.addEventListener("pagehide", () => { store.flush(); });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) store.flush(); });
+    // Coming back to the tab looks for new messages right away when a look is due.
+    document.addEventListener("visibilitychange", () => { if (document.hidden) store.flush(); else autoTick(); });
     window.addEventListener("beforeunload", (ev) => { if (S.batch && S.batch.running) { ev.preventDefault(); ev.returnValue = ""; } });
     // Keeps "5m" and "Synced 5m ago" current.
     setInterval(() => {
@@ -3037,9 +3201,15 @@
     if (store.unreadable.length) {
       showError(new L.LinkedInError("storage", "Some stored data could not be decrypted and was left out: " + store.unreadable.join(", ") + "."));
     }
+    // Syncs when the page opens (the first time always), as soon as a LinkedIn tab answers.
+    AUTO.resync = D.prefs.syncOnOpen !== false || !D.sync.lastSyncAt;
     await checkConnection();
-    if (!D.sync.lastSyncAt && S.conn.state === "ok") sync("new");
+    if (!AUTO.stopped) AUTO.timer = setInterval(autoTick, AUTO_TICK_MS);
   }
 
-  LIM.app = { start, sync, loadThread, _state: S, _data: D, _client: client, _store: store, _lock: lock };
+  LIM.app = {
+    start, sync, loadThread, _state: S, _data: D, _client: client, _store: store, _lock: lock,
+    // Tests: run a step now, or stop the timer so nothing happens by itself.
+    _auto: { state: AUTO, tick: autoTick, check: checkForNew, stop: () => { AUTO.stopped = true; clearInterval(AUTO.timer); AUTO.timer = null; } },
+  };
 })(window.LIM = window.LIM || {});
