@@ -1,5 +1,8 @@
 // The filter language used by the search bar, e.g.  folder:other from:them -tag:done "budget review"
 // Tokenizing keeps character positions so the search bar can color each part and point at errors.
+// Parts next to each other all have to match (and). "or" between parts lets either side match, and
+// parentheses group parts: folder:focused (is:unread or tag:vip). Parts next to each other group
+// before "or" does, so  a b or c  means  (a and b) or c.
 // The message filters (message: and last:, with mine: or theirs: for who wrote it, as in
 // last:theirs:"next week") look at message text only. A conversation whose messages are not all
 // downloaded can leave them undecided: see compile().
@@ -115,7 +118,12 @@
     return null;
   }
 
-  // Splits the query into tokens with positions. Token types: ws, term, phrase, filter.
+  // The words that join parts: and, or (any case). Quote them to look for the word itself.
+  const OPS = { and: "and", or: "or" };
+
+  // Splits the query into tokens with positions. Token types: ws, term, phrase, filter, op (and,
+  // or), open and close (parentheses). "(" opens a group at the start of a part (-( excludes the
+  // group); ")" outside quotes always closes one, so  is:unread)  is a filter and a ")".
   function tokenize(q) {
     const tokens = [];
     let i = 0;
@@ -126,8 +134,18 @@
         tokens.push({ type: "ws", start, end: i, raw: q.slice(start, i) });
         continue;
       }
+      if (q[i] === ")") {
+        tokens.push({ type: "close", start, end: i + 1, raw: ")", neg: false });
+        i++;
+        continue;
+      }
       let neg = false;
-      if (q[i] === "-" && i + 1 < q.length && !/\s/.test(q[i + 1])) { neg = true; i++; }
+      if (q[i] === "-" && i + 1 < q.length && !/[\s)]/.test(q[i + 1])) { neg = true; i++; }
+      if (q[i] === "(") {
+        tokens.push({ type: "open", start, end: i + 1, raw: q.slice(start, i + 1), neg });
+        i++;
+        continue;
+      }
       if (q[i] === '"') {
         const close = q.indexOf('"', i + 1);
         const end = close < 0 ? q.length : close + 1;
@@ -137,7 +155,7 @@
       }
       // a word, possibly key:value or key:"quoted value"
       let j = i;
-      while (j < q.length && !/\s/.test(q[j]) && q[j] !== ":" && q[j] !== '"') j++;
+      while (j < q.length && !/\s/.test(q[j]) && q[j] !== ":" && q[j] !== '"' && q[j] !== ")") j++;
       if (q[j] === ":" && j > i && /^[a-zA-Z]+$/.test(q.slice(i, j))) {
         const key = q.slice(i, j).toLowerCase();
         const keyStart = i, keyEnd = j;
@@ -161,15 +179,17 @@
           unterminated = close < 0;
           k = close < 0 ? q.length : close + 1;
         } else {
-          while (k < q.length && !/\s/.test(q[k])) k++;
+          while (k < q.length && !/\s/.test(q[k]) && q[k] !== ")") k++;
           value = q.slice(valueStart, k);
         }
         tokens.push({ type: "filter", start, end: k, raw: q.slice(start, k), neg, key, keyStart, keyEnd, sub, subStart, subEnd, value, valueStart, valueEnd: k, unterminated });
         i = k;
         continue;
       }
-      while (j < q.length && !/\s/.test(q[j])) j++;
-      tokens.push({ type: "term", start, end: j, raw: q.slice(start, j), neg, value: q.slice(neg ? start + 1 : start, j) });
+      while (j < q.length && !/\s/.test(q[j]) && q[j] !== ")") j++;
+      const word = q.slice(neg ? start + 1 : start, j);
+      if (!neg && has(OPS, word.toLowerCase())) tokens.push({ type: "op", start, end: j, raw: word, neg: false, value: OPS[word.toLowerCase()] });
+      else tokens.push({ type: "term", start, end: j, raw: q.slice(start, j), neg, value: word });
       i = j;
     }
     return tokens;
@@ -180,15 +200,17 @@
     const tokens = tokenize(q || "");
     const knownTags = (ctx && ctx.tags) || [];
     const clauses = [];
+    // Each part that tests something keeps its clause on its token, for buildTree().
+    const add = (t, c) => { clauses.push(c); t.clause = c; };
     for (const t of tokens) {
-      if (t.type === "ws") continue;
+      if (t.type === "ws" || t.type === "op" || t.type === "open" || t.type === "close") continue;
       if (t.type === "phrase") {
         if (t.unterminated) t.diag = { level: "error", message: "Add a closing quote to finish this phrase." };
-        if (t.value) clauses.push({ kind: "text", value: t.value, neg: t.neg, token: t });
+        if (t.value) add(t, { kind: "text", value: t.value, neg: t.neg, token: t });
         continue;
       }
       if (t.type === "term") {
-        if (t.value && t.value !== "-") clauses.push({ kind: "text", value: t.value, neg: t.neg, token: t });
+        if (t.value && t.value !== "-") add(t, { kind: "text", value: t.value, neg: t.neg, token: t });
         continue;
       }
       // filter
@@ -211,7 +233,7 @@
       if (spec.values === "date") {
         const ts = parseDate(v, ctx && ctx.now);
         if (ts == null) { t.diag = { level: "error", message: "Use a date like 7d, 2w, 3m, 1y, today or 2026-12-01." }; continue; }
-        clauses.push({ kind: "filter", key: t.key, value: v, ts, neg: t.neg, token: t });
+        add(t, { kind: "filter", key: t.key, value: v, ts, neg: t.neg, token: t });
         continue;
       }
       if (spec.values && typeof spec.values === "object") {
@@ -222,7 +244,7 @@
           t.diag = { level: "error", message: t.key + ": takes " + opts.join(", ") + "." + (guess ? " Did you mean " + t.key + ":" + guess + "?" : "") };
           continue;
         }
-        clauses.push({ kind: "filter", key: t.key, value: lv, neg: t.neg, token: t });
+        add(t, { kind: "filter", key: t.key, value: lv, neg: t.neg, token: t });
         continue;
       }
       if (spec.msg) {
@@ -232,15 +254,75 @@
         if (spec.msg.latest && /^\d+[dwmy]$/.test(lv)) t.diag = { level: "warning", message: "Looks for the text \"" + v + "\" in messages. To filter by date, use since:" + lv + "." };
         // message:mine with no text: probably on the way to message:mine:text.
         if (!t.sub && t.value === t.raw.slice(t.valueStart - t.start) && has(spec.scopes, lv)) t.diag = { level: "warning", message: "Looks for the text \"" + v + "\". For " + spec.scopes[lv].replace(/^Text in /, "") + ", add a colon and the text: " + t.key + ":" + lv + ":\"…\"" };
-        clauses.push({ kind: "filter", key: t.key, scope: t.sub, value: v, neg: t.neg, token: t });
+        add(t, { kind: "filter", key: t.key, scope: t.sub, value: v, neg: t.neg, token: t });
         continue;
       }
       if (t.key === "tag" && knownTags.length && !knownTags.some((x) => norm(x) === norm(v))) {
         t.diag = { level: "warning", message: "No conversation has the tag \"" + v + "\" yet." };
       }
-      clauses.push({ kind: "filter", key: t.key, value: v, neg: t.neg, token: t });
+      add(t, { kind: "filter", key: t.key, value: v, neg: t.neg, token: t });
     }
-    return { tokens, clauses, errors: tokens.filter((t) => t.diag && t.diag.level === "error") };
+    const tree = buildTree(tokens);
+    return { tokens, clauses, tree, errors: tokens.filter((t) => t.diag && t.diag.level === "error") };
+  }
+
+  // Puts the parts together, following and, or and parentheses. A node is { clause },
+  // { op: "and" | "or", parts: [nodes] } or { op: "not", part }; null tests nothing. A part with
+  // an error drops out, as before. An "and" or "or" with nothing on one side, a group with
+  // nothing in it, and a parenthesis without its partner get an error on that token; the rest
+  // still filters (a group left open closes at the end).
+  function buildTree(tokens) {
+    const OPEN = "Add a closing ) to finish this group.";
+    const frame = (tok) => ({ tok, branches: [[]], last: "start", opTok: null });
+    const stack = [frame(null)];
+    const top = () => stack[stack.length - 1];
+    // An and or or with nothing after it, at the end of a group or of the whole filter.
+    const dangling = (f) => {
+      if (f.last === "op" && !f.opTok.diag) f.opTok.diag = { level: "error", message: "Add a filter after " + f.opTok.value + ", or remove it." };
+    };
+    const finish = (f) => {
+      const ands = f.branches.filter((b) => b.length).map((b) => (b.length === 1 ? b[0] : { op: "and", parts: b }));
+      const node = !ands.length ? null : ands.length === 1 ? ands[0] : { op: "or", parts: ands };
+      return node && f.tok && f.tok.neg ? { op: "not", part: node } : node;
+    };
+    for (const t of tokens) {
+      if (t.type === "ws") continue;
+      const f = top();
+      if (t.type === "op") {
+        if (f.last === "start") t.diag = { level: "error", message: "Put a filter before " + t.value + ", or remove it." };
+        else if (f.last === "op") t.diag = { level: "error", message: "Put a filter between " + f.opTok.value + " and " + t.value + ", or remove one." };
+        else if (t.value === "or") f.branches.push([]);
+        if (f.last !== "op") { f.last = "op"; f.opTok = t; }
+        continue;
+      }
+      if (t.type === "open") { stack.push(frame(t)); continue; }
+      if (t.type === "close") {
+        if (stack.length === 1) { t.diag = { level: "error", message: "There is no ( for this ) to close. To look for \")\", put it in quotes." }; continue; }
+        stack.pop();
+        dangling(f);
+        if (f.last === "start" && !f.tok.diag) f.tok.diag = { level: "error", message: "Put a filter between ( and ), or remove them." };
+        const node = finish(f);
+        const parent = top();
+        if (node) parent.branches[parent.branches.length - 1].push(node);
+        parent.last = "part";
+        continue;
+      }
+      // filter, term or phrase. One with an error still counts as a part here, so the and or or
+      // next to it is not blamed as well.
+      if (t.clause) f.branches[f.branches.length - 1].push({ clause: t.clause });
+      f.last = "part";
+    }
+    while (stack.length > 1) {
+      const f = stack.pop();
+      dangling(f);
+      if (!f.tok.diag) f.tok.diag = { level: "error", message: OPEN };
+      const node = finish(f);
+      const parent = top();
+      if (node) parent.branches[parent.branches.length - 1].push(node);
+      parent.last = "part";
+    }
+    dangling(stack[0]);
+    return finish(stack[0]);
   }
 
   // What the message filters know about a conversation's messages, from its downloaded thread
@@ -288,10 +370,10 @@
   // { blob, names, status, tags, hasNote, hasThread, degree, msg } (msg: messageView()).
   // predicate.check(conv) tells more: true (matches), false (doesn't) or null (can't tell yet,
   // because a message filter needs messages that are not downloaded). Each part is true, false or
-  // null; -part turns true and false around and leaves null; the whole is false if any part is
-  // false, else null if any is null.
+  // null; -part turns true and false around and leaves null. Parts joined by and: false if any is
+  // false, else null if any is null. Joined by or: true if any is true, else null if any is null.
   function compile(parsed, view) {
-    const tests = parsed.clauses.map((c) => {
+    const leaf = (c) => {
       let fn;
       const spec = c.kind === "filter" ? keySpec(c.key) : null;
       if (c.kind === "text") {
@@ -338,32 +420,55 @@
         }
       }
       const part = spec && spec.msg ? fn : (conv) => !!fn(conv);
-      return c.neg ? (conv) => { const r = part(conv); return r === null ? null : !r; } : part;
-    });
-    const check = (conv) => {
+      return c.neg ? not(part) : part;
+    };
+    const not = (f) => (conv) => { const r = f(conv); return r === null ? null : !r; };
+    // and stops at the first false, or at the first true.
+    const join = (fs, stop) => (conv) => {
       let open = false;
-      for (const t of tests) {
-        const r = t(conv);
-        if (r === false) return false;
+      for (const f of fs) {
+        const r = f(conv);
+        if (r === stop) return stop;
         if (r === null) open = true;
       }
-      return open ? null : true;
+      return open ? null : !stop;
     };
+    const build = (node) => {
+      if (node.clause) return leaf(node.clause);
+      if (node.op === "not") return not(build(node.part));
+      return join(node.parts.map(build), node.op === "or");
+    };
+    // A parsed filter from before and and or: every clause has to match.
+    const tree = parsed.tree !== undefined ? parsed.tree : (parsed.clauses || []).length ? { op: "and", parts: parsed.clauses.map((clause) => ({ clause })) } : null;
+    const check = tree ? build(tree) : () => true;
     const pred = (conv) => check(conv) === true;
     pred.check = check;
     return pred;
   }
 
-  // Words to mark in the results: positive text terms, and the text message filters look for.
+  // Words to mark in the results: text terms and the text message filters look for, unless they
+  // are excluded (by - in front of them or of a group around them).
   function highlightTerms(parsed) {
-    return parsed.clauses.filter((c) => !c.neg && (c.kind === "text" || (c.kind === "filter" && keySpec(c.key) && keySpec(c.key).msg))).map((c) => c.value).filter(Boolean);
+    const out = [];
+    const isText = (c) => c.kind === "text" || (c.kind === "filter" && keySpec(c.key) && keySpec(c.key).msg);
+    const walk = (node, neg) => {
+      if (!node) return;
+      if (node.clause) { if (neg === !!node.clause.neg && isText(node.clause) && node.clause.value) out.push(node.clause.value); return; }
+      if (node.op === "not") return walk(node.part, !neg);
+      node.parts.forEach((p) => walk(p, neg));
+    };
+    if (parsed.tree !== undefined) walk(parsed.tree, false);
+    else (parsed.clauses || []).forEach((clause) => walk({ clause }, false));
+    return out;
   }
 
   // Autocomplete for the token under the caret.
   function suggest(q, caret, ctx) {
     const tokens = tokenize(q);
-    const tok = tokens.find((t) => t.type !== "ws" && caret >= t.start && caret <= t.end);
+    // Right after ( the filters are offered as on an empty spot.
+    const tok = tokens.find((t) => t.type !== "ws" && t.type !== "open" && t.type !== "close" && caret >= t.start && caret <= t.end);
     const tags = (ctx && ctx.tags) || [];
+    if (tok && tok.type === "op") return null;
     if (!tok) {
       return { from: caret, to: caret, items: Object.keys(KEYS).map((k) => ({ insert: k + ":", label: k + ":", detail: KEYS[k].help, keepOpen: true })) };
     }
@@ -404,9 +509,14 @@
   // Short description of the token under the caret, shown under the search bar.
   function describe(q, caret, ctx) {
     const parsed = parse(q, ctx);
-    const tok = parsed.tokens.find((t) => t.type !== "ws" && caret >= t.start && caret <= t.end);
+    const at = (t) => t.type !== "ws" && caret >= t.start && caret <= t.end;
+    // A part next to a parenthesis says what it is; the parenthesis speaks when it is alone.
+    const tok = parsed.tokens.find((t) => at(t) && t.type !== "open" && t.type !== "close") || parsed.tokens.find(at);
     if (!tok) return null;
     if (tok.diag) return { level: tok.diag.level, text: tok.diag.message };
+    if (tok.type === "op") return { level: "info", text: tok.value === "or" ? "Either side can match. Parts next to each other group first: a b or c means (a b) or c." : "Both sides have to match, as when parts are next to each other." };
+    if (tok.type === "open") return { level: "info", text: tok.neg ? "Excludes everything this group matches" : "Starts a group: what is inside counts as one part" };
+    if (tok.type === "close") return { level: "info", text: "Ends the group" };
     const not = tok.neg ? "Excludes: " : "";
     if (tok.type === "filter") {
       const spec = keySpec(tok.key);

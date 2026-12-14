@@ -2446,8 +2446,47 @@ def run(pw):
         check("no console errors (edit)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ and, or, parentheses
+    def andor():
+        pg = page()
+        # The conversations a filter should show, worked out here from what is stored.
+        want = lambda js: pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => " + js + ").map(c => c.urn).sort()")
+        got = lambda: sorted(filtered(pg))
+        unread = "(c.unread > 0 || c.read === false)"
+        setq(pg, "folder:focused is:unread")
+        w = want("c.folder === 'focused' && " + unread)
+        check("andor: filters next to each other all have to match", got() == w and 0 < len(w) < len(want(unread)), [len(got()), len(w)])
+        setq(pg, "folder:focused or is:unread")
+        w = want("c.folder === 'focused' || " + unread)
+        check("andor: or lets either side match", got() == w and len(w) > len(want("c.folder === 'focused'")), [len(got()), len(w)])
+        setq(pg, "folder:other (is:unread or is:group)")
+        w = want("c.folder === 'other' && (" + unread + " || c.group)")
+        check("andor: parentheses group parts", got() == w and len(w) > 0, [len(got()), len(w)])
+        setq(pg, "-(folder:focused or folder:archived) AND is:unread")
+        w = want("!(c.folder === 'focused' || c.folder === 'archived') && " + unread)
+        check("andor: -( ) excludes a group, and AND works in capitals", got() == w and len(w) > 0, [len(got()), len(w)])
+        hl = pg.evaluate("[...document.querySelectorAll('.q-hl .tk-op, .q-hl .tk-paren, .q-hl .tk-neg')].map(e => e.textContent)")
+        check("andor: the bar colors and, or and parentheses", hl == ["-", "(", "or", ")", "AND"], hl)
+        pg.fill(".q-input", ""); pg.keyboard.type("is:unread or"); time.sleep(0.4)
+        check("andor: an or with nothing after it is pointed out", "Add a filter after or" in pg.inner_text(".q-diag") and pg.evaluate("document.querySelector('.q-bar').classList.contains('has-error')"), pg.inner_text(".q-diag"))
+        check("andor: and the rest still filters", got() == want(unread), len(got()))
+        pg.keyboard.type(" is:group"); time.sleep(0.4)
+        check("andor: finishing it clears the error", not pg.evaluate("document.querySelector('.q-bar').classList.contains('has-error')"))
+        pg.screenshot(path=OUT + "/andor-bar.png")
+        # Shift-click on a saved filter adds it to a filter that uses or as one more part.
+        setq(pg, "is:group or is:unread")
+        pg.locator(".side-item", has_text="Focused").click(modifiers=["Shift"]); time.sleep(0.3)
+        q = pg.input_value(".q-input")
+        check("andor: Shift-click puts a filter with or in parentheses first", q == "(is:group or is:unread) folder:focused" and got() == want("c.folder === 'focused' && (c.group || " + unread + ")"), q)
+        pg.locator(".side-item", has_text="Unread").click(modifiers=["Shift"]); time.sleep(0.3)
+        q = pg.input_value(".q-input")
+        check("andor: and a filter without or as it is", q == "(is:group or is:unread) folder:focused is:unread", q)
+        pg.keyboard.press("?"); time.sleep(0.2)
+        check("andor: the help explains or and parentheses", "Put or between parts" in pg.inner_text("dialog.help[open]"))
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

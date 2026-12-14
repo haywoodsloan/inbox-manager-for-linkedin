@@ -493,6 +493,8 @@
         h("button", { class: "btn btn-quiet", type: "button", onclick: () => dlg.close(), "aria-label": "Close" }, icon("close"))),
       h("p", { text: "Combine words and filters. Every part has to match. Put - in front of any part to exclude it, and quotes around phrases." }),
       h("p", { class: "help-example" }, h("code", { text: 'folder:focused from:them since:30d -tag:done "budget"' })),
+      h("p", { class: "help-after", text: "Put or between parts when either one is enough, and parentheses around parts that belong together. and is the same as a space. Parts next to each other group before or does: a b or c means (a b) or c. To look for the word and or or itself, put it in quotes." }),
+      h("p", { class: "help-example" }, h("code", { text: "folder:focused (is:unread or tag:vip)  -(tag:done or tag:later)" })),
       h("table", {}, h("tbody", {}, rows)),
       h("p", { class: "help-after", text: "message: and last: look only at what people wrote: message text, InMail subjects and file names. Put mine: or theirs: before the text for who wrote it. In a group, theirs: means anyone but you. Until a conversation's messages are downloaded, only its latest message is known: the list says how many more might match and offers to download them." }),
       h("p", { class: "help-example" }, h("code", { text: 'from:them last:theirs:"?"  -last:mine:"following up"' })),
@@ -513,7 +515,7 @@
         "aria-current": active ? "true" : null,
         title: query ? "Filter: " + query + " (Shift-click adds it to the current filter)" : "Show everything",
         onclick: (ev) => {
-          if (ev.shiftKey && query) setQuery(((D.prefs.query || "").trim() + " " + query).trim());
+          if (ev.shiftKey && query) setQuery(addToQuery(D.prefs.query || "", query));
           else setQuery(query);
           document.body.classList.remove("side-open");
         },
@@ -533,6 +535,15 @@
     } else {
       els.side.append(h("p", { class: "side-empty", text: "Tag a conversation to group it here, for example everyone you check in with each week." }));
     }
+  }
+
+  // The current filter and one more part that also has to match. A filter that uses or goes in
+  // parentheses first, so  a or b  plus tag:x  is  (a or b) tag:x, not  a or (b tag:x).
+  function addToQuery(current, part) {
+    const q = current.trim();
+    if (!q) return part;
+    const tree = Q.parse(q, queryCtx()).tree;
+    return (tree && tree.op === "or" ? "(" + q + ")" : q) + " " + part;
   }
 
   // ---------- filter bar ----------
@@ -561,6 +572,10 @@
         wrap.append(h("span", { class: "tk-val", text: q.slice(t.valueStart, t.valueEnd) }));
       } else if (t.type === "phrase") {
         wrap.append(h("span", { class: "tk-phrase", text: q.slice(t.start + (t.neg ? 1 : 0), t.end) }));
+      } else if (t.type === "op") {
+        wrap.append(h("span", { class: "tk-op", text: t.raw }));
+      } else if (t.type === "open" || t.type === "close") {
+        wrap.append(h("span", { class: "tk-paren", text: t.type === "open" ? "(" : ")" }));
       } else {
         wrap.append(h("span", { class: "tk-term", text: q.slice(t.start + (t.neg ? 1 : 0), t.end) }));
       }

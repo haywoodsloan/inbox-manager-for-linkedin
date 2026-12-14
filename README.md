@@ -47,7 +47,7 @@ npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `msgsearch`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `live`, `encryption`, `edit`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `msgsearch`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `live`, `encryption`, `edit`, `andor`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
 
 ## Release
 

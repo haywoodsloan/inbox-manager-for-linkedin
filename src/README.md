@@ -91,8 +91,13 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 
 - Put `-` in front of any word or filter to exclude it: `-folder:archived`.
 - Use quotes for phrases: `"style guide"`.
-- Every part has to match. Unknown filters are underlined in red with a suggestion, and are ignored until fixed.
-- **Shift-click** a view, folder or tag in the sidebar to add it to the current filter instead of replacing it.
+- Every part has to match: `folder:focused is:unread` shows only unread conversations in Focused. Writing `and` between parts means the same.
+- Put `or` between parts when either one is enough: `tag:vip or from:them`.
+- Use parentheses to group parts: `folder:focused (is:unread or tag:vip)`. Put `-` in front of a group to exclude everything it matches: `-(tag:done or tag:later)`.
+- Parts next to each other group before `or` does, so `a b or c` means `(a b) or c`.
+- `and` and `or` work in any case. To search for the word itself, put it in quotes: `"or"`.
+- Unknown filters are underlined in red with a suggestion, and are ignored until fixed. So are an `and` or `or` with nothing on one side and a parenthesis without its partner; the rest of the filter still applies.
+- **Shift-click** a view, folder or tag in the sidebar to add it to the current filter instead of replacing it. A filter that uses `or` is put in parentheses first, so the new part applies to all of it.
 
 ### Searching message text
 

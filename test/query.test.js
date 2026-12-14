@@ -222,4 +222,96 @@ t("message filters are suggested, then mine: and theirs:", () => {
   assert.ok(Q.suggest("", 0, {}).items.length <= 16);
   for (const k of Object.keys(Q.KEYS)) assert.ok(Q.KEYS[k].values || Q.KEYS[k].example, k + " has an example for the help");
 });
+// ---- and, or and parentheses
+t("tokenize and, or and parentheses", () => {
+  const types = (q) => Q.tokenize(q).filter((x) => x.type !== "ws").map((x) => x.type + (x.neg ? "-" : "") + (x.type === "filter" ? ":" + x.value : ""));
+  assert.deepStrictEqual(types("folder:focused (is:unread or tag:vip)"), ["filter:focused", "open", "filter:unread", "op", "filter:vip", "close"]);
+  assert.deepStrictEqual(types("-(a OR b) And c"), ["open-", "term", "op", "term", "close", "op", "term"]);
+  // quoted, excluded or inside a word: text, not a join
+  assert.deepStrictEqual(types('"or" -and order android'), ["phrase", "term-", "term", "term"]);
+  assert.deepStrictEqual(types('tag:"(a) b" name:(x'), ['filter:(a) b', "filter:(x"]);
+  assert.deepStrictEqual(types("x)) -)"), ["term", "close", "close", "term", "close"]);
+});
+t("filters next to each other all have to match; or and groups widen", () => {
+  const convs = [
+    { urn: "a", folder: "focused", unread: 1, read: false },
+    { urn: "b", folder: "other", unread: 2, read: false },
+    { urn: "c", folder: "focused", unread: 0, read: true },
+    { urn: "d", folder: "other", unread: 0, read: true },
+  ];
+  const tags = { a: [], b: [], c: ["VIP"], d: ["vip"] };
+  const view = (c) => ({ blob: c.urn, names: "", status: "you", tags: tags[c.urn], hasNote: false, hasThread: false, degree: 1 });
+  const run = (q) => { const f = Q.compile(Q.parse(q), view); return convs.filter(f).map((c) => c.urn).join(","); };
+  assert.strictEqual(run("folder:focused is:unread"), "a");
+  assert.strictEqual(run("is:unread folder:focused"), "a");
+  assert.strictEqual(run("folder:focused and is:unread"), "a");
+  assert.strictEqual(run("folder:focused AND is:unread"), "a");
+  assert.strictEqual(run("folder:focused or is:unread"), "a,b,c");
+  assert.strictEqual(run("folder:focused is:unread or tag:vip"), "a,c,d"); // (focused and unread) or vip
+  assert.strictEqual(run("folder:focused (is:unread or tag:vip)"), "a,c");
+  assert.strictEqual(run("(folder:focused or tag:vip) -is:unread"), "c,d");
+  assert.strictEqual(run("-(folder:focused or is:unread)"), "d");
+  assert.strictEqual(run("-(-folder:other)"), "b,d");
+  assert.strictEqual(run("((is:unread))"), "a,b");
+  assert.strictEqual(run("is:unread or is:read"), "a,b,c,d");
+  assert.strictEqual(run("is:unread or a"), "a,b");
+});
+t("and, or and parentheses out of place", () => {
+  const errs = (q) => Q.parse(q).errors.map((t) => q.slice(t.start, t.end) + " " + t.diag.message);
+  assert.deepStrictEqual(errs("is:unread or"), ["or Add a filter after or, or remove it."]);
+  assert.deepStrictEqual(errs("and is:unread"), ["and Put a filter before and, or remove it."]);
+  assert.deepStrictEqual(errs("is:unread or and tag:x"), ["and Put a filter between or and and, or remove one."]);
+  assert.deepStrictEqual(errs("(is:unread"), ["( Add a closing ) to finish this group."]);
+  assert.deepStrictEqual(errs("is:unread)"), [') There is no ( for this ) to close. To look for ")", put it in quotes.']);
+  assert.deepStrictEqual(errs("a ()"), ["( Put a filter between ( and ), or remove them."]);
+  assert.deepStrictEqual(errs("(a or)"), ["or Add a filter after or, or remove it."]);
+  assert.deepStrictEqual(errs("(a or"), ["( Add a closing ) to finish this group.", "or Add a filter after or, or remove it."]);
+  // a part with its own error is still a part: only it is marked
+  assert.deepStrictEqual(errs("is:unred or tag:x"), ["is:unred is: takes unread, read, group, direct, inmail. Did you mean is:unread?"]);
+  assert.deepStrictEqual(errs('"or" (a) or -(b and c)'), []);
+  // the rest still filters, as it does around any part with an error
+  const convs = [{ urn: "a", unread: 1 }, { urn: "b", unread: 0 }];
+  const view = () => ({ blob: "", names: "", status: "you", tags: ["x"], hasNote: false, hasThread: false, degree: 1 });
+  const run = (q) => { const f = Q.compile(Q.parse(q), view); return convs.filter(f).map((c) => c.urn).join(","); };
+  assert.strictEqual(run("is:unread or"), "a");
+  assert.strictEqual(run("(is:unread"), "a");
+  assert.strictEqual(run("is:unread)"), "a");
+  assert.strictEqual(run("is:unred or is:unread"), "a");
+  assert.strictEqual(run("()"), "a,b");
+  assert.strictEqual(run("-()"), "a,b");
+});
+t("or with message filters that cannot decide yet", () => {
+  // Only the latest message (theirs) is known: whether you wrote "deck" is undecided.
+  const convs = [
+    { urn: "u", unread: 1, last: m("m1", false, "Thanks", 30) },
+    { urn: "r", unread: 0, last: m("m2", false, "Thanks", 30) },
+  ];
+  const view = (c) => ({ blob: "", names: "", status: "you", tags: [], hasNote: false, hasThread: false, degree: 1, msg: Q.messageView(c, null) });
+  const check = (q) => { const f = Q.compile(Q.parse(q), view); return convs.map((c) => f.check(c)); };
+  assert.deepStrictEqual(check("message:mine:deck"), [null, null]);
+  assert.deepStrictEqual(check("message:mine:deck or is:unread"), [true, null]);
+  assert.deepStrictEqual(check("message:mine:deck is:unread"), [null, false]);
+  assert.deepStrictEqual(check("-(message:mine:deck or is:unread)"), [false, null]);
+  assert.deepStrictEqual(check("last:thanks or message:mine:deck"), [true, true]);
+});
+t("and, or and groups: highlights, descriptions, suggestions", () => {
+  assert.deepStrictEqual(Q.highlightTerms(Q.parse("budget or -(lunch or last:x) -(-deck) is:unread")), ["budget", "deck"]);
+  // a parsed filter from before groups (clauses only) still compiles and highlights
+  const old = { clauses: Q.parse("hello -bye is:unread").clauses };
+  assert.deepStrictEqual(Q.highlightTerms(old), ["hello"]);
+  const f = Q.compile(old, () => ({ blob: "hello", tags: [] }));
+  assert.deepStrictEqual([f({ unread: 1 }), f({ unread: 0 })], [true, false]);
+  assert.match(Q.describe("a or b", 3).text, /^Either side can match/);
+  assert.match(Q.describe("a and b", 3).text, /^Both sides have to match/);
+  assert.match(Q.describe("(a)", 0).text, /^Starts a group/);
+  assert.match(Q.describe("-(a)", 1).text, /^Excludes everything this group matches/);
+  assert.match(Q.describe("(a)", 3).text, /^Ends the group/);
+  assert.match(Q.describe("(hello)", 1).text, /contains "hello"/); // the part, not the (
+  assert.match(Q.describe("(is:unread", 0).text, /Add a closing \)/);
+  assert.ok(Q.suggest("(", 1, {}).items.some((i) => i.insert === "folder:"));
+  assert.deepStrictEqual(Q.suggest("(fo", 3, {}).items.map((i) => [i.insert, Q.suggest("(fo", 3, {}).from]), [["folder:", 1]]);
+  assert.strictEqual(Q.suggest("is:unread)", 9, {}).to, 9); // the ) stays
+  assert.deepStrictEqual(Q.suggest("(is:un)", 6, {}).items.map((i) => i.insert), ["unread"]);
+  assert.strictEqual(Q.suggest("a or", 4, {}), null);
+});
 console.log("ok", n, "tests");
