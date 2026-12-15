@@ -560,6 +560,29 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 }
 .composer-input:focus-visible { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-wash); }
 .composer-input:read-only { color: var(--graphite); }
+/* The reply box sits at the foot of the conversation and grows upward, so it is resized from a
+   grip at its top right corner (replyGrip in app.js) instead of the browser's own at the bottom.
+   The text keeps clear of the grip; --mx-bar is the width of a scroll bar, if the box has one. */
+.composer .composer-input { resize: none; padding-right: 18px; }
+.reply-grip {
+  position: absolute;
+  top: 1px;
+  right: calc(1px + var(--mx-bar, 0px));
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 3px 3px 0 0;
+  border-top-right-radius: var(--radius);
+  color: var(--faint);
+  cursor: ns-resize;
+  touch-action: none;
+}
+.reply-grip svg { width: 9px; height: 9px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.reply-grip:hover, .reply-grip.is-dragging { color: var(--graphite); }
+html.is-resizing, html.is-resizing * { cursor: ns-resize !important; user-select: none; }
 .composer-row { display: flex; align-items: center; gap: 12px; }
 .composer-status { flex: 1; min-width: 0; font-size: var(--small); color: var(--graphite); }
 .composer-status.is-error { color: var(--alert); }

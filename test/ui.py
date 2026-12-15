@@ -211,6 +211,27 @@ def run(pw):
         urn = pg.evaluate("LIM.app._state.active")
         before = pg.locator(".msgs .msg").count()
         check("reply box is available", pg.locator(".composer-form").is_visible() and pg.locator(".composer .btn-primary").is_disabled())
+        # The reply box can only grow upward, so it is resized from a grip at its top right corner.
+        def rect(sel): return pg.locator(sel).bounding_box()
+        def bottom(r): return r["y"] + r["height"]
+        def drag(dy):
+            g = rect(".composer .reply-grip"); x, y = g["x"] + g["width"] / 2, g["y"] + g["height"] / 2
+            pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x, y + dy / 2); pg.mouse.move(x, y + dy); pg.mouse.up(); time.sleep(0.1)
+        b0, g0 = rect(".composer .composer-input"), rect(".composer .reply-grip")
+        check("the reply box's grip is in its top right corner", abs(g0["y"] - b0["y"]) <= 2 and abs(g0["x"] + g0["width"] - (b0["x"] + b0["width"])) <= 2, [b0, g0])
+        check("the browser's own grip, at the bottom, is off for the reply box", pg.evaluate("getComputedStyle(document.querySelector('.composer .composer-input')).resize") == "none")
+        drag(-100)
+        b1 = rect(".composer .composer-input")
+        check("dragging the grip up makes the box taller, upward", abs(b1["height"] - b0["height"] - 100) <= 1 and abs(bottom(b1) - bottom(b0)) <= 1, [b0, b1])
+        check("the grip moves up with the top of the box", abs(rect(".composer .reply-grip")["y"] - b1["y"]) <= 2)
+        check("the newest message stays in view above the box", pg.evaluate("(() => { const s = document.querySelector('.d-scroll'); return s.scrollTop + s.clientHeight >= s.scrollHeight - 4; })()"))
+        check("the page is back to normal after the drag", pg.evaluate("!document.documentElement.classList.contains('is-resizing') && !document.querySelector('.reply-grip.is-dragging')"))
+        drag(-600)
+        check("the box grows no taller than 40% of the window", abs(rect(".composer .composer-input")["height"] - 900 * 0.4) <= 1, rect(".composer .composer-input"))
+        drag(400)
+        check("dragging down makes it shorter, down to its smallest", abs(rect(".composer .composer-input")["height"] - 64) <= 1 and abs(bottom(rect(".composer .composer-input")) - bottom(b0)) <= 1, rect(".composer .composer-input"))
+        drag(-40)
+        check("the text keeps clear of the grip", pg.evaluate("(() => { const t = document.querySelector('.composer .composer-input'); return parseFloat(getComputedStyle(t).paddingRight) >= 16; })()"))
         pg.click(".composer .composer-input"); pg.keyboard.type("Hello from the tool\nSecond line")
         pg.screenshot(path=OUT + "/06-compose.png")
         pg.keyboard.press("Control+Enter")

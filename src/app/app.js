@@ -1500,6 +1500,7 @@
       busy: () => !!(S.sendState[urn] && S.sendState[urn].sending),
     });
     c.preview = buildPreview("mx-reply-preview");
+    c.mx.field.append(replyGrip(c.input, () => (els.d && els.d.urn === urn ? els.d.scroll : null)));
     c.form = h("div", { class: "composer-form" }, c.mx.field, c.mx.diag, c.preview.root, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
     c.picker.dropZone(c.form, c.input);
     c.root = h("footer", { class: "composer" }, c.blocked, c.form);
@@ -1515,6 +1516,50 @@
     });
     c.btn.addEventListener("click", () => sendFromComposer(urn));
     return c;
+  }
+
+  // The reply box sits at the foot of the conversation, so it can only grow upward. It is sized
+  // from a grip at its top right corner: drag up for a taller box, down for a shorter one, within
+  // the box's min-height and max-height. If the newest message was in view, it stays in view just
+  // above the box. Like the browser's own grip, which app.css turns off for this box, it is for
+  // the mouse (or a finger) only.
+  function replyGrip(input, scroller) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 9 9");
+    for (const [x1, y1, x2, y2] of [[1, 1, 8, 8], [5, 1, 8, 4]]) {
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      line.setAttribute("x1", x1); line.setAttribute("y1", y1); line.setAttribute("x2", x2); line.setAttribute("y2", y2);
+      svg.appendChild(line);
+    }
+    const grip = h("div", { class: "reply-grip", "aria-hidden": "true" }, svg);
+    grip.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault(); // no text selection, and the cursor stays where it was
+      const cs = getComputedStyle(input);
+      const min = parseFloat(cs.minHeight) || 0;
+      const max = parseFloat(cs.maxHeight) || Infinity; // "none" is no limit
+      const y0 = ev.clientY, h0 = input.offsetHeight;
+      const s = scroller();
+      const pinned = !!s && s.scrollTop + s.clientHeight >= s.scrollHeight - 4;
+      const move = (e) => {
+        input.style.height = Math.round(Math.min(max, Math.max(min, h0 + y0 - e.clientY))) + "px";
+        if (pinned) s.scrollTop = s.scrollHeight;
+      };
+      const end = () => {
+        grip.removeEventListener("pointermove", move);
+        grip.removeEventListener("pointerup", end);
+        grip.removeEventListener("pointercancel", end);
+        grip.classList.remove("is-dragging");
+        document.documentElement.classList.remove("is-resizing");
+      };
+      grip.setPointerCapture(ev.pointerId);
+      grip.classList.add("is-dragging");
+      document.documentElement.classList.add("is-resizing");
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", end);
+      grip.addEventListener("pointercancel", end);
+    });
+    return grip;
   }
 
   function updateComposer() {
@@ -2252,6 +2297,7 @@
       // The copy lays its text out exactly as the box does. A scroll bar takes width from the
       // box's text, so the copy leaves the same room.
       const bar = Math.max(0, input.offsetWidth - input.clientWidth - px(cs.borderLeftWidth) - px(cs.borderRightWidth));
+      ed.field.style.setProperty("--mx-bar", bar + "px"); // the reply box's grip keeps clear of it
       ed.hl.style.paddingTop = cs.paddingTop;
       ed.hl.style.paddingBottom = cs.paddingBottom;
       ed.hl.style.paddingLeft = cs.paddingLeft;
