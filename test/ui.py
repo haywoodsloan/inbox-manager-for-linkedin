@@ -1736,7 +1736,8 @@ def run(pw):
         check("several files go out together in one message, in order", len(posts(pg)) == n0 + 1 and last["message"]["body"]["text"] == "Three files" and [r["file"]["name"] for r in rc] == ["plan.pdf", "shot.png", "notes.txt"] and len(uploads()) == u0 + 3, [len(posts(pg)) - n0, rc])
         notes = pg.evaluate("__notes")
         check("the line beside Send says which file is going up", "Uploading file 1 of 3" in notes and "Uploading file 3 of 3" in notes, notes)
-        check("the thread names all three files", "plan.pdf, shot.png, notes.txt" in pg.inner_text(".msgs"), pg.inner_text(".msgs")[-200:])
+        names = pg.evaluate("[...document.querySelectorAll('.msgs > li:last-child .msg-file-name')].map(e => e.textContent)")
+        check("the thread lists all three files under the message, in order", names == ["plan.pdf", "shot.png", "notes.txt"], [names, pg.inner_text(".msgs")[-200:]])
         setq(pg, "")
 
         # ---- one message with a file to several conversations, each separately
@@ -2995,8 +2996,110 @@ def run(pw):
         check("no console errors (read on open)", not [e for e in pg.errs if "favicon" not in e], pg.errs[:5])
         done(pg)
 
+
+    # ------------------------------------------------------------------ opening and saving attachments
+    def attachments():
+        pg = page()
+        X5 = conv_urn("2-X5")
+        def items(): return pg.evaluate("[...document.querySelectorAll('.msg-file')].map(li => [li.querySelector('.msg-file-name').textContent, (li.querySelector('.msg-file-size') || {}).textContent || '', [...li.querySelectorAll('.msg-file-btn')].map(b => b.textContent).join('+')])")
+        def btn(name, label): return pg.locator(".msg-file", has_text=name).locator(".msg-file-btn", has_text=label)
+        def msg_loads(): return pg.evaluate("__li.log.filter(e => e.path.includes(__li.ids.msgs)).length")
+        def gets(): return pg.evaluate("__li.fileGets.map(e => [e.host, e.path.split('?')[0], e.credentials, e.status])")
+        def wait_count(what, n): pg.wait_for_function("n => window.%s.length >= n" % what, arg=n, timeout=15000); time.sleep(0.15)
+        def day_of(i): return pg.evaluate("i => { const d = new Date(__li.find('2-X5').messages[i].deliveredAt); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }", i)
+        # What the page hands to Firefox: files opened in a tab, files saved, links opened.
+        pg.evaluate("""(() => {
+            window.__opened = []; window.__saved = []; window.__urls = [];
+            window.__realEnv = { openFile: LIM.env.openFile, saveFile: LIM.env.saveFile, openUrl: LIM.env.openUrl };
+            const rec = (list) => async (f) => { list.push({ name: f.name, type: f.type, size: f.size, head: Array.from(new Uint8Array(await f.arrayBuffer())).slice(0, 4) }); };
+            LIM.env.openFile = rec(__opened); LIM.env.saveFile = rec(__saved); LIM.env.openUrl = (u) => __urls.push(u);
+        })()""")
+        # A message stored by an older version, or sent from here, lists only its files' names.
+        plan_urn = pg.evaluate("__li.find('2-X5').messages[5].entityUrn")
+        pg.evaluate("""([u, m]) => { LIM.app._data.threads[u] = { messages: [{ urn: m, at: __li.find('2-X5').messages[5].deliveredAt, text: '', subject: '', system: false, fromMe: true, senderUrn: 'urn:li:fsd_profile:ME000', senderName: 'Sloan Haywood', attachments: 1, files: ['plan.pdf'] }], fetchedAt: Date.now() + 1e9 }; }""", [X5, plan_urn])
+        setq(pg, 'name:"Grace Kim"')
+        pg.locator("tr.row", has_text="plan.pdf").click(); time.sleep(0.5)
+        check("attachments: an older stored message lists its file, with Open and Download", items() == [["plan.pdf", "", "Open+Download"]], items())
+        n0 = msg_loads()
+        btn("plan.pdf", "Open").click(); wait_count("__opened", 1)
+        o = pg.evaluate("__opened[0]")
+        check("attachments: opening it gets the messages again for its link, then the file", msg_loads() == n0 + 1 and o == {"name": "plan.pdf", "type": "application/pdf", "size": 2100, "head": [37, 80, 68, 70]}, [msg_loads() - n0, o])
+        check("attachments: the file comes from LinkedIn's file store with your session, and nothing else is asked", gets() == [["www.linkedin.com", "/dms/prv/vid/v2/PLAN1/messaging-attachmentFile/0", "include", 200]] and pg.evaluate("__li.log.filter(e => e.method !== 'GET').length") == 0, gets())
+        idle(pg)
+        check("attachments: every file, picture, video, voice message and GIF is listed, a shared post is not",
+              items() == [["notes.docx", "1 KB", "Download"], ["Picture", "", "Open+Download"], ["Video", "3 KB", "Open+Download"], ["Voice message", "", "Open+Download"], ["Thumbs up", "", "Open+Download"], ["plan.pdf", "2 KB", "Open+Download"]], items())
+        check("attachments: a message with a shared post and text shows no attachment note", "Open the conversation in LinkedIn to see it" not in pg.inner_text(".msgs") and "A role you may like" in pg.inner_text(".msgs"))
+        check("attachments: the buttons say what they do", btn("plan.pdf", "Open").get_attribute("title") == "Open in a new tab" and btn("notes.docx", "Download").get_attribute("title") == "Save to your downloads" and btn("Picture", "Open").get_attribute("aria-label") == "Open Picture")
+
+        # ---- a Word file is saved under its own name
+        btn("notes.docx", "Download").click(); wait_count("__saved", 1)
+        check("attachments: Download saves the file under its name", pg.evaluate("__saved[0]") == {"name": "notes.docx", "type": "application/octet-stream", "size": 1500, "head": [80, 75, 3, 4]}, pg.evaluate("__saved[0]"))
+        # ---- a picture: the buttons wait while it comes
+        pg.evaluate("__li.delay = 700")
+        btn("Picture", "Open").click(); time.sleep(0.25)
+        b = btn("Picture", "Opening")
+        check("attachments: while it comes, its buttons are greyed out and say why", b.count() == 1 and b.is_disabled() and btn("Picture", "Download").is_disabled() and b.get_attribute("title") == "Getting Picture from LinkedIn" and btn("plan.pdf", "Open").is_enabled(), [b.count(), b.get_attribute("title") if b.count() else None])
+        wait_count("__opened", 2); pg.evaluate("__li.delay = 25")
+        o = pg.evaluate("__opened[1]")
+        check("attachments: a picture opens as a picture, named for the day it was sent", o["name"] == "LinkedIn picture %s.png" % day_of(0) and o["type"] == "image/png" and o["head"] == [137, 80, 78, 71] and btn("Picture", "Open").is_enabled(), o)
+        check("attachments: the largest picture LinkedIn has is the one fetched", gets()[-1][1].endswith("/B4EZ/0/large"), gets()[-1])
+        # ---- LinkedIn's links stop working: the messages are read again for new ones
+        pg.evaluate("__li.renewLinks()")
+        n0, g0 = msg_loads(), len(gets())
+        btn("Video", "Open").click(); wait_count("__opened", 3)
+        o = pg.evaluate("__opened[2]")
+        check("attachments: an expired link is renewed once, then the video opens", msg_loads() == n0 + 1 and [g[3] for g in gets()[g0:]] == [403, 200] and o["name"] == "LinkedIn video %s.mp4" % day_of(1) and o["type"] == "video/mp4", [msg_loads() - n0, gets()[g0:], o])
+        btn("Voice message", "Download").click(); wait_count("__saved", 2)
+        check("attachments: a voice message is saved as audio", pg.evaluate("__saved[1].name") == "LinkedIn voice message %s.m4a" % day_of(2), pg.evaluate("__saved[1]"))
+        # ---- a GIF on LinkedIn's picture servers: fetched without your session
+        btn("Thumbs up", "Open").click(); wait_count("__opened", 4)
+        check("attachments: a GIF comes from LinkedIn's picture server without your session", pg.evaluate("__opened[3]")["name"] == "Thumbs up.gif" and gets()[-1][:3] == ["media.licdn.com", "/dms/gif/GIF1", "omit"], [pg.evaluate("__opened[3]"), gets()[-1]])
+        pg.evaluate("__li.licdnCors = false")
+        btn("Thumbs up", "Download").click(); wait_count("__urls", 1)
+        check("attachments: when the LinkedIn tab can't fetch it, its link opens in a tab instead", pg.evaluate("__urls")[0].startswith("https://media.licdn.com/dms/gif/GIF1?t=") and banner(pg) == "", [pg.evaluate("__urls"), banner(pg)])
+        pg.evaluate("__li.licdnCors = true")
+
+        # ---- problems
+        n0, g0 = msg_loads(), len(gets())
+        pg.evaluate("__li.fileHook = () => ({ status: 403 })")
+        btn("plan.pdf", "Open").click(); idle(pg); time.sleep(0.4)
+        check("attachments: a link LinkedIn keeps turning down is renewed once, then the problem is shown", msg_loads() == n0 + 1 and len(gets()) == g0 + 2 and "Could not open plan.pdf. LinkedIn did not hand over the file (error 403)" in banner(pg) and len(pg.evaluate("__opened")) == 4, [msg_loads() - n0, gets()[g0:], banner(pg)])
+        pg.evaluate("__li.fileHook = () => ({ throw: true })")
+        btn("notes.docx", "Download").click(); idle(pg); time.sleep(0.4)
+        check("attachments: a failed connection says so", "Could not download notes.docx. The request to LinkedIn did not go through" in banner(pg), banner(pg))
+        pg.evaluate("__li.fileHook = () => ({ redirect: true })")
+        btn("notes.docx", "Download").click(); idle(pg); time.sleep(0.4)
+        check("attachments: a sign-in page instead of the file says you are signed out", "signed out" in banner(pg) and len(pg.evaluate("__saved")) == 2, banner(pg))
+        pg.evaluate("__li.fileHook = (e) => ({ status: 200, bytes: new TextEncoder().encode('<html>x'), headers: { 'content-type': 'text/html' } })")
+        btn("plan.pdf", "Open").click(); idle(pg); time.sleep(0.4)
+        check("attachments: a web page is never opened from here", "signed out" in banner(pg) and len(pg.evaluate("__opened")) == 4, [banner(pg), pg.evaluate("__opened.length")])
+        pg.evaluate("__li.fileHook = (e) => ({ status: 200, bytes: new Uint8Array([60, 115, 118, 103]), headers: { 'content-type': 'image/svg+xml' } })")
+        btn("Picture", "Open").click(); wait_count("__saved", 3)
+        check("attachments: a kind Firefox should not show (SVG) is saved instead, and says so", pg.evaluate("__saved[2].type") == "application/octet-stream" and len(pg.evaluate("__opened")) == 4 and "saved to your downloads" in banner(pg), [pg.evaluate("__saved[2]"), banner(pg)])
+        pg.evaluate("__li.fileHook = null")
+        pg.evaluate("__fake.tabs.length = 0")
+        btn("plan.pdf", "Download").click(); idle(pg); time.sleep(0.4)
+        check("attachments: with no LinkedIn tab, it says to open one", "Open LinkedIn" in banner(pg), banner(pg))
+        pg.evaluate("__fake.tabs.push({ id: 7, url: 'https://www.linkedin.com/messaging/', status: 'complete', active: false, windowId: 1 })")
+        pg.click(".banner [aria-label=Dismiss]")
+
+        # ---- Firefox's part, for real: a download with the file's name, and a new tab
+        pg.evaluate("Object.assign(LIM.env, __realEnv)")
+        with pg.expect_download() as dl:
+            btn("notes.docx", "Download").click()
+        d = dl.value
+        size = os.path.getsize(d.path())
+        check("attachments: Download hands Firefox the file with its name", d.suggested_filename == "notes.docx" and size == 1500, [d.suggested_filename, size])
+        with pg.context.expect_page() as pop:
+            btn("plan.pdf", "Open").click()
+        tab = pop.value
+        check("attachments: Open shows the file in a new tab", tab.url.startswith("blob:") and pg.evaluate("window.__xss === undefined"), tab.url)
+        tab.close()
+        check("no console errors (attachments)", not [e for e in pg.errs if "favicon" not in e], pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("attachsearch", attachsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("attachsearch", attachsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen), ("attachments", attachments)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

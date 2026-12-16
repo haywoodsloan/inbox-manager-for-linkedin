@@ -4,7 +4,8 @@
 // website is using, so the Inbox Manager keeps working after LinkedIn updates.
 // The only requests that change anything: sending a message, editing the text of a message,
 // uploading a file that a message will carry, archiving conversations or moving them back to the
-// inbox, marking conversations as read, and deleting one conversation.
+// inbox, marking conversations as read, and deleting one conversation. It also fetches the files that
+// messages carry, so you can open or save them from the Inbox Manager.
 (function () {
   "use strict";
 
@@ -33,6 +34,10 @@
   const MAX_UPLOAD = 20 * 1024 * 1024; // LinkedIn's limit for a file in a message
   const ASSET_URN = /^urn:li:digitalmediaAsset:[A-Za-z0-9_-]+$/;
   const NORMALIZED = "application/vnd.linkedin.normalized+json+2.1";
+  // A message's files: LinkedIn keeps them under /dms/ on this site. Fetched, never changed.
+  const FILE_SITE = "https://www.linkedin.com"; // where this script runs (see the manifest)
+  const FILE_PREFIX = "/dms/";
+  const MAX_FILE = 100 * 1024 * 1024; // larger files are opened in a tab of their own instead
   const hasBrowser = typeof browser !== "undefined" && browser && browser.runtime;
 
   function csrfToken() {
@@ -266,6 +271,49 @@
     return { status: res.status, urn };
   }
 
+  // ---------- getting a file that a message carries ----------
+
+  // Where a message's file, picture, video or voice message may be fetched from: LinkedIn's own
+  // file store on this site (/dms/, with your session, as the LinkedIn website does), or another
+  // https host of LinkedIn's (without your session). Reads only.
+  function fileSource(u) {
+    if (typeof u !== "string") return null;
+    let p;
+    try { p = new URL(u); } catch (e) { return null; }
+    if (p.username || p.password || p.protocol !== "https:") return null;
+    if (p.origin === FILE_SITE) return p.pathname.startsWith(FILE_PREFIX) ? { url: p.href, same: true } : null;
+    const host = p.hostname.toLowerCase();
+    return host.endsWith(".licdn.com") ? { url: p.href, same: false } : null;
+  }
+
+  // msg: { url }. Returns { status, data (ArrayBuffer), contentType }, or { status } when
+  // LinkedIn turns it down; redirected: true when LinkedIn sent a sign-in page instead. Files
+  // over MAX_FILE come back as { tooLarge: true, size } without their bytes.
+  async function handleFile(msg) {
+    const src = fileSource(msg && msg.url);
+    if (!src) return { status: 0, invalid: true, error: "only LinkedIn's own files can be fetched." };
+    const init = { method: "GET", credentials: src.same ? "include" : "omit" };
+    let res;
+    try {
+      res = await apiFetch(src.url, init, true);
+    } catch (e) {
+      return { status: 0, error: String((e && e.message) || e) };
+    }
+    let finalPath = "";
+    try { finalPath = new URL(res.url || src.url).pathname; } catch (e) {}
+    if (src.same && res.redirected && !finalPath.startsWith(FILE_PREFIX)) return { status: res.status, redirected: true };
+    if (!res.ok) return { status: res.status };
+    const size = Number((res.headers && res.headers.get && res.headers.get("content-length")) || 0);
+    if (size > MAX_FILE) return { status: res.status, tooLarge: true, size };
+    let buf;
+    try { buf = await res.arrayBuffer(); } catch (e) { return { status: 0, error: String((e && e.message) || e) }; }
+    if (buf.byteLength > MAX_FILE) return { status: res.status, tooLarge: true, size: buf.byteLength };
+    // A copy that belongs to this script, so Firefox can hand it to the Inbox Manager page.
+    const data = new ArrayBuffer(buf.byteLength);
+    new Uint8Array(data).set(new Uint8Array(buf));
+    return { status: res.status, data, contentType: (res.headers && res.headers.get && res.headers.get("content-type")) || "" };
+  }
+
   // ---------- which query versions is LinkedIn using? ----------
 
   // 1. From requests the LinkedIn page has already made.
@@ -370,7 +418,7 @@
     return { ok: true, signedIn: !!csrfToken(), looksSignedIn: looksSignedIn(), href: location.href };
   }
 
-  const api = { handleApi, handleUpload, uploadTarget, writeKind, discover, fromRequests, fromScriptText, apiUrl, csrfToken, ping };
+  const api = { handleApi, handleUpload, handleFile, fileSource, uploadTarget, writeKind, discover, fromRequests, fromScriptText, apiUrl, csrfToken, ping };
 
   if (!hasBrowser) {
     // Loaded outside the extension (tests): expose the handlers only.
@@ -383,6 +431,7 @@
     if (sender && sender.id && sender.id !== browser.runtime.id) return undefined;
     if (msg.kind === "li-api") return handleApi(msg);
     if (msg.kind === "li-upload") return handleUpload(msg);
+    if (msg.kind === "li-file") return handleFile(msg);
     if (msg.kind === "li-ping") return Promise.resolve(ping());
     if (msg.kind === "li-discover") return discover(true);
     return undefined;

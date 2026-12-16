@@ -103,7 +103,34 @@
     if (tab.windowId != null && browser.windows) await browser.windows.update(tab.windowId, { focused: true });
   }
 
+  // A file from a message, shown in a new tab (a PDF, picture, video or text file) or saved to
+  // Firefox's downloads. The file stays in memory a few minutes, for the new tab to read it.
+  function keepFor(url, ms) { setTimeout(() => URL.revokeObjectURL(url), ms); }
+  function openFile(file) {
+    const url = URL.createObjectURL(file);
+    keepFor(url, 300000);
+    const w = window.open(url, "_blank");
+    if (w) { try { w.opener = null; } catch (e) {} return Promise.resolve(); }
+    return browser.tabs.create({ url }).then(() => {});
+  }
+  function saveFile(file) {
+    const url = URL.createObjectURL(file);
+    keepFor(url, 60000);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = file.name;
+    a.hidden = true;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  // A link of LinkedIn's in a new tab, where Firefox opens or saves what it leads to.
+  function openUrl(url) { window.open(url, "_blank", "noopener,noreferrer"); }
+
   LIM.env = {
+    openFile,
+    saveFile,
+    openUrl,
     storageArea: browser.storage.local,
     sessionArea: browser.storage.session || null,
     onSessionChanged: (fn) => browser.storage.onChanged.addListener((changes, area) => { if (area === "session") fn(changes); }),
