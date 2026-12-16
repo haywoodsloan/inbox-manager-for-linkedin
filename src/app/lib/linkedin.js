@@ -6,6 +6,11 @@
   const DEFAULT_QUERY_IDS = {
     conversationsByCategory: "messengerConversations.cee0648f17e09c88a360194008a806c5",
     messages: "messengerMessages.b88ffdf26effae7a346a4df9ee0e764c",
+    // "What changed since last time", as Beeper's mautrix-linkedin bridge (v0.2611.0) asks for it:
+    // the first without a token, the second with the token from the last answer. Both answered
+    // on LinkedIn on 2026-12-16.
+    conversationsSync: "messengerConversations.0d5e6781bbee71c3e51c8843c6519f48",
+    conversationsSinceToken: "messengerConversations.74c17e85611b60b7ba2700481151a316",
   };
 
   const FOLDERS = [
@@ -459,13 +464,14 @@
 
     // Runs a messaging query. If LinkedIn rejects it, looks up LinkedIn's current query version
     // and tries once more when that version is different from the one just used.
-    async function graphql(kind, variables) {
+    // o.refresh false: fail at once instead (for a query that has a fallback).
+    async function graphql(kind, variables, o) {
       const run = () => request({ path: GRAPHQL_PATH + "?queryId=" + queryIds[kind] + "&variables=" + variables });
       try {
         return await run();
       } catch (e) {
         const outdated = e.code === "api-changed" || (e.code === "http" && e.graphql);
-        if (!outdated || !opts.refreshQueryIds) throw e;
+        if (!outdated || !opts.refreshQueryIds || (o && o.refresh === false)) throw e;
         const used = queryIds[kind];
         let fresh = null;
         try { fresh = await opts.refreshQueryIds(); } catch (e2) {}
@@ -518,6 +524,27 @@
         received: elements.length,
         nextCursor: (c.metadata && typeof c.metadata.nextCursor === "string" && c.metadata.nextCursor) || null,
       };
+    }
+
+    // What changed in your inbox since `token` (from the last answer): every conversation with
+    // anything new, in any folder, including one you read, marked unread, archived or moved, and
+    // the ones deleted. Without a token, or with one LinkedIn no longer knows (it then sets
+    // shouldClearCache): the newest conversations and a new token.
+    // Returns { conversations, deleted: [conversation URNs], token: the token for next time }.
+    // A rejected query fails at once: the caller reads the folders instead.
+    async function changesSince(token) {
+      if (!meUrn) throw new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet.");
+      const v = "(mailboxUrn:" + enc(meUrn) + (token ? ",syncToken:" + enc(token) : "") + ")";
+      const c = pickCollection(await graphql(token ? "conversationsSinceToken" : "conversationsSync", v, { refresh: false }));
+      const meta = (c && c.metadata) || {};
+      const next = typeof meta.newSyncToken === "string" && meta.newSyncToken.length <= 4000 ? meta.newSyncToken : "";
+      if (!next || !Array.isArray(c.elements)) throw new LinkedInError("api-changed", MSG.apiChanged, { message: "No sync token in the answer." });
+      const deleted = [];
+      for (const d of Array.isArray(meta.deletedUrns) ? meta.deletedUrns : []) {
+        const urn = typeof d === "string" ? d : d && d.conversation && d.conversation.entityUrn;
+        if (typeof urn === "string" && urn.startsWith("urn:li:msg_conversation:")) deleted.push(urn);
+      }
+      return { conversations: c.elements.map((el) => normConversation(el, meUrn)).filter(Boolean), deleted, token: next };
     }
 
     // Walks a folder from newest to oldest. Stops at `stopBefore` (a timestamp), at `maxPages`,
@@ -918,7 +945,7 @@
       return { pages, total, ended, stopped };
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, markRead, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, changesSince, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, markRead, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {

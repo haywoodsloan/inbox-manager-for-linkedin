@@ -278,7 +278,11 @@
       if (!q) continue;
       let vars = "";
       try { vars = decodeURIComponent((url.match(/variables=([^&]*)/) || [])[1] || ""); } catch (err) {}
+      // The names of the variables, such as "mailboxUrn,syncToken".
+      const names = /^\(.*\)$/.test(vars) ? vars.slice(1, -1).split(",").map((p) => p.split(":")[0]).sort().join(",") : "";
       if (q.startsWith("messengerConversations.") && vars.startsWith("(query:")) found.conversationsByCategory = q;
+      else if (q.startsWith("messengerConversations.") && names === "mailboxUrn") found.conversationsSync = q;
+      else if (q.startsWith("messengerConversations.") && names === "mailboxUrn,syncToken") found.conversationsSinceToken = q;
       else if (q.startsWith("messengerMessages.") && vars.startsWith("(conversationUrn:")) found.messages = q;
     }
     return found;

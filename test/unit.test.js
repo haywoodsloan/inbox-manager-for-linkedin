@@ -224,6 +224,31 @@ t("requests: walking a folder stops where it should", async () => {
   r = await x.c.walkFolder("focused", { delayMs: 0 });
   assert.deepStrictEqual([r.total, r.ended], [1, true]);
 });
+t("requests: what changed since the last sync", async () => {
+  const conv = (id, o) => Object.assign({ entityUrn: "urn:li:msg_conversation:(" + ME + "," + id + ")", lastActivityAt: 5, categories: ["INBOX", "PRIMARY_INBOX"] }, o);
+  const answer = (elements, metadata) => ({ status: 200, text: JSON.stringify({ data: { messengerConversationsBySyncToken: { elements, metadata } } }) });
+  // the first time: no token, the newest conversations and a token
+  let x = clientWith(() => answer([conv("A")], { newSyncToken: "tok1" }));
+  let r = await x.c.changesSince("");
+  assert.deepStrictEqual([r.conversations.map((c) => c.folder), r.deleted, r.token], [["focused"], [], "tok1"]);
+  assert.strictEqual(x.calls[0].path, "/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations.0d5e6781bbee71c3e51c8843c6519f48&variables=(mailboxUrn:" + encodeURIComponent(ME) + ")");
+  // then with it: changes in any folder, deleted conversations (not deleted messages), the next token
+  x = clientWith(() => answer([conv("A", { read: true }), conv("B", { categories: ["ARCHIVE"], unreadCount: 1, read: false }), { nope: 1 }],
+    { newSyncToken: "tok2", deletedUrns: [{ conversation: { entityUrn: "urn:li:msg_conversation:(" + ME + ",C)" } }, { message: { entityUrn: "urn:li:msg_message:(x,y)" } }, "urn:li:msg_conversation:(" + ME + ",D)", { conversation: { entityUrn: "urn:li:other:1" } }, null] }));
+  r = await x.c.changesSince("tok,(1)=");
+  assert.deepStrictEqual([r.conversations.map((c) => [c.folder, c.unread]), r.deleted.length, r.deleted[0].endsWith(",C)"), r.token], [[["focused", 0], ["archived", 1]], 2, true, "tok2"]);
+  assert.strictEqual(x.calls[0].path, "/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations.74c17e85611b60b7ba2700481151a316&variables=(mailboxUrn:" + encodeURIComponent(ME) + ",syncToken:tok%2C%281%29%3D)");
+  // an answer without a token, or a rejected query, fails at once without looking up newer query versions
+  let refreshes = 0;
+  const opts = { refreshQueryIds: async () => { refreshes++; return { conversationsSinceToken: "messengerConversations." + "e".repeat(32) }; } };
+  assert.strictEqual(await codeOf(clientWith(() => answer([conv("A")], {}), opts).c.changesSince("t")), "api-changed");
+  assert.strictEqual(await codeOf(clientWith(() => answer(null, { newSyncToken: "t2" }), opts).c.changesSince("t")), "api-changed");
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 400, text: "{}" }), opts).c.changesSince("t")), "api-changed");
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 500, text: "" }), opts).c.changesSince("t")), "http");
+  assert.strictEqual(refreshes, 0);
+  assert.strictEqual(await codeOf(clientWith(() => ({ status: 429, text: "" })).c.changesSince("t")), "rate-limited");
+  assert.strictEqual(await codeOf(L.createClient(async () => answer([], { newSyncToken: "t" })).changesSince("")), "no-me");
+});
 t("requests: profile lookup", async () => {
   const me = (j) => clientWith(() => ({ status: 200, text: JSON.stringify(j) })).c.getMe();
   assert.strictEqual((await me({ included: [{ $type: "x.MiniProfile", dashEntityUrn: ME, firstName: "Sloan", lastName: "H" }] })).urn, ME);
@@ -1349,9 +1374,11 @@ t("bridge: finds LinkedIn's current query versions", async () => {
     { name: "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations." + A + "&variables=(query:(predicateUnions:List()),count:20)" },
     { name: "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerMessages." + B + "&variables=(conversationUrn:urn%3Ali%3Amsg_conversation%3A1)" },
     { name: "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerMessages." + C + "&variables=%E0%A4%A" },
+    { name: "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations." + B + "&variables=(syncToken:abc%3D%3D,mailboxUrn:urn%3Ali%3Afsd_profile%3AX)" },
+    { name: "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations." + A + "&variables=(mailboxUrn:urn%3Ali%3Afsd_profile%3AX,keywords:sam)" },
     { name: "https://static.licdn.com/aero-v1/sc/h/abc" }, {}, null,
   ];
-  same(x.api.fromRequests(entries), { conversationsByCategory: "messengerConversations." + A, messages: "messengerMessages." + B });
+  same(x.api.fromRequests(entries), { conversationsSync: "messengerConversations." + C, conversationsByCategory: "messengerConversations." + A, messages: "messengerMessages." + B, conversationsSinceToken: "messengerConversations." + B });
   // deep lookup reads LinkedIn's scripts, skips pictures and styles, saves what it finds
   x = bridge({ browser: true, entries: [{ name: "https://static.licdn.com/aero-v1/sc/h/pic.png" }, { name: "https://static.licdn.com/aero-v1/sc/h/small" }, { name: "https://static.licdn.com/aero-v1/sc/h/sdk" }, { name: "https://evil.example/sdk" }],
     fetch: (url) => (url.endsWith("/sdk") ? { text: registry } : { text: "var a=1" }) });

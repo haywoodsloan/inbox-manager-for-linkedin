@@ -443,7 +443,7 @@
     // These start a task, so they are turned off while one runs (see renderStatus).
     els.taskItems = [
       item("Sync new activity", "Same as Sync: reads conversations that changed since the last sync.", () => sync("new")),
-      item("Full resync", "Reads every conversation in the folders below, and your connections, again. Picks up older conversations you read, archived or deleted on LinkedIn, and people you are no longer connected with.", () => sync("full")),
+      item("Full resync", "Reads every conversation in the folders below, and your connections, again. Catches anything a sync missed, and drops people you are no longer connected with.", () => sync("full")),
       item("Download message text", "Fetches each thread so search covers whole conversations. One request every 1.5 seconds.", () => downloadThreads()),
     ];
     panel.append(
@@ -3289,13 +3289,14 @@
     try {
       await ensureReady({ verify: true });
       const folders = (D.prefs.syncFolders || []).filter((id) => L.FOLDER_BY_ID[id]);
+      await catchUp(mode, folders, seen);
       for (const folderId of folders) {
         if (S.stopRequested) break;
         const prev = D.sync.folders[folderId] || {};
         // Sync (the button, and the sync when the page opens) reads new activity only: each folder
         // from the newest conversation back to a few hours before its last sync. A full resync,
-        // and the first sync of a folder, read all of it. Older conversations you read on LinkedIn
-        // since show as read here after a full resync, or once they get something new.
+        // and the first sync of a folder, read all of it. What changed further back (read,
+        // archived or deleted on LinkedIn) comes from catchUp.
         const stopBefore = mode !== "full" && prev.lastSyncAt ? prev.lastSyncAt - OVERLAP_MS : 0;
         const startedAt = Date.now();
         const label = FOLDER_LABEL[folderId];
@@ -3353,6 +3354,52 @@
       refresh({ keepFocus: true });
       if (S.batch) renderSendDialog();
     }
+  }
+
+  // Asks LinkedIn, in one request, what changed since the last sync: every conversation with
+  // anything new, however old, including ones you read, marked unread, archived, moved or deleted
+  // on LinkedIn. Reading the newest part of each folder does not see those. A full resync starts
+  // over with a new token. If LinkedIn does not answer this, the sync goes on without it.
+  async function catchUp(mode, folders, seen) {
+    const token = mode !== "full" && typeof D.sync.token === "string" ? D.sync.token : "";
+    S.progress = "Checking what changed on LinkedIn";
+    renderStatus();
+    let res;
+    try {
+      res = await client.changesSince(token);
+    } catch (e) {
+      // A refusal of this one query ("api-changed") only means the folders are read without it.
+      if (STOPS_READING.includes(e.code) && e.code !== "api-changed") throw e;
+      // Not answered, or the token is too old: the next sync starts over with a new one.
+      if (D.sync.token) { delete D.sync.token; await store.save("sync"); }
+      return;
+    }
+    const synced = new Set(folders);
+    const now = Date.now();
+    const recent = (c) => c && c.local && now - c.local < LIVE.LOCAL_GRACE_MS; // started, archived or moved here moments ago
+    for (const c of res.conversations) {
+      const box = LIVE.mailboxOf(c.urn);
+      if (box && D.me && box !== D.me.urn) continue;
+      const stored = D.conversations[c.urn];
+      if (recent(stored) && !(c.lastActivityAt > stored.lastActivityAt)) continue;
+      if (synced.has(c.folder)) {
+        D.conversations[c.urn] = LIVE.keepRead(stored, c);
+        seen.add(c.urn);
+      } else if (stored && synced.has(stored.folder)) {
+        delete D.conversations[c.urn]; // moved to a folder that is not synced
+      } else continue; // a folder you unticked is left as it is
+      invalidate(c.urn);
+    }
+    for (const urn of res.deleted) {
+      if (!D.conversations[urn] || recent(D.conversations[urn])) continue;
+      delete D.conversations[urn];
+      invalidate(urn);
+    }
+    D.sync.token = res.token;
+    // Kept together, so a token is never stored without the changes it stands for.
+    await store.save("conversations");
+    await store.save("sync");
+    refresh({ keepFocus: true });
   }
 
   // Reads your connections, so the To box can suggest them. A sync reads the ones added since the

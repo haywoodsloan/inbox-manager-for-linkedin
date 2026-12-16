@@ -498,7 +498,8 @@ def run(pw):
         has = lambda cid: pg.evaluate("u => !!LIM.app._data.conversations[u]", urn(cid))
         check("starting point", st("2-R25")[1] == 1 and st("2-T1")[1] == 1 and st("2-T2")[0] == "focused" and has("2-T9"), [st("2-R25"), st("2-T1"), st("2-T2")])
         # what happens on LinkedIn between two syncs
-        pg.evaluate("(() => { __li.markRead('2-T1'); __li.markRead('2-R25'); __li.archive('2-T2'); __li.remove('2-R3'); __li.incoming('2-T12', 'Are you free Friday?'); __li.log.length = 0; })()")
+        check("the sync when the page opened got a token for what changes next", bool(pg.evaluate("LIM.app._data.sync.token")), pg.evaluate("LIM.app._data.sync"))
+        pg.evaluate("(() => { __li.markRead('2-T1'); __li.markRead('2-R25'); __li.archive('2-T2'); __li.remove('2-R3'); __li.archive('2-R20'); __li.remove('2-R22'); __li.incoming('2-T12', 'Are you free Friday?'); __li.log.length = 0; })()")
         check("the Sync button says it syncs new activity", "Sync new activity" in pg.get_attribute(".top-actions > .btn-primary", "title"), pg.get_attribute(".top-actions > .btn-primary", "title"))
         # Every text the status bar shows during the sync.
         pg.evaluate("(() => { window.__said = []; new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) window.__said.push(n.textContent); }).observe(document.querySelector('.status'), { childList: true }); })()")
@@ -509,7 +510,25 @@ def run(pw):
         check("Sync shows how many conversations are new or changed, not how many it read", progress and all("new or changed" in t for t in progress), progress)
         check("read on LinkedIn: no longer unread here (recent)", st("2-T1")[1] == 0, st("2-T1"))
         check("Sync reads only new activity: the newest page of Focused, nothing further back", focused_more == 0 and 1 <= focused_pages <= 2, [focused_pages, focused_more])
-        check("an older conversation read on LinkedIn waits for a full resync", st("2-R25")[1] == 1, st("2-R25"))
+        since = pg.evaluate("__li.log.filter(e => e.path.includes(__li.syncIds.since)).length")
+        check("Sync asks LinkedIn what changed since the last sync, once", since == 1, since)
+        check("an older conversation read on LinkedIn: no longer unread here", st("2-R25")[1] == 0, st("2-R25"))
+        check("an older conversation archived on LinkedIn: moves to Archived here", st("2-R20")[0] == "archived", st("2-R20"))
+        check("an older conversation deleted on LinkedIn: removed here", not has("2-R22") and rows(pg) == total - 2, rows(pg))
+        # LinkedIn does not answer what changed: the sync goes on without it, and starts over next time
+        pg.evaluate("(() => { __li.real = __li.syncIds.since; __li.syncIds.since = 'messengerConversations.' + 'f'.repeat(32); __li.find('2-R28').unread = 1; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        check("what changed is not answered: the sync still ends without a problem", banner(pg) == "" and has("2-T12"), banner(pg))
+        check("and an older change waits for a full resync", st("2-R28")[1] == 0 and not pg.evaluate("LIM.app._data.sync.token"), [st("2-R28"), pg.evaluate("LIM.app._data.sync")])
+        pg.evaluate("(() => { __li.syncIds.since = __li.real; __li.log.length = 0; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        starts = pg.evaluate("__li.log.filter(e => e.path.includes(__li.syncIds.start)).length")
+        check("the next sync gets a new token", starts == 1 and bool(pg.evaluate("LIM.app._data.sync.token")), [starts, pg.evaluate("LIM.app._data.sync")])
+        # a token LinkedIn no longer knows: it answers with the newest conversations and a new token
+        pg.evaluate("(() => { LIM.app._data.sync.token = 'SYNC(999),=='; __li.log.length = 0; })()")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
+        check("an unknown token: the sync ends without a problem and keeps the new token", banner(pg) == "" and pg.evaluate("LIM.app._data.sync.token") not in (None, "SYNC(999),=="), [banner(pg), pg.evaluate("LIM.app._data.sync")])
+        total -= 1
         check("archived on LinkedIn: moves to Archived here", st("2-T2")[0] == "archived", st("2-T2"))
         check("deleted on LinkedIn: removed here", not has("2-R3") and rows(pg) == total - 1, rows(pg))
         check("new incoming message: on top, unread, waiting on you", st("2-T12")[1] == 1 and "Are you free Friday?" in pg.inner_text("tr.row >> nth=0") and "Waiting on you" in pg.inner_text("tr.row >> nth=0"), pg.inner_text("tr.row >> nth=0"))
@@ -518,7 +537,7 @@ def run(pw):
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
         pg.evaluate("__li.hook = null")
         check("a message arriving mid-sync is not lost", has("2-T26") and st("2-T26")[2] == "Late reply" and rows(pg) == total - 1, [st("2-T26"), rows(pg)])
-        check("full resync: an older conversation read on LinkedIn is no longer unread here", st("2-R25")[1] == 0, st("2-R25"))
+        check("full resync: an older conversation marked unread on LinkedIn is unread here", st("2-R28")[1] == 1, st("2-R28"))
         # full resync removes old conversations deleted on LinkedIn
         pg.evaluate("__li.remove('2-T29')")
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
@@ -2512,7 +2531,8 @@ def run(pw):
         pg.click(".lock-erase .btn"); time.sleep(0.1)
         check("enc: erasing asks again first", "can't be undone" in pg.inner_text(".lock-erase") and "vault" in pg.evaluate("Object.keys(__fake.store)"))
         pg.click(".lock-erase .btn-danger"); pg.wait_for_function(OPEN, timeout=20000); time.sleep(0.3)
-        check("enc: erasing removes everything stored and starts over, encrypted", pg.evaluate("Object.keys(__fake.store).filter(k => k !== 'queryIds' && k !== 'vault').every(k => LIM.vault.isSealed(__fake.store[k]))") and vault(pg, "mode") == "device" and stored(pg, "Object.keys(S.conversations || {}).length") == 0)
+        check("enc: erasing removes everything stored and starts over, encrypted", pg.evaluate("Object.keys(__fake.store).filter(k => k !== 'queryIds' && k !== 'vault').every(k => LIM.vault.isSealed(__fake.store[k]))") and vault(pg, "mode") == "device" and stored(pg, "Object.keys(S.conversations || {}).filter(u => u.includes(',2-S')).length") == 0,
+              [pg.evaluate("Object.keys(__fake.store).filter(k => k !== 'queryIds' && k !== 'vault' && !LIM.vault.isSealed(__fake.store[k]))"), vault(pg, "mode"), stored(pg, "Object.keys(S.conversations || {}).filter(u => u.includes(',2-S')).length")])
         check("no console errors (encryption, erase)", not pg.errs, pg.errs[:5])
         done(pg)
 

@@ -12,6 +12,8 @@
   const li = (window.__li = {
     me: { urn: "urn:li:fsd_profile:ME000", first: "Sloan", last: "Haywood" },
     ids: { conv: "messengerConversations.cee0648f17e09c88a360194008a806c5", msgs: "messengerMessages.b88ffdf26effae7a346a4df9ee0e764c" },
+    // "What changed since last time": the first token, then changes since a token.
+    syncIds: { start: "messengerConversations.0d5e6781bbee71c3e51c8843c6519f48", since: "messengerConversations.74c17e85611b60b7ba2700481151a316" },
     log: [],          // every request: { method, path, body, headers, at }
     delay: 25,
     signedOut: false, // true: 401; "redirect": sign-in page
@@ -273,6 +275,34 @@
     return { data: { messengerConversationsByCategoryQuery: { elements: slice, metadata: { nextCursor: next } } } };
   }
 
+  // A sync token stands for what "LinkedIn" had when it was handed out; asking with it lists
+  // every conversation that differs now, and the ones gone since. As on LinkedIn (checked
+  // 2026-12-16), a token it does not know gets shouldClearCache and the newest conversations.
+  const syncSnaps = {};
+  let syncSeq = 0;
+  function snapshot() {
+    const m = {};
+    for (const c of li.convs) if (c.owner === li.me.urn) m[urnOf(c)] = JSON.stringify(element(c));
+    return m;
+  }
+  function syncResponse(rawVars, withToken) {
+    const tok = (rawVars.match(/syncToken:([^,)]+)/) || [])[1];
+    if (withToken !== !!tok) return null;
+    const now = snapshot();
+    const mine = li.convs.filter((c) => c.owner === li.me.urn);
+    let elements, deleted = [];
+    const was = tok ? syncSnaps[decodeURIComponent(tok)] : null;
+    if (was) {
+      elements = mine.filter((c) => was[urnOf(c)] !== now[urnOf(c)]).map(element);
+      deleted = Object.keys(was).filter((u) => !(u in now)).map((u) => ({ conversation: { entityUrn: u } }));
+    } else {
+      elements = mine.map(element).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 20);
+    }
+    const next = "SYNC(" + ++syncSeq + "),==";
+    syncSnaps[next] = now;
+    return { data: { messengerConversationsBySyncToken: { elements, metadata: { newSyncToken: next, deletedUrns: deleted, shouldClearCache: !!tok && !was } } } };
+  }
+
   function createMessage(entry) {
     const bad = (why) => { li.sendProblems.push(why); return reply({ status: 400, json: { message: why } }); };
     const hd = entry.headers;
@@ -528,6 +558,11 @@
       if (qid === li.ids.conv) {
         if (vars.indexOf("mailboxUrn:" + li.me.urn) < 0) return reply({ status: 403, json: {} });
         return reply({ json: conversationsResponse(rawVars) });
+      }
+      if (qid === li.syncIds.start || qid === li.syncIds.since) {
+        if (vars.indexOf("mailboxUrn:" + li.me.urn) < 0) return reply({ status: 403, json: {} });
+        const r = syncResponse(rawVars, qid === li.syncIds.since);
+        return r ? reply({ json: r }) : reply({ status: 400, json: { message: "Bad sync token" } });
       }
       if (qid === li.ids.msgs) {
         const c = li.convs.find((x) => vars === "(conversationUrn:" + urnOf(x) + ")");
