@@ -245,7 +245,7 @@ Choose **One group conversation** to start a new group conversation with everyon
 
 Limits and safeguards:
 
-- Up to 100 conversations per batch for now (normally 10, raised for testing), sent one at a time, 10 seconds apart, so a full batch takes about 17 minutes. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
+- Up to 500 conversations per batch for now (normally 10, raised for testing), sent one at a time, 10 seconds apart, so a full batch takes about an hour and a half. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
 - Message requests you have received, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
 - A message is never sent twice automatically. If LinkedIn does not confirm a message (for example the connection drops mid-send), it is marked **not confirmed** and the batch stops: check that conversation in LinkedIn before sending again.
 - If LinkedIn limits your account or signs you out, the batch stops and the rest are marked **not sent**. **Send to the N not sent** continues later.

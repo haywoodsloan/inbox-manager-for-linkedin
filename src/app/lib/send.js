@@ -3,9 +3,9 @@
 (function (LIM) {
   "use strict";
 
-  // Conversations per batch. Temporarily 100 so Sloan can test a large batch by hand
-  // (2026-12-14); it goes back to 10 once that test is done.
-  const MAX_BATCH = 100;
+  // Conversations per batch. Temporarily 500 so Sloan can test large batches by hand
+  // (raised to 100 on 2026-12-14, to 500 on 2026-12-16); it goes back to 10 once that's done.
+  const MAX_BATCH = 500;
   const GAP_MS = 10000;   // pause between two sends
 
   // Problems that affect every send. The batch stops instead of repeating the same failure.
