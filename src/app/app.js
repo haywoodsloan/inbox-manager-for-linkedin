@@ -440,10 +440,14 @@
     const panel = h("div", { class: "menu-panel" });
     const item = (label, desc, fn) => h("button", { class: "menu-item", type: "button", onclick: () => { details.open = false; fn(); } },
       h("span", { class: "menu-label", text: label }), h("span", { class: "menu-desc", text: desc }));
-    panel.append(
+    // These start a task, so they are turned off while one runs (see renderStatus).
+    els.taskItems = [
       item("Sync new activity", "Reads conversations that changed since the last sync.", () => sync("new")),
       item("Full resync", "Reads every conversation in the folders below, and your connections, again. Picks up old conversations you archived or deleted on LinkedIn, and people you are no longer connected with.", () => sync("full")),
       item("Download message text", "Fetches each thread so search covers whole conversations. One request every 1.5 seconds.", () => downloadThreads()),
+    ];
+    panel.append(
+      ...els.taskItems,
       h("div", { class: "menu-sep" }),
       h("div", { class: "menu-head", text: "Folders to sync" }));
     for (const f of L.FOLDERS) {
@@ -795,7 +799,7 @@
       els.listBody.append(h("div", { class: "empty" },
         h("h2", { text: "Bring in your LinkedIn conversations" }),
         h("p", { text: "Keep LinkedIn open in a Firefox tab, then sync. The first sync reads every folder you picked and takes a minute or two." }),
-        h("button", { class: "btn btn-primary", type: "button", onclick: () => sync("new") }, "Sync now")));
+        h("button", { class: "btn btn-primary", type: "button", disabled: S.busy ? true : null, title: waitingFor() || null, onclick: () => sync("new") }, S.busy === "sync" ? "Syncing…" : "Sync now")));
       return;
     }
     if (!S.filtered.length) {
@@ -857,7 +861,7 @@
       class: cls + " maybe-download",
       type: "button",
       disabled: !!S.busy,
-      title: S.busy ? "Wait for the current task in the status bar to finish" : "One conversation every 1.5 seconds, " + time,
+      title: waitingFor() || "One conversation every 1.5 seconds, " + time,
       onclick: () => downloadThreads(S.maybe.slice()),
     }, S.busy === "threads" ? "Downloading messages…" : "Download " + (n === 1 ? "its" : "their") + " messages");
   }
@@ -957,7 +961,7 @@
 
   // Why archiving or deleting has to wait, or "" when it can go ahead.
   function changeBlocked() {
-    if (S.busy) return waitingFor() || "Wait for the current task to finish";
+    if (S.busy) return waitingFor();
     if (S.batch && S.batch.running) return "Wait for the batch to finish";
     return "";
   }
@@ -2289,15 +2293,19 @@
     refresh();
   }
 
-  // Why the send button is waiting, when a sync or a download is running.
+  // Why a control is turned off while a task in the status bar runs (a sync, a download, archiving,
+  // deleting or sending), or "" when none is running. It is the control's tooltip, and the send
+  // button's label.
   function waitingFor() {
+    if (!S.busy) return "";
     return {
       sync: "Wait for the sync to finish",
       threads: "Wait for the download to finish",
       archive: "Wait for the archiving to finish",
       unarchive: "Wait for the move to the inbox to finish",
       delete: "Wait for the deleting to finish",
-    }[S.busy] || "";
+      send: "Wait for the sending to finish",
+    }[S.busy] || "Wait for the current task in the status bar to finish";
   }
 
   // ---- macros in a message: {firstName}, {lastName}, {fullName} and {tag:...} ----
@@ -2971,6 +2979,7 @@
       sd.go.hidden = false;
       sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : group ? "Start group conversation" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
       sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || !!S.busy || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0 || mc.blocked;
+      sd.go.title = waitingFor();
       syncWho();
       return;
     }
@@ -3016,6 +3025,7 @@
       sd.cancel.textContent = "Close";
       sd.go.hidden = !again;
       sd.go.disabled = !!S.busy;
+      sd.go.title = waitingFor();
       sd.go.lastChild.textContent = waitingFor() || "Send to the " + again + " not sent";
     }
   }
@@ -3195,7 +3205,8 @@
     // A sync that started by itself leaves a note (such as Undo after archiving) and a problem
     // with storage in place; a problem with LinkedIn is shown again if it is still there.
     if (!auto || (S.error && S.error.code !== "storage")) hideError();
-    renderStatus();
+    // Everything that waits for the sync (Archive, Delete, Sync ...) turns off now, with the reason.
+    refresh({ keepFocus: true });
     if (S.batch) renderSendDialog();
     const seen = new Set();
     const walked = {};
@@ -3460,8 +3471,7 @@
     S.busy = "threads";
     S.stopRequested = false;
     hideError();
-    renderStatus();
-    renderList();
+    refresh({ keepFocus: true });
     if (S.batch) renderSendDialog();
     try {
       await ensureReady();
@@ -3579,7 +3589,9 @@
     const tip = !D.sync.lastSyncAt ? "" : "Last sync: " + fullTime(D.sync.lastSyncAt) + (checked ? ". Last looked for new messages: " + fullTime(AUTO.checkedAt) : "") +
       (every ? ". Looks for new messages " + (every === 1 ? "every minute" : "every " + every + " minutes") + " while this page is open." : ".");
     els.status.append(conn, prog, h("span", { class: "st-right", title: tip }, last));
-    els.syncBtn.disabled = !!S.busy;
+    // What starts a task waits for the one running, and its tooltip says so.
+    const wait = waitingFor();
+    for (const b of [els.syncBtn, ...(els.taskItems || [])]) { b.disabled = !!wait; b.title = wait; }
   }
 
   // ---------- refresh ----------

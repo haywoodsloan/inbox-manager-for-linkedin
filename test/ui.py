@@ -466,6 +466,31 @@ def run(pw):
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.15)
         pg.click("text=Stop"); idle(pg)
         check("Stop ends a sync cleanly", banner(pg) == "" and rows(pg) == total - 2, [banner(pg), rows(pg)])
+        # while a sync runs, what has to wait for it is turned off at once, and its tooltip says why
+        WAITS = """() => Array.from(document.querySelectorAll('.top-actions > .btn-primary, .d-archive, .d-delete, .sel-archive, .sel-delete')).filter(b => b.offsetParent)
+            .concat(Array.from(document.querySelectorAll('.menu-panel > .menu-item')))
+            .map(b => { const l = b.querySelector('.menu-label, span'); return [l ? l.textContent : b.textContent, b.disabled, b.title]; })"""
+        pg.locator("tr.row").first.click(); time.sleep(0.3)
+        pg.evaluate("__li.delay = 800")
+        pg.click(".top-actions .btn-primary"); time.sleep(0.2)
+        during = pg.evaluate(WAITS)
+        names = [n for n, _, _ in during]
+        check("during a sync: Sync, the menu's Sync new activity, Full resync and Download message text, and Archive and Delete are off at once",
+              all(d for _, d, _ in during) and {"Sync", "Sync new activity", "Full resync", "Download message text", "Archive", "Delete"} <= set(names), during)
+        check("and each says why in its tooltip", all(t == "Wait for the sync to finish" for _, _, t in during), during)
+        pg.evaluate("void (document.querySelector('.menu').open = true)"); time.sleep(0.1)
+        pg.screenshot(path=OUT + "/sync-controls-off.png")
+        pg.evaluate("void (document.querySelector('.menu').open = false)")
+        idle(pg)
+        after = pg.evaluate(WAITS)
+        check("after the sync they are on again, with their own tooltips", not any(d for _, d, _ in after) and dict((n, t) for n, _, t in after).get("Archive") == "Archive (e)", after)
+        # the selection bar's buttons too
+        pg.locator("tr.row >> nth=1 >> input[type=checkbox]").click(); time.sleep(0.2)
+        pg.click(".top-actions .btn-primary"); time.sleep(0.2)
+        sel = [x for x in pg.evaluate(WAITS) if x[0] in ("Archive", "Delete")]
+        check("during a sync the selection's Archive and Delete are off and say why", len(sel) >= 3 and all(d and t == "Wait for the sync to finish" for _, d, t in sel), sel)
+        idle(pg); pg.evaluate("__li.delay = 25")
+        pg.click(".sel-clear")
         check("no console errors (sync)", not pg.errs, pg.errs[:5])
         done(pg)
 
@@ -2286,8 +2311,12 @@ def run(pw):
         pg = page("?notab", wait_sync=False)
         time.sleep(0.5)
         check("live: no LinkedIn tab at the start: said quietly", "No LinkedIn tab is open" in pg.inner_text(".status") and banner(pg) == "", [pg.inner_text(".status"), banner(pg)])
-        pg.evaluate("(() => { __fake.tabs.push({id: 7, url: 'https://www.linkedin.com/messaging/', status: 'complete', active: false, windowId: 1}); LIM.app._auto.state.lastPing = 0; })()")
-        pg.evaluate("LIM.app._auto.tick()"); pg.wait_for_function(SYNCED, timeout=30000)
+        empty_btn = "(() => { const b = document.querySelector('.empty .btn-primary'); return b ? [b.textContent, b.disabled, b.title] : null; })()"
+        check("live: before the first sync the empty list offers Sync now", pg.evaluate(empty_btn) == ["Sync now", False, ""], pg.evaluate(empty_btn))
+        pg.evaluate("(() => { __li.delay = 800; __fake.tabs.push({id: 7, url: 'https://www.linkedin.com/messaging/', status: 'complete', active: false, windowId: 1}); LIM.app._auto.state.lastPing = 0; })()")
+        pg.evaluate("LIM.app._auto.tick()"); pg.wait_for_function("LIM.app._state.busy === 'sync'", timeout=10000); time.sleep(0.1)
+        check("live: while the first sync runs, the empty list's button is off and says why", pg.evaluate(empty_btn) == ["Syncing…", True, "Wait for the sync to finish"], pg.evaluate(empty_btn))
+        pg.evaluate("__li.delay = 25"); pg.wait_for_function(SYNCED, timeout=30000)
         check("live: the first sync runs once a LinkedIn tab answers", rows(pg) == total, rows(pg))
         check("no console errors (live, no tab)", not pg.errs, pg.errs[:5])
         done(pg)

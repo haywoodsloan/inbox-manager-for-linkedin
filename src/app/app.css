@@ -131,17 +131,19 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   white-space: nowrap;
   cursor: pointer;
 }
-.btn:hover { background: var(--hover); }
-.btn:disabled { opacity: 0.55; cursor: default; }
+/* A button that can't be used now looks faded, shows a "not allowed" pointer and doesn't
+   light up under the mouse; its tooltip says why (a sync, for example). */
+.btn:hover:not(:disabled) { background: var(--hover); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--teal); border-color: var(--teal); color: #fff; }
-.btn-primary:hover { background: var(--teal-ink); }
+.btn-primary:hover:not(:disabled) { background: var(--teal-ink); }
 @media (prefers-color-scheme: dark) { .btn-primary { color: #06201e; } }
 .btn-quiet { border-color: transparent; background: transparent; color: var(--graphite); }
-.btn-quiet:hover { background: var(--hover); color: var(--ink); }
+.btn-quiet:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 .btn-danger { color: var(--alert); }
-.btn-danger:hover { background: var(--alert-wash); color: var(--alert); }
+.btn-danger:hover:not(:disabled) { background: var(--alert-wash); color: var(--alert); }
 .btn-danger-solid { background: var(--alert); border-color: var(--alert); color: #fff; }
-.btn-danger-solid:hover { background: var(--alert); filter: brightness(0.92); }
+.btn-danger-solid:hover:not(:disabled) { background: var(--alert); filter: brightness(0.92); }
 @media (prefers-color-scheme: dark) { .btn-danger-solid { color: #2a0b07; } }
 .linklike { border: 0; background: none; padding: 0; margin-left: 10px; color: var(--teal); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
@@ -311,7 +313,8 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   box-shadow: 0 10px 28px rgba(16, 24, 40, 0.16);
 }
 .menu-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
-.menu-item:hover { background: var(--hover); }
+.menu-item:hover:not(:disabled) { background: var(--hover); }
+.menu-item:disabled { opacity: 0.5; cursor: not-allowed; }
 .menu-label { display: block; font-weight: 620; }
 .menu-desc { display: block; font-size: var(--small); color: var(--graphite); }
 .menu-sep { height: 1px; background: var(--rule); margin: 6px 4px; }
