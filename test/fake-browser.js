@@ -326,7 +326,7 @@
       if (up.size !== rc.file.byteSize || up.name !== rc.file.name || up.mediaType !== rc.file.mediaType) return bad("file details do not match the upload");
       files.push(rc.file);
     }
-    if (files.length > 1) return bad("more than one file in a message");
+    if (files.length > 10) return bad("more than ten files in a message");
     // A message needs text, unless it carries a file.
     if (keys(b.message.body) !== "text,attributes" || typeof b.message.body.text !== "string" || (!b.message.body.text && !files.length)) return bad("message body");
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(b.message.originToken)) return bad("originToken");

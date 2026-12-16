@@ -1641,6 +1641,8 @@ def run(pw):
         PDF = {"name": "plan.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 " + b"x" * 2100}
         PNG = {"name": "shot.png", "mimeType": "image/png", "buffer": bytes([137, 80, 78, 71]) + b"y" * 600}
         ZIP = {"name": "bundle.zip", "mimeType": "application/zip", "buffer": b"PK" * 10}
+        TXT = {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello notes"}
+        def txt(i): return {"name": "extra-%d.txt" % i, "mimeType": "text/plain", "buffer": (b"extra %d " % i) * 20}
         REPLY = ".composer .file-input"
         DLG = ".send-dlg .file-input"
 
@@ -1653,9 +1655,11 @@ def run(pw):
         check("an attached file is listed with its size", files_in(".composer") == ["plan.pdf"] and "2 KB" in pg.inner_text(".composer .files") and pg.inner_text(".composer-status") == "", [files_in(".composer"), pg.inner_text(".composer .files")])
         check("with a file attached, Send works without text", not pg.locator(".composer .btn-primary").is_disabled())
         pg.set_input_files(REPLY, files=[PNG])
-        check("a second file takes the place of the first", files_in(".composer") == ["shot.png"] and pg.inner_text(".composer .attach-btn") == "Replace file", files_in(".composer"))
+        check("a second file is added next to the first", files_in(".composer") == ["plan.pdf", "shot.png"] and pg.inner_text(".composer .attach-btn") == "Attach files", [files_in(".composer"), pg.inner_text(".composer .attach-btn")])
         pg.click(".composer .file .chip-x"); time.sleep(0.1)
-        check("an attached file can be removed", files_in(".composer") == [] and pg.locator(".composer .btn-primary").is_disabled())
+        check("an attached file can be removed, and the others stay", files_in(".composer") == ["shot.png"], files_in(".composer"))
+        pg.click(".composer .file .chip-x"); time.sleep(0.1)
+        check("with the last one removed, Send needs text again", files_in(".composer") == [] and pg.locator(".composer .btn-primary").is_disabled())
         pg.set_input_files(REPLY, files=[PDF])
         big_file(REPLY)
         check("a file over 20 MB is refused and the attached one stays", "up to 20 MB" in pg.inner_text(".composer-status") and files_in(".composer") == ["plan.pdf"], [pg.inner_text(".composer-status"), files_in(".composer")])
@@ -1679,6 +1683,41 @@ def run(pw):
         pg.evaluate("() => { const dt = new DataTransfer(); dt.items.add(new File(['hello'], 'notes.txt', {type: 'text/plain'})); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true})); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
         check("a file dropped on the reply box is attached", files_in(".composer") == ["notes.txt"], files_in(".composer"))
         pg.click(".composer .file .chip-x"); time.sleep(0.1)
+
+        # ---- several files in one reply
+        check("the file picker lets you pick several files at once", pg.get_attribute(REPLY, "multiple") is not None)
+        pg.set_input_files(REPLY, files=[PDF, PNG, TXT])
+        check("several files picked at once are all attached, in order", files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"] and pg.inner_text(".composer-status") == "", [files_in(".composer"), pg.inner_text(".composer-status")])
+        pg.set_input_files(REPLY, files=[ZIP, dict(ZIP, name="old.zip"), dict(ZIP, name="tool.exe")])
+        st = pg.inner_text(".composer-status")
+        check("several refused files share one short note that names them", st.startswith("3 files are kinds LinkedIn does not take in messages: bundle.zip, old.zip and tool.exe.") and st.count("It takes") == 1 and files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"], st)
+        pg.evaluate("() => { const dt = new DataTransfer(); dt.items.add(new File(['hello notes'], 'notes.txt', {type: 'text/plain', lastModified: 1})); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
+        check("a different file with the same name is still attached", files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt", "notes.txt"], files_in(".composer"))
+        pg.click(".composer .file:last-child .chip-x"); time.sleep(0.1)
+        # set_input_files makes a new File each time; a file the page already has is the same one
+        pg.evaluate("() => { const f = LIM.app._state.files[Object.keys(LIM.app._state.files)[0]][0]; const dt = new DataTransfer(); dt.items.add(f); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
+        check("a file that is already attached is not added twice", files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"] and "plan.pdf is already attached." in pg.inner_text(".composer-status"), [files_in(".composer"), pg.inner_text(".composer-status")])
+        pg.set_input_files(REPLY, files=[txt(i) for i in range(1, 10)])
+        st = pg.inner_text(".composer-status")
+        btn_title = pg.get_attribute(".composer .attach-btn", "title")
+        check("ten is the most: the rest are named as left out", len(files_in(".composer")) == 10 and files_in(".composer")[-1] == "extra-7.txt" and "A message can carry up to 10 files, so extra-8.txt and extra-9.txt were not attached." in st, [files_in(".composer"), st])
+        check("with ten attached, Attach files is greyed out and says why", pg.locator(".composer .attach-btn").is_disabled() and "up to 10 files. Remove one" in btn_title, btn_title)
+        box = pg.evaluate("(() => { const l = document.querySelector('.composer .files').getBoundingClientRect(); const s = document.querySelector('.composer .btn-primary').getBoundingClientRect(); return {list: l.height, send: s.bottom, win: innerHeight}; })()")
+        check("ten files take about two lines under the reply box, and Send stays in view", box["list"] <= 86 and box["send"] <= box["win"], box)
+        pg.screenshot(path=OUT + "/30b-reply-ten-files.png")
+        for _ in range(7):
+            pg.click(".composer .file:last-child .chip-x"); time.sleep(0.05)
+        check("removing one turns Attach files back on", not pg.locator(".composer .attach-btn").is_disabled() and files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"], files_in(".composer"))
+        pg.evaluate("(() => { window.__notes = []; new MutationObserver(() => __notes.push(document.querySelector('.composer-status').textContent)).observe(document.querySelector('.composer-status'), {childList: true, characterData: true, subtree: true}); })()")
+        pg.click(".composer-input"); pg.keyboard.type("Three files")
+        n0, u0 = len(posts(pg)), len(uploads())
+        pg.keyboard.press("Control+Enter"); sent_note()
+        last = posts(pg)[-1]["body"]
+        rc = last["message"]["renderContentUnions"]
+        check("several files go out together in one message, in order", len(posts(pg)) == n0 + 1 and last["message"]["body"]["text"] == "Three files" and [r["file"]["name"] for r in rc] == ["plan.pdf", "shot.png", "notes.txt"] and len(uploads()) == u0 + 3, [len(posts(pg)) - n0, rc])
+        notes = pg.evaluate("__notes")
+        check("the line beside Send says which file is going up", "Uploading file 1 of 3" in notes and "Uploading file 3 of 3" in notes, notes)
+        check("the thread names all three files", "plan.pdf, shot.png, notes.txt" in pg.inner_text(".msgs"), pg.inner_text(".msgs")[-200:])
         setq(pg, "")
 
         # ---- one message with a file to several conversations, each separately
@@ -1688,13 +1727,16 @@ def run(pw):
         check("with two or more people, the dialog asks how to send, separately by default", pg.locator(".send-mode").is_visible() and pg.is_checked(".send-mode input[value=separate]"))
         pg.set_input_files(DLG, files=[PDF])
         check("the file is listed in the dialog", files_in(".send-dlg") == ["plan.pdf"] and "own copy of the file" in pg.inner_text(".dlg-under"), pg.inner_text(".dlg-under"))
+        pg.set_input_files(DLG, files=[PNG])
+        pg.screenshot(path=OUT + "/30c-dialog-two-files.png")
+        check("a second file joins it, and the note counts them", files_in(".send-dlg") == ["plan.pdf", "shot.png"] and "own copy of the 2 files" in pg.inner_text(".dlg-under"), [files_in(".send-dlg"), pg.inner_text(".dlg-under")])
         pg.click(".dlg-text"); pg.keyboard.type("Sharing the plan with each of you")
         n0, u0 = len(posts(pg)), len(uploads())
         pg.click(go); finished(pg)
         new = [p["body"] for p in posts(pg)[n0:]]
-        assets = [p["message"]["renderContentUnions"][0]["file"]["assetUrn"] for p in new]
-        check("each conversation gets the text with its own copy of the file", states(pg) == ["sent", "sent", "sent"] and len(new) == 3 and len(set(assets)) == 3 and len(uploads()) == u0 + 3 and all(p["message"]["body"]["text"] == "Sharing the plan with each of you" for p in new), [states(pg), len(new), assets])
-        check("the progress names the file", "Attached: plan.pdf (2 KB)" in pg.inner_text(".send-dlg"))
+        assets = [r["file"]["assetUrn"] for p in new for r in p["message"]["renderContentUnions"]]
+        check("each conversation gets the text with its own copy of both files", states(pg) == ["sent", "sent", "sent"] and len(new) == 3 and all([r["file"]["name"] for r in p["message"]["renderContentUnions"]] == ["plan.pdf", "shot.png"] for p in new) and len(set(assets)) == 6 and len(uploads()) == u0 + 6 and all(p["message"]["body"]["text"] == "Sharing the plan with each of you" for p in new), [states(pg), len(new), assets])
+        check("the progress names the files", "Attached: plan.pdf (2 KB), shot.png (604 bytes)" in pg.inner_text(".send-dlg"), pg.inner_text(".send-files"))
         close_dialog(); idle(pg)
 
         # ---- one group conversation

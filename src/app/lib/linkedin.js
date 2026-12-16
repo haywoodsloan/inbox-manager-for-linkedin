@@ -26,9 +26,10 @@
   const MAX_MESSAGE_LENGTH = 8000; // LinkedIn's limit for messages and for InMail
   const MAX_SUBJECT_LENGTH = 200;  // InMail subject
   const MAX_FILE_BYTES = 20 * 1024 * 1024; // LinkedIn's limit for a file in a message (20 MB)
-  // Files per message. The LinkedIn website attaches one file to a message; this is the only
-  // form that has been seen to work, so a message carries at most one.
-  const MAX_ATTACHMENTS = 1;
+  // Files per message. The LinkedIn website's message box keeps a list of attached files and
+  // sends them all with the message, one renderContentUnions entry each, and names no limit
+  // (msg-ui, 2026-12-16). Ten keeps a message, and its uploads, to a sensible size.
+  const MAX_ATTACHMENTS = 10;
   const MAX_GROUP = 49; // people in a group conversation besides you (LinkedIn allows 50 members)
   // Editing a message you sent. LinkedIn allows it for 60 minutes after sending, and only the
   // text changes (LinkedIn Help a550661).
@@ -342,20 +343,21 @@
   }
 
   // Can this file go with a message? Takes a File (or anything with name and size). Returns
-  // { ok, reason, name, size, mediaType, uploadType }: pictures are uploaded as photos, every
-  // other file as a document, the same way the LinkedIn website does.
+  // { ok, reason, problem, name, size, mediaType, uploadType }: pictures are uploaded as photos,
+  // every other file as a document, the same way the LinkedIn website does. `problem` says what
+  // is wrong in one word (name, long-name, kind, empty, size), so several files can share a note.
   function checkFile(f) {
     const name = f && typeof f.name === "string" ? f.name.trim() : "";
     const size = f && typeof f.size === "number" && isFinite(f.size) ? f.size : -1;
     const ext = (name.match(/\.([A-Za-z0-9]+)$/) || [])[1];
     const mediaType = ext ? FILE_TYPES[ext.toLowerCase()] || "" : "";
-    const out = { ok: false, reason: "", name, size, mediaType, uploadType: /^image\//.test(mediaType) ? "MESSAGING_PHOTO_ATTACHMENT" : "MESSAGING_FILE_ATTACHMENT" };
+    const out = { ok: false, reason: "", problem: "", name, size, mediaType, uploadType: /^image\//.test(mediaType) ? "MESSAGING_PHOTO_ATTACHMENT" : "MESSAGING_FILE_ATTACHMENT" };
     const label = name || "This file";
-    if (!name || /[\u0000-\u001f\u007f]/.test(name)) out.reason = "This file has no usable name.";
-    else if (name.length > 255) out.reason = "The file name is too long for LinkedIn. Rename the file to under 255 characters.";
-    else if (!mediaType) out.reason = label + ": LinkedIn does not take this kind of file in messages. It takes " + FILE_KINDS + ".";
-    else if (size <= 0) out.reason = label + " is empty.";
-    else if (size > MAX_FILE_BYTES) out.reason = label + " is " + formatBytes(size) + ". LinkedIn takes files up to " + formatBytes(MAX_FILE_BYTES) + ".";
+    if (!name || /[\u0000-\u001f\u007f]/.test(name)) { out.problem = "name"; out.reason = "This file has no usable name."; }
+    else if (name.length > 255) { out.problem = "long-name"; out.reason = "The file name is too long for LinkedIn. Rename the file to under 255 characters."; }
+    else if (!mediaType) { out.problem = "kind"; out.reason = label + ": LinkedIn does not take this kind of file in messages. It takes " + FILE_KINDS + "."; }
+    else if (size <= 0) { out.problem = "empty"; out.reason = label + " is empty."; }
+    else if (size > MAX_FILE_BYTES) { out.problem = "size"; out.reason = label + " is " + formatBytes(size) + ". LinkedIn takes files up to " + formatBytes(MAX_FILE_BYTES) + "."; }
     else out.ok = true;
     return out;
   }
@@ -598,8 +600,9 @@
       return { assetUrn: res.urn, byteSize: chk.size, mediaType: chk.mediaType, name: chk.name };
     }
 
-    // Sends one message, with any files in p.files (uploaded first, each time: every message
-    // gets its own copy). Never repeats the send by itself. To repeat a send whose result is
+    // Sends one message, with any files in p.files (uploaded first, one after another, each time:
+    // every message gets its own copy; p.onUpload(index, count, name) hears of each one before it
+    // starts). Never repeats the send by itself. To repeat a send whose result is
     // unknown, pass the same originToken with dedupe: true, which is how the LinkedIn website
     // asks LinkedIn to drop a duplicate.
     async function post(target, text, o) {
@@ -615,7 +618,10 @@
       if (target.inmail && cleanSubject(target.subject).length > MAX_SUBJECT_LENGTH) throw new LinkedInError("rejected", "An InMail subject can be up to " + MAX_SUBJECT_LENGTH + " characters.");
       const originToken = p.originToken || newOriginToken();
       const attachments = [];
-      for (const f of files) attachments.push(await uploadFile(f));
+      for (const f of files) {
+        if (typeof p.onUpload === "function") p.onUpload(attachments.length, files.length, f.name);
+        attachments.push(await uploadFile(f));
+      }
       const j = await request({
         method: "POST",
         path: SEND_PATH,
