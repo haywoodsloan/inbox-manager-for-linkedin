@@ -146,8 +146,14 @@
     return pt && (pt.member || pt.organization) ? normParticipant(p).name : "";
   }
 
+  // What LinkedIn lists with a message (renderContent) that counts as an attachment: a file, a
+  // picture, a video or a voice message. A GIF from LinkedIn's picker, a shared post and a quoted
+  // or forwarded message are listed there too, but are not attachments.
+  const ATTACHMENT_KINDS = ["file", "vectorImage", "video", "audio"];
+
   function normMessage(e, meUrn) {
     const m = e || {};
+    const rc = Array.isArray(m.renderContent) ? m.renderContent : [];
     const senderUrn = (m.sender && m.sender.hostIdentityUrn) || (m.actor && m.actor.hostIdentityUrn) || "";
     const format = typeof m.messageBodyRenderFormat === "string" ? m.messageBodyRenderFormat : "DEFAULT";
     const out = {
@@ -161,9 +167,11 @@
       // LinkedIn shows a message under its sender. The actor, who may have sent it for them,
       // is left out of some messages, such as the first one of a message request.
       senderName: nameOf(m.sender) || nameOf(m.actor),
-      attachments: Array.isArray(m.renderContent) ? m.renderContent.length : 0,
+      // Everything LinkedIn lists with the message, and of that the attachments.
+      attachments: rc.length,
+      attached: rc.filter((r) => r && typeof r === "object" && ATTACHMENT_KINDS.some((k) => r[k])).length,
     };
-    const files = (Array.isArray(m.renderContent) ? m.renderContent : []).map((r) => (r && r.file && typeof r.file.name === "string" ? r.file.name.trim().slice(0, 200) : "")).filter(Boolean);
+    const files = rc.map((r) => (r && r.file && typeof r.file.name === "string" ? r.file.name.trim().slice(0, 200) : "")).filter(Boolean);
     if (files.length) out.files = files.slice(0, 10);
     if (format === "RECALLED") out.recalled = true;
     if (format === "EDITED") out.edited = true;

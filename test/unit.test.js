@@ -120,6 +120,10 @@ t("normalize: message kinds, folders, reply switch", () => {
   assert.strictEqual(msg({ messageBodyRenderFormat: "EDITED" }).edited, true);
   assert.strictEqual(msg({ body: null, renderContentFallbackText: "fallback" }).text, "fallback");
   assert.strictEqual(msg({ renderContent: [{ file: {} }, { file: {} }] }).attachments, 2);
+  // attached: files, pictures, videos and voice messages; not a GIF, a shared post or a quote
+  const rc = [{ file: { name: "a.pdf" } }, { vectorImage: {} }, { video: {} }, { audio: {} }, { externalMedia: {} }, { hostUrnData: {} }, { repliedMessageContent: {} }, { forwardedMessageContent: {} }, null, "x"];
+  assert.deepStrictEqual([msg({ renderContent: rc }).attachments, msg({ renderContent: rc }).attached, msg({ renderContent: rc }).files], [10, 4, ["a.pdf"]]);
+  assert.deepStrictEqual([msg({}).attachments, msg({}).attached, msg({ renderContent: null }).attached], [0, 0, 0]);
   const folder = (cats) => L.normConversation({ entityUrn: CONV, categories: cats }, ME).folder;
   assert.deepStrictEqual([folder(["INBOX", "PRIMARY_INBOX"]), folder(["ARCHIVE", "PRIMARY_INBOX"]), folder(["SECONDARY_INBOX"]), folder(["MESSAGE_REQUEST_PENDING", "INBOX"]), folder(["SPAM"]), folder([])], ["focused", "archived", "other", "requests", "spam", "focused"]);
   const seen = ["UPDATE_MESSAGE_REQUEST_STATE", "ADD_PARTICIPANT", "CREATE_NEW_GROUP_CHAT", "RENAMED_CONVERSATION", "CREATE_LINKEDIN_VIRTUAL_MEETING", "REMOVE_PARTICIPANT", "CREATE_GROUP_CHAT_LINK"].map((f) => ({ disabledFeature: f }));
