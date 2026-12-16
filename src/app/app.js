@@ -172,7 +172,7 @@
       hasNote: !!note.trim(),
       hasThread: !!thread,
       degree: deg,
-      // What the message filters (message:, theirlast: ...) see; worked out the first time one asks.
+      // What the message filters (message:, has:attachment) see; worked out the first time one asks.
       get msg() { return msgView || (msgView = Q.messageView(conv, thread)); },
       displayName,
       // For headings and sentences: a group named after everyone in it is cut short.
@@ -297,6 +297,9 @@
     els.qclear = h("button", { class: "q-clear", type: "button", title: "Clear filter", "aria-label": "Clear filter" }, icon("close"));
     els.qbar = h("div", { class: "q-bar" }, h("span", { class: "q-icon" }, icon("search")), els.qfield, els.qclear);
     els.qdiag = h("div", { class: "q-diag", id: "q-diag", "aria-live": "polite" });
+    // Right under the search bar: how many more conversations might match, and the button that
+    // downloads their messages. See renderMaybe().
+    els.qmaybe = h("div", { class: "q-maybe", role: "status", hidden: true });
     els.suggest = h("ul", { class: "q-suggest", id: "q-suggest", role: "listbox", hidden: true });
     els.syncBtn = h("button", { class: "btn btn-primary", type: "button", dataset: { tip: SYNC_TIP } }, icon("sync"), h("span", { text: "Sync" }));
     els.syncMenu = buildSyncMenu();
@@ -305,7 +308,7 @@
     els.sideToggle = h("button", { class: "btn btn-quiet side-toggle", type: "button", "aria-label": "Show saved filters" }, icon("menu"));
     els.top = h("header", { class: "top" },
       els.sideToggle,
-      h("div", { class: "q-wrap" }, els.qbar, els.qdiag, els.suggest),
+      h("div", { class: "q-wrap" }, els.qbar, els.qmaybe, els.qdiag, els.suggest),
       h("div", { class: "top-actions" }, els.newBtn, els.helpBtn, els.syncBtn, els.syncMenu));
 
     els.banner = h("div", { class: "banner", role: "alert", hidden: true });
@@ -493,39 +496,42 @@
 
   function buildHelp() {
     const dlg = h("dialog", { class: "help", "aria-labelledby": "help-title" });
-    const rows = Object.keys(Q.KEYS).map((k) => {
+    // One row per filter; a list of values is written once (is:unread | read ...), and since: and
+    // before: share a row.
+    const rows = Object.keys(Q.KEYS).filter((k) => k !== "before").map((k) => {
       const spec = Q.KEYS[k];
-      let ex;
-      if (spec.values === "date") ex = k + ":7d";
-      else if (spec.values && typeof spec.values === "object") ex = Object.keys(spec.values).map((v) => k + ":" + v).join("  ");
-      else ex = spec.example || k + ":text";
-      return h("tr", {}, h("td", {}, h("code", { text: ex })), h("td", { text: spec.help }));
+      let ex = spec.example || k + ":text", help = spec.help;
+      if (k === "since") { ex = "since:7d  before:2026-12-01"; help = "Active since, or before, a date: 7d, 2w, 3m, 1y, today or 2026-12-01"; }
+      else if (spec.values && typeof spec.values === "object") ex = k + ":" + Object.keys(spec.values).join(" | ");
+      return h("tr", {}, h("td", {}, h("code", { text: ex })), h("td", { text: help }));
     });
     const keys = [
       ["/", "Focus the filter"],
-      ["j or ↓", "Next conversation"],
-      ["k or ↑", "Previous conversation"],
-      ["Enter", "Open the conversation"],
-      ["x", "Select or unselect"],
-      ["Shift+x", "Select every row from the one picked last"],
+      ["j k  ↓ ↑", "Next, previous"],
+      ["Enter", "Open"],
+      ["x", "Select (Shift: a range)"],
       ["n", "New message"],
-      ["e", "Archive the selected conversations, or else the current one (again: move back to the inbox)"],
-      ["# or Delete", "Delete the selected conversations, or else the current one (asks first)"],
-      ["Ctrl+Enter", "Send the message you are writing, or save the message you are editing"],
-      ["Esc", "Close suggestions, leave the filter or stop editing a message. In the list: clear the selection, then close the details"],
-    ].map(([k, d]) => h("tr", {}, h("td", {}, h("kbd", { text: k })), h("td", { text: d })));
+      ["e", "Archive, or back to the inbox"],
+      ["#  Delete", "Delete (asks first)"],
+      ["Ctrl+Enter", "Send, or save an edit"],
+      ["Esc", "Close, or step back"],
+    ];
+    // Two pairs of columns: the first half of the keys on the left, the rest on the right.
+    const half = Math.ceil(keys.length / 2);
+    const keyRows = keys.slice(0, half).map(([k, d], i) => h("tr", {},
+      h("td", {}, h("kbd", { text: k })), h("td", { text: d }),
+      ...(keys[i + half] ? [h("td", {}, h("kbd", { text: keys[i + half][0] })), h("td", { text: keys[i + half][1] })] : [h("td"), h("td")])));
+    const example = (text) => h("p", { class: "help-example" }, h("code", { text }));
     dlg.append(
       h("div", { class: "help-head" }, h("h2", { id: "help-title", text: "Filters and shortcuts" }),
         h("button", { class: "btn btn-quiet", type: "button", onclick: () => dlg.close(), "aria-label": "Close" }, icon("close"))),
-      h("p", { text: "Combine words and filters. Every part has to match. Put - in front of any part to exclude it, and quotes around phrases." }),
-      h("p", { class: "help-example" }, h("code", { text: 'folder:focused from:them since:30d -tag:done "budget"' })),
-      h("p", { class: "help-after", text: "Put or between parts when either one is enough, and parentheses around parts that belong together. and is the same as a space. Parts next to each other group before or does: a b or c means (a b) or c. To look for the word and or or itself, put it in quotes." }),
-      h("p", { class: "help-example" }, h("code", { text: "folder:focused (is:unread or tag:vip)  -(tag:done or tag:later)" })),
+      h("p", { text: "Every part has to match. Put or between parts when either will do, parentheses around a group, quotes around a phrase, and - in front of a part to leave it out." }),
+      example('folder:focused (is:unread or tag:vip) -tag:done "budget"'),
       h("table", {}, h("tbody", {}, rows)),
-      h("p", { class: "help-after", text: "message: and last: look only at what people wrote: message text, InMail subjects and file names. Put mine: or theirs: before the text for who wrote it. In a group, theirs: means anyone but you. Until a conversation's messages are downloaded, only its latest message is known: the list says how many more might match and offers to download them." }),
-      h("p", { class: "help-example" }, h("code", { text: 'from:them last:theirs:"?"  -last:mine:"following up"' })),
+      h("p", { class: "help-after", text: "message: and has:attachment take last: for only the latest message, and mine: or theirs: for who sent it. An attachment is a file, picture, video or voice message." }),
+      example('message:last:theirs:"next week"  has:mine:attachment'),
       h("h3", { text: "Keyboard" }),
-      h("table", {}, h("tbody", {}, keys)));
+      h("table", { class: "help-keys" }, h("tbody", {}, keyRows)));
     return dlg;
   }
 
@@ -594,7 +600,7 @@
       if (t.neg) wrap.append(h("span", { class: "tk-neg", text: "-" }));
       if (t.type === "filter") {
         wrap.append(h("span", { class: "tk-key", text: q.slice(t.keyStart, t.keyEnd) }), h("span", { class: "tk-colon", text: ":" }));
-        if (t.sub) wrap.append(h("span", { class: "tk-sub", text: q.slice(t.subStart, t.subEnd) }), h("span", { class: "tk-colon", text: ":" }));
+        for (const x of t.subs || []) wrap.append(h("span", { class: "tk-sub", text: q.slice(x.start, x.end) }), h("span", { class: "tk-colon", text: ":" }));
         wrap.append(h("span", { class: "tk-val", text: q.slice(t.valueStart, t.valueEnd) }));
       } else if (t.type === "phrase") {
         wrap.append(h("span", { class: "tk-phrase", text: q.slice(t.start + (t.neg ? 1 : 0), t.end) }));
@@ -794,6 +800,7 @@
   function renderList() {
     S.lastListRender = Date.now();
     renderToolbar();
+    renderMaybe();
     const top = els.listBody.scrollTop;
     if (els.moreObserver) els.moreObserver.disconnect();
     clear(els.listBody);
@@ -809,11 +816,10 @@
       const maybe = S.maybe.length;
       els.listBody.append(h("div", { class: "empty" },
         h("h2", { text: maybe ? "No conversations match yet" : "No conversations match this filter" }),
-        h("p", { text: maybe ? maybeText() : S.parsed && S.parsed.errors.length ? "Fix the part of the filter that is underlined in red." : "Remove a part of the filter to widen the search." }),
-        h("div", { class: "empty-actions" }, maybe ? maybeButton("btn btn-primary") : null, h("button", { class: "btn", type: "button", onclick: () => setQuery("") }, "Clear filter"))));
+        h("p", { text: maybe ? "Some might, once their messages are downloaded. The note under the search bar downloads them." : S.parsed && S.parsed.errors.length ? "Fix the part of the filter that is underlined in red." : "Remove a part of the filter to widen the search." }),
+        h("div", { class: "empty-actions" }, h("button", { class: "btn", type: "button", onclick: () => setQuery("") }, "Clear filter"))));
       return;
     }
-    if (S.maybe.length) els.listBody.append(h("div", { class: "list-note", role: "status" }, h("span", { class: "list-note-text", text: maybeText() }), maybeButton("btn")));
     const terms = Q.highlightTerms(S.parsed);
     const allSel = S.filtered.every((c) => S.selected.has(c.urn));
     const someSel = !allSel && S.filtered.some((c) => S.selected.has(c.urn));
@@ -849,8 +855,16 @@
     els.listBody.scrollTop = top;
   }
 
-  // Conversations that a message filter (message:, theirlast: ...) can't decide on, because
-  // not all of their messages are downloaded, are counted and can be downloaded from the list.
+  // Conversations that a message filter (message:, has:attachment) can't decide on, because
+  // not all of their messages are downloaded: whenever there are any, with or without matches,
+  // the note under the search bar counts them and downloads them.
+  function renderMaybe() {
+    const n = S.maybe.length;
+    els.qmaybe.hidden = !n;
+    clear(els.qmaybe);
+    if (n) els.qmaybe.append(h("span", { class: "q-maybe-text", text: maybeText() }), maybeButton("btn"));
+  }
+
   function maybeText() {
     const n = S.maybe.length;
     return (S.filtered.length ? plural(n, "more conversation") : plural(n, "conversation")) + " might match. Not all of " + (n === 1 ? "its" : "their") + " messages are downloaded yet.";
@@ -1871,7 +1885,7 @@
   function recordSent(urn, sent, person, inmail, people) {
     const at = sent.at || Date.now();
     const files = Array.isArray(sent.files) ? sent.files.slice() : [];
-    const m = { urn: sent.urn || "", at, text: sent.text, subject: sent.subject || "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: files.length };
+    const m = { urn: sent.urn || "", at, text: sent.text, subject: sent.subject || "", system: false, fromMe: true, senderUrn: D.me ? D.me.urn : "", senderName: D.me ? fullName(D.me) : "", attachments: files.length, attached: files.length };
     if (files.length) m.files = files;
     let conv = urn ? D.conversations[urn] : null;
     const members = people && people.length ? people : person ? [person] : null;

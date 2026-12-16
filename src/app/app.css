@@ -255,6 +255,20 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .tk-error .tk-key, .tk-error .tk-sub, .tk-error .tk-val { color: var(--alert); }
 .tk-warning { text-decoration: underline wavy #c28a00; text-underline-offset: 5px; }
 
+/* Under the search bar: conversations that might match once their messages are downloaded. */
+.q-maybe {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--radius);
+  background: var(--indigo-wash);
+  color: var(--indigo);
+  font-size: 13px;
+  font-weight: 540;
+}
+.q-maybe-text { flex: 1; min-width: 0; }
 .q-diag {
   min-height: 22px;
   padding: 4px 2px 0 36px;
@@ -476,19 +490,6 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .empty h2 { font-size: 20px; font-weight: 700; margin-bottom: 8px; }
 .empty p { color: var(--graphite); margin-bottom: 18px; }
 .empty-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-.list-note {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 10px 12px 2px;
-  padding: 6px 6px 6px 12px;
-  border-radius: var(--radius);
-  background: var(--indigo-wash);
-  color: var(--indigo);
-  font-size: 13px;
-  font-weight: 540;
-}
-.list-note-text { flex: 1; }
 
 /* ---------- detail ---------- */
 
@@ -855,7 +856,7 @@ textarea.subject-input { display: block; height: auto; min-height: 36px; margin-
 /* ---------- help ---------- */
 
 .help {
-  width: min(680px, calc(100vw - 32px));
+  width: min(740px, calc(100vw - 32px));
   max-height: calc(100vh - 64px);
   padding: 20px 24px;
   border: 1px solid var(--rule-strong);
@@ -867,10 +868,13 @@ textarea.subject-input { display: block; height: auto; min-height: 36px; margin-
 .help-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .help h2 { font-size: 18px; font-weight: 720; }
 .help h3 { font-size: 14px; font-weight: 680; margin: 18px 0 6px; }
-.help p { color: var(--graphite); margin-bottom: 8px; max-width: 64ch; }
+.help p { color: var(--graphite); margin-bottom: 8px; }
 .help table { width: 100%; border-collapse: collapse; }
 .help td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
-.help td:first-child { width: 46%; }
+.help td:first-child { width: 62%; }
+.help .help-keys td { width: auto; white-space: nowrap; }
+.help .help-keys td:nth-child(odd) { padding-right: 10px; }
+.help .help-keys td:nth-child(2) { padding-right: 24px; }
 .help code, .help kbd {
   font-family: var(--sans);
   font-variation-settings: "MONO" 1;

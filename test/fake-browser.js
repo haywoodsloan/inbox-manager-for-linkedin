@@ -126,6 +126,23 @@
     if (i === 7) Object.assign(c.messages[0], { sender: c.otherP, actor: null });
     c.unread = i % 6 === 1 ? 1 : 0;
   });
+  // Attachments, for the attachment filters (last:mine:has:attachment ...): pictures, files, a video
+  // and a voice message, early and late, from you and from them. A GIF from the picker, a shared
+  // post and a quoted message come in renderContent too, but are not attachments.
+  const attachTo = (i, fromMe, nth, rc) => {
+    const ms = li.convs[i].messages.filter((x) => x.messageBodyRenderFormat !== "SYSTEM" && (x.sender.hostIdentityUrn === li.me.urn) === fromMe);
+    ms[nth < 0 ? ms.length + nth : nth].renderContent.push(rc);
+  };
+  const fileRc = (name, mediaType) => ({ file: { name, mediaType, byteSize: 18000, url: "https://www.linkedin.com/dms/" + name.length + "/messaging-attachmentFile/0" } });
+  attachTo(10, false, 0, { vectorImage: { rootUrl: "https://media.licdn.com/dms/image/v2/x/" } });
+  attachTo(11, true, 0, fileRc("Onboarding checklist.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+  attachTo(14, true, -1, { video: { duration: 12 } });
+  attachTo(15, false, -1, fileRc("Writers meetup agenda.pdf", "application/pdf"));
+  attachTo(18, false, -1, { externalMedia: { title: "thumbs up" } });
+  attachTo(18, true, 0, { hostUrnData: { type: "FEED_UPDATE", hostUrn: "urn:li:activity:7000000000000000001" } });
+  attachTo(19, true, -1, { audio: { duration: 7 } });
+  attachTo(19, false, 0, { repliedMessageContent: { originalMessage: {} } });
+  attachTo(21, true, -1, { vectorImage: { rootUrl: "https://media.licdn.com/dms/image/v2/y/" } });
   // a group conversation
   const g = addConv({ id: "2-G1", other: "urn:li:fsd_profile:P0", otherP: member(people[0], "urn:li:fsd_profile:P0"), created: NOW - 9 * D, group: true });
   g.messages = [msg(g, true, "Kicking off the weekly docs sync thread.", NOW - 9 * D), msg(g, false, "Weekly check-in: release notes are in review.", NOW - 26 * H)];
@@ -149,7 +166,7 @@
   // Files, as LinkedIn describes them in a message (fileLinks() puts in the current links).
   const bytesOf = (text, n) => { const b = new Uint8Array(n || text.length); for (let i = 0; i < b.length; i++) b[i] = i < text.length ? text.charCodeAt(i) : 120; return b; };
   const addFile = (id, name, type, bytes) => { li.files[id] = { bytes, type, name }; return id; };
-  const fileRc = (id) => ({ file: { assetUrn: "urn:li:digitalmediaAsset:" + id, byteSize: li.files[id].bytes.length, name: li.files[id].name, mediaType: li.files[id].type, _type: "com.linkedin.messenger.FileAttachment", __id: id } });
+  const storedFile = (id) => ({ file: { assetUrn: "urn:li:digitalmediaAsset:" + id, byteSize: li.files[id].bytes.length, name: li.files[id].name, mediaType: li.files[id].type, _type: "com.linkedin.messenger.FileAttachment", __id: id } });
   addFile("PLAN1", "plan.pdf", "application/pdf", bytesOf("%PDF-1.4 plan", 2100));
   addFile("NOTES1", "notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytesOf("PK\u0003\u0004notes", 1500));
   addFile("PIC1", "", "image/png", bytesOf("\u0089PNG\r\n\u001a\n", 600));
@@ -177,12 +194,12 @@
   // a conversation whose messages carry files, a picture, a video, a voice message and a GIF
   const x5 = addConv({ id: "2-X5", other: "urn:li:fsd_profile:P6", otherP: member(people[6], "urn:li:fsd_profile:P6"), created: NOW - 95 * D });
   x5.messages = [
-    msg(x5, false, "The notes and a photo from the offsite", NOW - 94.9 * D, { renderContent: [fileRc("NOTES1"), { vectorImage: { __id: "PIC1" } }] }),
+    msg(x5, false, "The notes and a photo from the offsite", NOW - 94.9 * D, { renderContent: [storedFile("NOTES1"), { vectorImage: { __id: "PIC1" } }] }),
     msg(x5, false, "", NOW - 94.8 * D, { renderContent: [{ video: { __id: "VID1" } }] }),
     msg(x5, false, "", NOW - 94.7 * D, { renderContent: [{ audio: { __id: "VOICE1" } }] }),
     msg(x5, false, "", NOW - 94.6 * D, { renderContent: [{ externalMedia: { title: "Thumbs up", __id: "GIF1" } }] }),
     msg(x5, false, "A role you may like", NOW - 94.5 * D, { renderContent: [{ hostUrnData: { type: "RECRUITER_INMAIL", hostUrn: "urn:li:fsd_profile:P6" } }] }),
-    msg(x5, true, "", NOW - 94 * D, { renderContent: [fileRc("PLAN1")] }),
+    msg(x5, true, "", NOW - 94 * D, { renderContent: [storedFile("PLAN1")] }),
   ];
 
   // extra recent conversations, so folders span several pages (?extra=N)

@@ -88,14 +88,17 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 | `is:` | `unread`, `read`, `group`, `direct`, `inmail` | `is:unread` |
 | `folder:` | `focused`, `other`, `archived`, `requests`, `spam` | `folder:other` |
 | `tag:` | any tag you created | `tag:weekly` |
-| `has:` | `tags`, `notes`, `messages` | `has:notes` |
+| `has:` | `tags`, `notes`, `messages`, `attachment` | `has:notes` |
 | `since:` / `before:` | `7d`, `2w`, `3m`, `1y`, `today`, `yesterday`, `2026-11-01` | `since:2w` |
 | `degree:` | `1`, `2`, `3` | `degree:1` |
 | `name:` | text in the person's name | `name:"de quadros"` |
 | `message:` | text in any message | `message:"budget review"` |
 | `message:mine:` / `message:theirs:` | text in a message you sent / they sent | `message:theirs:"call me"` |
-| `last:` | text in the latest message, whoever sent it | `last:thanks` |
-| `last:mine:` / `last:theirs:` | text in your latest message / their latest message | `last:theirs:"next week"` |
+| `message:last:` | text in the latest message, whoever sent it | `message:last:thanks` |
+| `message:last:mine:` / `message:last:theirs:` | text in your latest message / their latest message | `message:last:theirs:"next week"` |
+| `has:attachment` | a file, picture, video or voice message in any message | `has:attachment` |
+| `has:mine:attachment` / `has:theirs:attachment` | one in a message you sent / they sent | `has:theirs:attachment` |
+| `has:last:mine:attachment` / `has:last:theirs:attachment` | one in your latest message / their latest message | `has:last:mine:attachment` |
 
 - Put `-` in front of any word or filter to exclude it: `-folder:archived`.
 - Use quotes for phrases: `"style guide"`.
@@ -107,20 +110,22 @@ Type words to search names, headlines, message text, tags and notes. Accents and
 - Unknown filters are underlined in red with a suggestion, and are ignored until fixed. So are an `and` or `or` with nothing on one side and a parenthesis without its partner; the rest of the filter still applies.
 - **Shift-click** a view, folder or tag in the sidebar to add it to the current filter instead of replacing it. A filter that uses `or` is put in parentheses first, so the new part applies to all of it.
 
-### Searching message text
+### Searching message text and attachments
 
-Plain words search everything: names, headlines, tags, notes and messages. The message filters look only at what people wrote, and can say who wrote it:
+Plain words search everything: names, headlines, tags, notes and messages. `message:` looks only at what people wrote, and `has:attachment` at what they attached. Both use the same words, put between the filter and the value, to say which messages count:
 
-- `message:` finds text in any message, and `last:` only in the latest message.
-- Put `mine:` or `theirs:` between the filter and the text to say who wrote it: `message:mine:` is a message you sent, `message:theirs:` one they sent, `last:mine:` your latest message and `last:theirs:` their latest message, even when someone wrote after it. `last:theirs:"next week"` finds the conversations where the last thing they said mentions next week, whether or not you have replied since.
-- Type `message:` or `last:` to pick `mine:` or `theirs:` from the list. A misspelled one, such as `message:thiers:`, is underlined in red with what it probably should be. To look for text that has a colon in it, such as `"time:30"`, put it in quotes.
+- `last:` looks only at the latest message: `message:last:thanks`, `has:last:attachment`.
+- `mine:` or `theirs:` says who wrote it: `message:mine:resume` is a message you sent, `has:theirs:attachment` one they sent with an attachment.
+- `last:` can be followed by `mine:` or `theirs:` for your latest or their latest message, even when someone wrote after it. `message:last:theirs:"next week"` finds the conversations where the last thing they said mentions next week, whether or not you have replied since; `has:last:mine:attachment` the ones where the last thing you sent had a file.
+- An attachment is a file, picture, video or voice message. A GIF from LinkedIn's picker, a shared post and a quoted or forwarded message don't count. Messages synced with 0.21 or earlier may count those until the conversation's messages are downloaded again, or until a full resync for its latest message.
+- Type `message:` or `has:` to pick `last:`, `mine:` or `theirs:` from the list. A misspelled one, such as `message:thiers:`, is underlined in red with what it probably should be. To look for text that has a colon in it, such as `"time:30"`, put it in quotes.
 - In a group conversation, "they" is anyone but you.
 - Messages are matched on their text, InMail subject and the names of attached files. Accents and case are ignored, and line breaks count as spaces, so `"follow up"` also finds "follow" at the end of one line and "up" at the start of the next.
-- They combine with everything else, and `-` turns them around: `from:them last:theirs:"?"` is everyone who asked you something and is waiting for an answer; `message:mine:resume -message:theirs:thanks` is everyone you sent your resume to who has never written "thanks"; `-last:mine:"following up"` leaves out the ones you already nudged.
-- `last:7d` looks for the text "7d". The line under the filter says so, and that `since:7d` filters by date.
-- Version 0.13 named these filters `mine:`, `theirs:`, `mylast:` and `theirlast:`. Those names now show which filter to use instead.
+- They combine with everything else, and `-` turns them around: `from:them message:last:theirs:"?"` is everyone who asked you something and is waiting for an answer; `message:mine:resume -message:theirs:thanks` is everyone you sent your resume to who has never written "thanks"; `-message:last:mine:"following up"` leaves out the ones you already nudged; `has:theirs:attachment -has:mine:attachment` is everyone who sent you a file and never got one back.
+- `message:last:7d` looks for the text "7d". The line under the filter says so, and that `since:7d` filters by date.
+- Versions 0.14 to 0.21 wrote `message:last:` as `last:` (`last:theirs:"next week"`), and 0.13 had `mine:`, `theirs:`, `mylast:` and `theirlast:`. Those names now show which filter to use instead.
 
-Each sync brings only the latest message of each conversation. The rest of a conversation's messages are downloaded when you open it, or with **More → Download message text**. Until then, a message filter can't always tell: `last:theirs:` can't, for example, when your message came after theirs. Those conversations are not shown. Instead a note above the list says how many more might match, with a button that downloads their messages (one conversation every 1.5 seconds), after which the list shows the ones that do. **More → Download message text** with a message filter also downloads the conversations that might match.
+Each sync brings only the latest message of each conversation. The rest of a conversation's messages are downloaded when you open it, or with **More → Download message text**. Until then, `message:` and `has:attachment` can't always tell: `message:last:theirs:` can't, for example, when your message came after theirs. Those conversations are not shown. Instead a note right under the search bar says how many more might match, whether or not some already do, with a button that downloads their messages (one conversation every 1.5 seconds), after which the list shows the ones that do. **More → Download message text** with a message filter also downloads the conversations that might match.
 
 ## Archive and delete conversations
 
