@@ -1382,31 +1382,33 @@ def run(pw):
                   .filter(m => who === 'any' || (m.sender.hostIdentityUrn === __li.me.urn) === (who === 'me'));
                 return (latest ? ms.slice(-1) : ms).some(m => (m.body.text || '').toLowerCase().includes(needle));
               }).map(c => 'urn:li:msg_conversation:(' + c.owner + ',' + c.id + ')')""", [who, latest, needle]))
-        def note(): return pg.evaluate("(() => { const n = document.querySelector('.list-note'); return n ? n.textContent : ''; })()")
+        def note(): return pg.evaluate("(() => { const n = document.querySelector('.q-maybe'); return n && !n.hidden ? n.textContent : ''; })()")
         # nothing known matches, but some might: the empty list says so and offers the download
-        setq(pg, 'last:theirs:"no such words"')
+        setq(pg, 'message:last:theirs:"no such words"')
         empty = pg.inner_text(".list-body")
-        check("no match yet: the empty list counts the conversations that might match", shown() == [] and len(maybe()) > 0 and ("%d conversations might match" % len(maybe())) in empty and "No conversations match yet" in empty, empty[:200])
-        check("and offers to download their messages", pg.locator(".empty .maybe-download").inner_text() == "Download their messages")
+        check("no match yet: the empty list says some might", shown() == [] and len(maybe()) > 0 and "No conversations match yet" in empty and "note under the search bar" in empty, empty[:200])
+        check("and the note under the search bar counts them and offers to download their messages", ("%d conversations might match" % len(maybe())) in note() and pg.locator(".q-maybe .maybe-download").inner_text() == "Download their messages", note())
+        box = pg.evaluate("(() => { const b = document.querySelector('.q-bar').getBoundingClientRect(), n = document.querySelector('.q-maybe').getBoundingClientRect(); return [n.top - b.bottom, Math.round(n.left - b.left), Math.round(n.width - b.width)]; })()")
+        check("the note sits just below the search bar, as wide as it", 0 <= box[0] <= 8 and box[1] == 0 and box[2] == 0, box)
         # their latest message: the ones known match, the rest wait for their messages
         want = truth("them", True, "style guide")
-        setq(pg, 'last:theirs:"style guide"')
+        setq(pg, 'message:last:theirs:"style guide"')
         known, open_ = shown(), maybe()
         check("precondition: some conversations match, some can't be told yet", len(want) >= 2 and len(open_) > 0 and len(known) > 0, [len(want), len(known), len(open_)])
-        check("last:theirs: shows only real matches", set(known) <= set(want), [k[-8:] for k in set(known) - set(want)])
+        check("message:last:theirs: shows only real matches", set(known) <= set(want), [k[-8:] for k in set(known) - set(want)])
         check("and every real match is shown or might match", set(want) <= set(known) | set(open_), [k[-8:] for k in set(want) - set(known) - set(open_)])
-        check("a note above the list counts the rest", ("%d more conversation" % len(open_)) in note() and "might match" in note(), note())
+        check("with matches too, the note under the search bar counts the rest", ("%d more conversation" % len(open_)) in note() and "might match" in note(), note())
         check("the text it looks for is marked in the list", "style guide" in pg.evaluate("[...document.querySelectorAll('.list-body .preview mark')].map(m => m.textContent.toLowerCase()).join('|')"))
         pg.screenshot(path=OUT + "/msgsearch-note.png")
         before = msg_reqs()
-        pg.click(".list-note .maybe-download")
+        pg.click(".q-maybe .maybe-download")
         time.sleep(0.3)
-        check("the button says the download is running", "Downloading messages" in note() and pg.locator(".list-note .maybe-download").is_disabled(), note())
+        check("the button says the download is running", "Downloading messages" in note() and pg.locator(".q-maybe .maybe-download").is_disabled(), note())
         pg.wait_for_function("!LIM.app._state.busy", timeout=90000); time.sleep(0.3)
         check("Download their messages reads each of them once", msg_reqs() - before == len(open_), [msg_reqs() - before, len(open_)])
-        check("then last:theirs: finds exactly what LinkedIn has", shown() == want and maybe() == [] and note() == "", [len(shown()), len(want), len(maybe())])
-        setq(pg, '-last:theirs:"style guide"')
-        check("-last:theirs: leaves exactly those out", maybe() == [] and len(shown()) + len(want) == total and not set(shown()) & set(want), [len(shown()), len(want), total])
+        check("then message:last:theirs: finds exactly what LinkedIn has", shown() == want and maybe() == [] and note() == "", [len(shown()), len(want), len(maybe())])
+        setq(pg, '-message:last:theirs:"style guide"')
+        check("-message:last:theirs: leaves exactly those out", maybe() == [] and len(shown()) + len(want) == total and not set(shown()) & set(want), [len(shown()), len(want), total])
         # any message: More > Download message text also reads the ones that might match
         want = truth("any", False, "budget review")
         setq(pg, 'message:"budget review"')
@@ -1420,47 +1422,127 @@ def run(pw):
         # every conversation's messages are here now
         any_budget = want
         want = truth("me", True, "thursday")
-        setq(pg, "LAST:Mine:THURSDAY")
-        check("last:mine: finds exactly what LinkedIn has, case ignored", shown() == want and len(want) > 0 and maybe() == [], [len(shown()), len(want), len(maybe())])
+        setq(pg, "MESSAGE:Last:Mine:THURSDAY")
+        check("message:last:mine: finds exactly what LinkedIn has, case ignored", shown() == want and len(want) > 0 and maybe() == [], [len(shown()), len(want), len(maybe())])
         mine, theirs = truth("me", False, "budget review"), truth("them", False, "budget review")
         setq(pg, 'message:mine:"budget review"')
         check("message:mine: only messages you sent", shown() == mine, [len(shown()), len(mine)])
         setq(pg, 'message:theirs:"budget review"')
         check("message:theirs: only messages they sent", shown() == theirs and set(mine) | set(theirs) == set(any_budget) and mine != theirs, [len(shown()), len(theirs), len(mine), len(any_budget)])
-        setq(pg, 'last:"budget review" is:unread')
+        setq(pg, 'message:last:"budget review" is:unread')
         unread = pg.evaluate("__li.convs.filter(c => c.unread).map(c => 'urn:li:msg_conversation:(' + c.owner + ',' + c.id + ')')")
-        check("last: combines with other filters", shown() == sorted(set(truth("any", True, "budget review")) & set(unread)), shown())
+        check("message:last: combines with other filters", shown() == sorted(set(truth("any", True, "budget review")) & set(unread)), shown())
         # the filter bar: suggestions, the line under it, the help
-        pg.fill(".q-input", ""); pg.click(".q-input"); pg.keyboard.type("las"); time.sleep(0.2)
-        check("typing suggests the message filters", "last:" in pg.inner_text(".q-suggest") and "Text in the latest message" in pg.inner_text(".q-suggest"), pg.inner_text(".q-suggest"))
+        pg.fill(".q-input", ""); pg.click(".q-input"); pg.keyboard.type("mes"); time.sleep(0.2)
+        check("typing suggests the message filter", "message:" in pg.inner_text(".q-suggest") and "Text in a message" in pg.inner_text(".q-suggest"), pg.inner_text(".q-suggest"))
         pg.keyboard.press("Tab"); time.sleep(0.2)
         sugg = pg.inner_text(".q-suggest")
-        check("then mine: and theirs:", "mine:" in sugg and "theirs:" in sugg and "Text in their latest message" in sugg, sugg)
+        check("then last:, mine: and theirs:", "last:" in sugg and "mine:" in sugg and "theirs:" in sugg and "Text in the latest message" in sugg, sugg)
+        pg.keyboard.press("Tab"); time.sleep(0.2)
+        sugg = pg.inner_text(".q-suggest")
+        check("after last:, mine: and theirs: for the latest", pg.input_value(".q-input") == "message:last:" and "Text in their latest message" in sugg, [pg.input_value(".q-input"), sugg])
         pg.keyboard.press("ArrowDown"); pg.keyboard.press("Tab"); pg.keyboard.type('"next week"'); time.sleep(0.3)
-        check("picking theirs: builds last:theirs:", pg.input_value(".q-input") == 'last:theirs:"next week"', pg.input_value(".q-input"))
+        check("picking theirs: builds message:last:theirs:", pg.input_value(".q-input") == 'message:last:theirs:"next week"', pg.input_value(".q-input"))
         check("the line under the bar says what it looks for", pg.inner_text(".q-diag") == 'Their latest message contains "next week"', pg.inner_text(".q-diag"))
-        check("key, mine:/theirs: and text are colored apart", pg.evaluate("[...document.querySelectorAll('.q-hl .tk > span')].map(e => e.className + '=' + e.textContent)") == ["tk-key=last", "tk-colon=:", "tk-sub=theirs", "tk-colon=:", 'tk-val="next week"'])
+        check("key, last:, theirs: and text are colored apart", pg.evaluate("[...document.querySelectorAll('.q-hl .tk > span')].map(e => e.className + '=' + e.textContent)") == ["tk-key=message", "tk-colon=:", "tk-sub=last", "tk-colon=:", "tk-sub=theirs", "tk-colon=:", 'tk-val="next week"'])
         pg.fill(".q-input", ""); pg.keyboard.type("message:thiers:deck"); time.sleep(0.3)
         check("a misspelled theirs: is pointed out", "Did you mean message:theirs:?" in pg.inner_text(".q-diag") and pg.locator(".q-hl .tk-error").count() == 1, pg.inner_text(".q-diag"))
+        pg.fill(".q-input", ""); pg.keyboard.type("last:theirs:deck"); time.sleep(0.3)
+        check("the old last: says what to write now", "Use message:last:theirs: instead" in pg.inner_text(".q-diag"), pg.inner_text(".q-diag"))
         pg.fill(".q-input", ""); pg.keyboard.type("theirlast:deck"); time.sleep(0.3)
-        check("the 0.13 names say what to write now", "Use last:theirs: instead" in pg.inner_text(".q-diag"), pg.inner_text(".q-diag"))
-        pg.fill(".q-input", ""); pg.keyboard.type("last:7d"); time.sleep(0.3)
-        check("last:7d searches, and points to since:7d", "since:7d" in pg.inner_text(".q-diag") and "is-warning" in pg.get_attribute(".q-diag", "class"), pg.inner_text(".q-diag"))
+        check("so do the 0.13 names", "Use message:last:theirs: instead" in pg.inner_text(".q-diag"), pg.inner_text(".q-diag"))
+        pg.fill(".q-input", ""); pg.keyboard.type("message:last:7d"); time.sleep(0.3)
+        check("message:last:7d searches, and points to since:7d", "since:7d" in pg.inner_text(".q-diag") and "is-warning" in pg.get_attribute(".q-diag", "class"), pg.inner_text(".q-diag"))
         pg.fill(".q-input", ""); pg.keyboard.type(" "); pg.keyboard.press("Backspace"); time.sleep(0.2)
         opts = pg.evaluate("[...document.querySelectorAll('.q-suggest .q-option-label')].map(e => e.textContent)")
-        check("every filter fits in the suggestions", len(opts) == len(pg.evaluate("Object.keys(LIM.query.KEYS)")) and "last:" in opts and "message:" in opts, opts)
+        check("every filter fits in the suggestions", len(opts) == len(pg.evaluate("Object.keys(LIM.query.KEYS)")) and "has:" in opts and "message:" in opts, opts)
         for _ in range(len(opts) - 1): pg.keyboard.press("ArrowDown")
         time.sleep(0.2)
         check("the last suggestion scrolls into view", pg.evaluate("(() => { const a = document.querySelector('.q-option.is-active').getBoundingClientRect(), l = document.querySelector('.q-suggest').getBoundingClientRect(); return a.bottom <= l.bottom + 1 && a.top >= l.top - 1; })()"))
         pg.keyboard.press("Escape"); pg.keyboard.press("Escape"); time.sleep(0.1)
         pg.keyboard.press("?"); time.sleep(0.2)
         helptext = pg.inner_text(".help")
-        check("the help lists the message filters with examples", all(x in helptext for x in ['last:theirs:"next week"', 'last:mine:"follow up"', 'message:"budget review"', "message:mine:resume", "last:thanks", 'message:theirs:"call me"', "might match"]), helptext[:300])
+        check("the help lists the message filter with examples", all(x in helptext for x in ['message:last:theirs:"next week"', 'message:"budget review"', "message:mine:resume", "last: for only the latest message"]), helptext[:300])
+        check("the help fits without scrolling", pg.evaluate("(() => { const d = document.querySelector('dialog.help[open]'); return d.scrollHeight <= d.clientHeight + 1; })()"), pg.evaluate("(() => { const d = document.querySelector('dialog.help[open]'); return [d.scrollHeight, d.clientHeight]; })()"))
         pg.screenshot(path=OUT + "/msgsearch-help.png")
         check("no console errors (msgsearch)", not pg.errs, pg.errs[:5])
         done(pg)
 
     # ------------------------------------------------------------------ sending again; the LinkedIn tab or account changes
+    def attachsearch():
+        pg = page()
+        total = pg.evaluate("__li.convs.length")
+        maybe = lambda: sorted(pg.evaluate("LIM.app._state.maybe.map(c => c.urn)"))
+        shown = lambda: sorted(filtered(pg))
+        def note(): return pg.evaluate("(() => { const n = document.querySelector('.q-maybe'); return n && !n.hidden ? n.textContent : ''; })()")
+        # What LinkedIn has: conversations where a message (by who, or only the latest one) has a
+        # file, picture, video or voice message.
+        def truth(who, latest):
+            return sorted(pg.evaluate("""([who, latest]) => __li.convs.filter(c => {
+                const ms = c.messages.filter(m => m.messageBodyRenderFormat !== 'SYSTEM').sort((a, b) => a.deliveredAt - b.deliveredAt)
+                  .filter(m => who === 'any' || (m.sender.hostIdentityUrn === __li.me.urn) === (who === 'me'));
+                return (latest ? ms.slice(-1) : ms).some(m => m.messageBodyRenderFormat !== 'RECALLED' && (m.renderContent || []).some(r => ['file', 'vectorImage', 'video', 'audio'].some(k => r[k])));
+              }).map(c => 'urn:li:msg_conversation:(' + c.owner + ',' + c.id + ')')""", [who, latest]))
+        # your latest message: the ones known match; T14's (a video) has a message of theirs after it
+        want = truth("me", True)
+        setq(pg, "has:last:mine:attachment")
+        known, open_ = shown(), maybe()
+        check("attach: precondition: some match, some can't be told yet", len(want) >= 3 and conv_urn("2-T14") in want and conv_urn("2-T14") in open_ and len(known) >= 2, [len(want), len(known), len(open_)])
+        check("attach: has:last:mine:attachment shows only real matches", set(known) <= set(want), [k[-8:] for k in set(known) - set(want)])
+        check("attach: and every real match is shown or might match", set(want) <= set(known) | set(open_), [k[-8:] for k in set(want) - set(known) - set(open_)])
+        check("attach: the note under the search bar counts the rest", ("%d more conversation" % len(open_)) in note() and "might match" in note(), note())
+        pg.click(".q-maybe .maybe-download")
+        pg.wait_for_function("!LIM.app._state.busy", timeout=90000); time.sleep(0.3)
+        check("attach: after the download, has:last:mine:attachment finds exactly what LinkedIn has", shown() == want and maybe() == [] and note() == "", [len(shown()), len(want), len(maybe())])
+        # anywhere in the history: More > Download message text reads the rest
+        anyone = truth("any", False)
+        setq(pg, "has:attachment")
+        open_ = maybe()
+        check("attach: has:attachment shows only real matches, the rest might match", set(shown()) <= set(anyone) <= set(shown()) | set(open_) and len(open_) > 0, [len(shown()), len(anyone), len(open_)])
+        open_menu_item(pg, "Download message text")
+        pg.wait_for_function("!LIM.app._state.busy", timeout=120000); time.sleep(0.3)
+        check("attach: has:attachment finds exactly what LinkedIn has", shown() == anyone and maybe() == [], [len(shown()), len(anyone), len(maybe())])
+        for q, who, latest in [("has:mine:attachment", "me", False), ("has:theirs:attachment", "them", False),
+                               ("has:last:attachment", "any", True), ("has:last:mine:attachment", "me", True), ("HAS:Last:Theirs:Attachment", "them", True)]:
+            setq(pg, q)
+            want = truth(who, latest)
+            check("attach: %s finds exactly what LinkedIn has" % q, shown() == want and len(want) > 0 and maybe() == [], [len(shown()), len(want), len(maybe())])
+        check("attach: the filters tell apart who sent it and when", len({tuple(truth(w, l)) for w in ("me", "them") for l in (False, True)}) == 4)
+        setq(pg, "has:attachment")
+        check("attach: a picture, a file, a video and a voice message count", all(conv_urn(c) in shown() for c in ["2-T10", "2-T11", "2-T14", "2-T15", "2-T19", "2-T21", "2-X5"]), [s[-8:] for s in shown()])
+        check("attach: a GIF, a shared post, a quoted message and a deleted message do not", all(conv_urn(c) not in shown() for c in ["2-T18", "2-X4"]))
+        setq(pg, "-has:attachment")
+        check("attach: -has:attachment is everything else", maybe() == [] and len(shown()) + len(anyone) == total and not set(shown()) & set(anyone), [len(shown()), len(anyone), total])
+        setq(pg, 'has:last:mine:attachment or message:theirs:"writers meetup agenda"')
+        check("attach: combines with or and file names", shown() == sorted(set(truth("me", True)) | {conv_urn("2-T15")}), [s[-8:] for s in shown()])
+        # the filter bar: suggestions, the line under the bar, the colors
+        pg.fill(".q-input", ""); pg.click(".q-input"); pg.keyboard.type("has:"); time.sleep(0.3)
+        sugg = pg.inner_text(".q-suggest")
+        check("attach: after has: the list offers attachment, last:, mine: and theirs:", all(x in sugg for x in ["attachment", "last:", "mine:", "theirs:", "A message they sent has an attachment"]), sugg)
+        for _ in range(4): pg.keyboard.press("ArrowDown")
+        pg.keyboard.press("Tab"); time.sleep(0.3)
+        sugg = pg.inner_text(".q-suggest")
+        check("attach: then, after last:, attachment, mine: and theirs:", pg.input_value(".q-input") == "has:last:" and "Your latest message has an attachment" in sugg, [pg.input_value(".q-input"), sugg])
+        pg.keyboard.press("ArrowDown"); pg.keyboard.press("Tab"); time.sleep(0.3)
+        check("attach: then only attachment", pg.input_value(".q-input") == "has:last:mine:" and pg.evaluate("[...document.querySelectorAll('.q-suggest .q-option-label')].map(e => e.textContent)") == ["attachment"], [pg.input_value(".q-input"), pg.inner_text(".q-suggest")])
+        pg.keyboard.press("Tab"); time.sleep(0.3)
+        check("attach: picking it builds has:last:mine:attachment", pg.input_value(".q-input") == "has:last:mine:attachment ", pg.input_value(".q-input"))
+        pg.fill(".q-input", ""); pg.keyboard.type("has:last:mine:attachment"); time.sleep(0.3)
+        pg.keyboard.press("Escape"); time.sleep(0.2)  # the suggestion list covers the line
+        check("attach: the line under the bar says what it looks for", pg.inner_text(".q-diag") == "Your latest message has an attachment", pg.inner_text(".q-diag"))
+        check("attach: key, last:, mine: and value are colored apart", pg.evaluate("[...document.querySelectorAll('.q-hl .tk > span')].map(e => e.className + '=' + e.textContent)") == ["tk-key=has", "tk-colon=:", "tk-sub=last", "tk-colon=:", "tk-sub=mine", "tk-colon=:", "tk-val=attachment"], pg.evaluate("[...document.querySelectorAll('.q-hl .tk > span')].map(e => e.className + '=' + e.textContent)"))
+        pg.fill(".q-input", ""); pg.keyboard.type("has:last:thiers:attachment"); time.sleep(0.3)
+        check("attach: a misspelled theirs: is pointed out above the suggestions", "Did you mean has:last:theirs:?" in pg.inner_text(".q-suggest .q-option-diag"), pg.inner_text(".q-suggest"))
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        check("attach: and under the bar", "Did you mean has:last:theirs:?" in pg.inner_text(".q-diag") and pg.locator(".q-hl .tk-error").count() == 1, pg.inner_text(".q-diag"))
+        pg.keyboard.press("Escape"); pg.keyboard.press("Escape"); time.sleep(0.1)
+        pg.keyboard.press("?"); time.sleep(0.2)
+        helptext = pg.inner_text(".help")
+        check("attach: the help shows has:attachment with mine:", all(x in helptext for x in ["has:tags | notes | messages | attachment", "has:mine:attachment", "file, picture, video or voice message"]), helptext[-600:])
+        pg.screenshot(path=OUT + "/attachsearch-help.png")
+        check("no console errors (attachsearch)", not pg.errs, pg.errs[:5])
+        done(pg)
+
     def resend():
         pg = page(gap=300)
         go = ".dlg-foot .btn-primary"
@@ -1578,6 +1660,8 @@ def run(pw):
         PDF = {"name": "plan.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 " + b"x" * 2100}
         PNG = {"name": "shot.png", "mimeType": "image/png", "buffer": bytes([137, 80, 78, 71]) + b"y" * 600}
         ZIP = {"name": "bundle.zip", "mimeType": "application/zip", "buffer": b"PK" * 10}
+        TXT = {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello notes"}
+        def txt(i): return {"name": "extra-%d.txt" % i, "mimeType": "text/plain", "buffer": (b"extra %d " % i) * 20}
         REPLY = ".composer .file-input"
         DLG = ".send-dlg .file-input"
 
@@ -1590,9 +1674,11 @@ def run(pw):
         check("an attached file is listed with its size", files_in(".composer") == ["plan.pdf"] and "2 KB" in pg.inner_text(".composer .files") and pg.inner_text(".composer-status") == "", [files_in(".composer"), pg.inner_text(".composer .files")])
         check("with a file attached, Send works without text", not pg.locator(".composer .btn-primary").is_disabled())
         pg.set_input_files(REPLY, files=[PNG])
-        check("a second file takes the place of the first", files_in(".composer") == ["shot.png"] and pg.inner_text(".composer .attach-btn") == "Replace file", files_in(".composer"))
+        check("a second file is added next to the first", files_in(".composer") == ["plan.pdf", "shot.png"] and pg.inner_text(".composer .attach-btn") == "Attach files", [files_in(".composer"), pg.inner_text(".composer .attach-btn")])
         pg.click(".composer .file .chip-x"); time.sleep(0.1)
-        check("an attached file can be removed", files_in(".composer") == [] and pg.locator(".composer .btn-primary").is_disabled())
+        check("an attached file can be removed, and the others stay", files_in(".composer") == ["shot.png"], files_in(".composer"))
+        pg.click(".composer .file .chip-x"); time.sleep(0.1)
+        check("with the last one removed, Send needs text again", files_in(".composer") == [] and pg.locator(".composer .btn-primary").is_disabled())
         pg.set_input_files(REPLY, files=[PDF])
         big_file(REPLY)
         check("a file over 20 MB is refused and the attached one stays", "up to 20 MB" in pg.inner_text(".composer-status") and files_in(".composer") == ["plan.pdf"], [pg.inner_text(".composer-status"), files_in(".composer")])
@@ -1616,6 +1702,41 @@ def run(pw):
         pg.evaluate("() => { const dt = new DataTransfer(); dt.items.add(new File(['hello'], 'notes.txt', {type: 'text/plain'})); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true})); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
         check("a file dropped on the reply box is attached", files_in(".composer") == ["notes.txt"], files_in(".composer"))
         pg.click(".composer .file .chip-x"); time.sleep(0.1)
+
+        # ---- several files in one reply
+        check("the file picker lets you pick several files at once", pg.get_attribute(REPLY, "multiple") is not None)
+        pg.set_input_files(REPLY, files=[PDF, PNG, TXT])
+        check("several files picked at once are all attached, in order", files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"] and pg.inner_text(".composer-status") == "", [files_in(".composer"), pg.inner_text(".composer-status")])
+        pg.set_input_files(REPLY, files=[ZIP, dict(ZIP, name="old.zip"), dict(ZIP, name="tool.exe")])
+        st = pg.inner_text(".composer-status")
+        check("several refused files share one short note that names them", st.startswith("3 files are kinds LinkedIn does not take in messages: bundle.zip, old.zip and tool.exe.") and st.count("It takes") == 1 and files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"], st)
+        pg.evaluate("() => { const dt = new DataTransfer(); dt.items.add(new File(['hello notes'], 'notes.txt', {type: 'text/plain', lastModified: 1})); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
+        check("a different file with the same name is still attached", files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt", "notes.txt"], files_in(".composer"))
+        pg.click(".composer .file:last-child .chip-x"); time.sleep(0.1)
+        # set_input_files makes a new File each time; a file the page already has is the same one
+        pg.evaluate("() => { const f = LIM.app._state.files[Object.keys(LIM.app._state.files)[0]][0]; const dt = new DataTransfer(); dt.items.add(f); const z = document.querySelector('.composer-form'); z.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }")
+        check("a file that is already attached is not added twice", files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"] and "plan.pdf is already attached." in pg.inner_text(".composer-status"), [files_in(".composer"), pg.inner_text(".composer-status")])
+        pg.set_input_files(REPLY, files=[txt(i) for i in range(1, 10)])
+        st = pg.inner_text(".composer-status")
+        btn_title = pg.get_attribute(".composer .attach-btn", "title")
+        check("ten is the most: the rest are named as left out", len(files_in(".composer")) == 10 and files_in(".composer")[-1] == "extra-7.txt" and "A message can carry up to 10 files, so extra-8.txt and extra-9.txt were not attached." in st, [files_in(".composer"), st])
+        check("with ten attached, Attach files is greyed out and says why", pg.locator(".composer .attach-btn").is_disabled() and "up to 10 files. Remove one" in btn_title, btn_title)
+        box = pg.evaluate("(() => { const l = document.querySelector('.composer .files').getBoundingClientRect(); const s = document.querySelector('.composer .btn-primary').getBoundingClientRect(); return {list: l.height, send: s.bottom, win: innerHeight}; })()")
+        check("ten files take about two lines under the reply box, and Send stays in view", box["list"] <= 86 and box["send"] <= box["win"], box)
+        pg.screenshot(path=OUT + "/30b-reply-ten-files.png")
+        for _ in range(7):
+            pg.click(".composer .file:last-child .chip-x"); time.sleep(0.05)
+        check("removing one turns Attach files back on", not pg.locator(".composer .attach-btn").is_disabled() and files_in(".composer") == ["plan.pdf", "shot.png", "notes.txt"], files_in(".composer"))
+        pg.evaluate("(() => { window.__notes = []; new MutationObserver(() => __notes.push(document.querySelector('.composer-status').textContent)).observe(document.querySelector('.composer-status'), {childList: true, characterData: true, subtree: true}); })()")
+        pg.click(".composer-input"); pg.keyboard.type("Three files")
+        n0, u0 = len(posts(pg)), len(uploads())
+        pg.keyboard.press("Control+Enter"); sent_note()
+        last = posts(pg)[-1]["body"]
+        rc = last["message"]["renderContentUnions"]
+        check("several files go out together in one message, in order", len(posts(pg)) == n0 + 1 and last["message"]["body"]["text"] == "Three files" and [r["file"]["name"] for r in rc] == ["plan.pdf", "shot.png", "notes.txt"] and len(uploads()) == u0 + 3, [len(posts(pg)) - n0, rc])
+        notes = pg.evaluate("__notes")
+        check("the line beside Send says which file is going up", "Uploading file 1 of 3" in notes and "Uploading file 3 of 3" in notes, notes)
+        check("the thread names all three files", "plan.pdf, shot.png, notes.txt" in pg.inner_text(".msgs"), pg.inner_text(".msgs")[-200:])
         setq(pg, "")
 
         # ---- one message with a file to several conversations, each separately
@@ -1625,13 +1746,16 @@ def run(pw):
         check("with two or more people, the dialog asks how to send, separately by default", pg.locator(".send-mode").is_visible() and pg.is_checked(".send-mode input[value=separate]"))
         pg.set_input_files(DLG, files=[PDF])
         check("the file is listed in the dialog", files_in(".send-dlg") == ["plan.pdf"] and "own copy of the file" in pg.inner_text(".dlg-under"), pg.inner_text(".dlg-under"))
+        pg.set_input_files(DLG, files=[PNG])
+        pg.screenshot(path=OUT + "/30c-dialog-two-files.png")
+        check("a second file joins it, and the note counts them", files_in(".send-dlg") == ["plan.pdf", "shot.png"] and "own copy of the 2 files" in pg.inner_text(".dlg-under"), [files_in(".send-dlg"), pg.inner_text(".dlg-under")])
         pg.click(".dlg-text"); pg.keyboard.type("Sharing the plan with each of you")
         n0, u0 = len(posts(pg)), len(uploads())
         pg.click(go); finished(pg)
         new = [p["body"] for p in posts(pg)[n0:]]
-        assets = [p["message"]["renderContentUnions"][0]["file"]["assetUrn"] for p in new]
-        check("each conversation gets the text with its own copy of the file", states(pg) == ["sent", "sent", "sent"] and len(new) == 3 and len(set(assets)) == 3 and len(uploads()) == u0 + 3 and all(p["message"]["body"]["text"] == "Sharing the plan with each of you" for p in new), [states(pg), len(new), assets])
-        check("the progress names the file", "Attached: plan.pdf (2 KB)" in pg.inner_text(".send-dlg"))
+        assets = [r["file"]["assetUrn"] for p in new for r in p["message"]["renderContentUnions"]]
+        check("each conversation gets the text with its own copy of both files", states(pg) == ["sent", "sent", "sent"] and len(new) == 3 and all([r["file"]["name"] for r in p["message"]["renderContentUnions"]] == ["plan.pdf", "shot.png"] for p in new) and len(set(assets)) == 6 and len(uploads()) == u0 + 6 and all(p["message"]["body"]["text"] == "Sharing the plan with each of you" for p in new), [states(pg), len(new), assets])
+        check("the progress names the files", "Attached: plan.pdf (2 KB), shot.png (604 bytes)" in pg.inner_text(".send-dlg"), pg.inner_text(".send-files"))
         close_dialog(); idle(pg)
 
         # ---- one group conversation
@@ -2690,7 +2814,7 @@ def run(pw):
         q = pg.input_value(".q-input")
         check("andor: and a filter without or as it is", q == "(is:group or is:unread) folder:focused is:unread", q)
         pg.keyboard.press("?"); time.sleep(0.2)
-        check("andor: the help explains or and parentheses", "Put or between parts" in pg.inner_text("dialog.help[open]"))
+        check("andor: the help explains or and parentheses", "Put or between parts" in pg.inner_text("dialog.help[open]") and "parentheses around a group" in pg.inner_text("dialog.help[open]"))
         done(pg)
 
     # ------------------------------------------------------------------ 100 people: no list of names grows with them
@@ -2871,7 +2995,7 @@ def run(pw):
         done(pg)
 
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("attachsearch", attachsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

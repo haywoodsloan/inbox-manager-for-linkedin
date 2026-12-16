@@ -121,6 +121,23 @@
     if (i === 7) Object.assign(c.messages[0], { sender: c.otherP, actor: null });
     c.unread = i % 6 === 1 ? 1 : 0;
   });
+  // Attachments, for the attachment filters (last:mine:has:attachment ...): pictures, files, a video
+  // and a voice message, early and late, from you and from them. A GIF from the picker, a shared
+  // post and a quoted message come in renderContent too, but are not attachments.
+  const attachTo = (i, fromMe, nth, rc) => {
+    const ms = li.convs[i].messages.filter((x) => x.messageBodyRenderFormat !== "SYSTEM" && (x.sender.hostIdentityUrn === li.me.urn) === fromMe);
+    ms[nth < 0 ? ms.length + nth : nth].renderContent.push(rc);
+  };
+  const fileRc = (name, mediaType) => ({ file: { name, mediaType, byteSize: 18000, url: "https://www.linkedin.com/dms/" + name.length + "/messaging-attachmentFile/0" } });
+  attachTo(10, false, 0, { vectorImage: { rootUrl: "https://media.licdn.com/dms/image/v2/x/" } });
+  attachTo(11, true, 0, fileRc("Onboarding checklist.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+  attachTo(14, true, -1, { video: { duration: 12 } });
+  attachTo(15, false, -1, fileRc("Writers meetup agenda.pdf", "application/pdf"));
+  attachTo(18, false, -1, { externalMedia: { title: "thumbs up" } });
+  attachTo(18, true, 0, { hostUrnData: { type: "FEED_UPDATE", hostUrn: "urn:li:activity:7000000000000000001" } });
+  attachTo(19, true, -1, { audio: { duration: 7 } });
+  attachTo(19, false, 0, { repliedMessageContent: { originalMessage: {} } });
+  attachTo(21, true, -1, { vectorImage: { rootUrl: "https://media.licdn.com/dms/image/v2/y/" } });
   // a group conversation
   const g = addConv({ id: "2-G1", other: "urn:li:fsd_profile:P0", otherP: member(people[0], "urn:li:fsd_profile:P0"), created: NOW - 9 * D, group: true });
   g.messages = [msg(g, true, "Kicking off the weekly docs sync thread.", NOW - 9 * D), msg(g, false, "Weekly check-in: release notes are in review.", NOW - 26 * H)];
@@ -339,7 +356,7 @@
       if (up.size !== rc.file.byteSize || up.name !== rc.file.name || up.mediaType !== rc.file.mediaType) return bad("file details do not match the upload");
       files.push(rc.file);
     }
-    if (files.length > 1) return bad("more than one file in a message");
+    if (files.length > 10) return bad("more than ten files in a message");
     // A message needs text, unless it carries a file.
     if (keys(b.message.body) !== "text,attributes" || typeof b.message.body.text !== "string" || (!b.message.body.text && !files.length)) return bad("message body");
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(b.message.originToken)) return bad("originToken");
