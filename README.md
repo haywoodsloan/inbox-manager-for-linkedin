@@ -1,6 +1,6 @@
 # Inbox Manager for LinkedIn
 
-A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, edit a message you sent in the last 60 minutes, send one message to several conversations or start a group conversation, with a file attached if you like, including message requests and InMail to people outside your connections, and archive or delete conversations. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
+A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, edit a message you sent in the last 60 minutes, send one message to several conversations or start a group conversation, with a file attached if you like, open or download the files people send you, including message requests and InMail to people outside your connections, and archive or delete conversations. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
 
 How to install and use it: [src/README.md](src/README.md). That file ships inside the extension package.
 
@@ -47,7 +47,7 @@ npm run build        # dist/inbox_manager_for_linkedin-<version>.zip
 npm start            # opens a temporary Firefox profile with the extension loaded
 ```
 
-`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `msgsearch`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `live`, `encryption`, `edit`, `andor`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
+`python3 test/ui.py base compose` runs only the named scenarios (`base`, `compose`, `batch`, `sync`, `problems`, `large`, `newmsg`, `requests`, `inmail`, `keyboard`, `archive`, `download`, `msgsearch`, `resend`, `attach`, `connections`, `macros`, `tagmacros`, `replymacros`, `preview`, `live`, `encryption`, `edit`, `andor`, `longlists`, `readopen`, `attachments`). To use a Chromium other than Playwright's own, set `LIM_CHROMIUM` to its path.
 
 ## Release
 
@@ -73,4 +73,4 @@ To test updates without waiting a day, set `extensions.update.interval` to `120`
 
 ## How it reaches LinkedIn
 
-The extension uses LinkedIn's internal web API, the same requests linkedin.com makes. Requests go out from a linkedin.com tab through `bridge.js`, so they carry your existing session and LinkedIn's CSRF token. Reads are limited to `/voyager/api/` paths; the only writes the bridge makes are sending a message, editing the text of one (`{"patch":{"$set":{"body":…}}}` to that message, as linkedin.com's Edit does), uploading a file for one (it registers the upload with LinkedIn, then puts the file only at the address LinkedIn returns, on LinkedIn's own hosts), archiving or unarchiving up to 25 of your conversations at a time, and deleting one conversation. LinkedIn changes the version IDs of its messaging queries from time to time; the extension reads the current ones from LinkedIn's own script when a query is rejected.
+The extension uses LinkedIn's internal web API, the same requests linkedin.com makes. Requests go out from a linkedin.com tab through `bridge.js`, so they carry your existing session and LinkedIn's CSRF token. Reads are limited to `/voyager/api/` paths, plus the files messages carry (GET only, from `/dms/` on www.linkedin.com with your session, or from `*.licdn.com` without it); the only writes the bridge makes are sending a message, editing the text of one (`{"patch":{"$set":{"body":…}}}` to that message, as linkedin.com's Edit does), uploading a file for one (it registers the upload with LinkedIn, then puts the file only at the address LinkedIn returns, on LinkedIn's own hosts), archiving or unarchiving up to 25 of your conversations at a time, and deleting one conversation. LinkedIn changes the version IDs of its messaging queries from time to time; the extension reads the current ones from LinkedIn's own script when a query is rejected.

@@ -94,6 +94,8 @@
     editTimer: 0, // redraws the thread when an Edit button's 60 minutes are up
     sendState: {},
     files: {},    // files attached in the reply box, by conversation; kept in memory only
+    fileJobs: new Map(), // attachments being opened or saved now: "<message>#<index>" -> "open" | "save"
+    fileRev: 0,   // goes up when one starts or ends, so the thread is drawn again
     batch: null,
     connectionsError: "", // why the last sync could not read your connections
     lastListRender: 0,
@@ -261,6 +263,7 @@
       close: "M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5Z",
       menu: "M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z",
       send: "M3 20.5 21.5 12 3 3.5v6.6l11 1.9-11 1.9v6.6Z",
+      download: "M11 3h2v9.6l3.3-3.3 1.4 1.4L12 16.4l-5.7-5.7 1.4-1.4 3.3 3.3V3ZM4 18h16v2H4v-2Z",
       attach: "M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z",
       archive: "M3 4h18v5h-1v11H4V9H3V4Zm2 2v1h14V6H5Zm1 3v9h12V9H6Zm3 2h6v2H9v-2Z",
       trash: "M9 3h6v1h5v2H4V4h5V3Zm-3 5h12l-1 13H7L6 8Zm2 2 .8 9h6.4l.8-9H8Z",
@@ -889,7 +892,8 @@
     if (last) {
       if (last.fromMe && !last.system) preview.append(h("span", { class: "preview-you", text: "You: " }));
       else if (conv.group && senderOf(conv, last) && !last.system) preview.append(h("span", { class: "preview-you", text: senderOf(conv, last).split(" ")[0] + ": " }));
-      const text = last.recalled ? "Message deleted" : (last.text || (last.files && last.files.length ? "Attachment: " + last.files.join(", ") : last.attachments ? "Attachment" : ""));
+      const parts = attachmentsOf(last);
+      const text = last.recalled ? "Message deleted" : (last.text || (parts.length ? "Attachment: " + parts.map((a) => L.mediaLabel(a)).join(", ") : last.attachments ? "Attachment" : ""));
       preview.append(highlightInto(h("span", {}), text.replace(/\s+/g, " ").slice(0, 240), terms));
     }
     // One line of tags per row; the rest collapse into a count with the full list on hover.
@@ -1243,7 +1247,7 @@
     // A message that is gone after a reload can't be edited any more.
     if (editing && msgs && !editing.saving && !msgs.some((m) => m.urn === editing.msg)) { S.edit = editing = null; }
     const base = [msgs ? msgs.length : -1, thread ? thread.fetchedAt : 0, st.loading ? 1 : 0, st.error || "", terms.join("\u0002"), conv.last ? 1 : 0].join("\u0001");
-    const sig = [base, Array.from(canEdit.keys()).join("\u0002"), editing ? editing.msg : "", S.editRev].join("\u0001");
+    const sig = [base, Array.from(canEdit.keys()).join("\u0002"), editing ? editing.msg : "", S.editRev, S.fileRev].join("\u0001");
     const before = d.thread.__base;
     // Redrawing moves the edit box, which would lose the cursor.
     const typing = editing && document.activeElement === editing.input ? [editing.input.selectionStart, editing.input.selectionEnd] : null;
@@ -1266,8 +1270,8 @@
                 can ? h("button", { class: "msg-edit-btn", type: "button", "data-urn": m.urn, "aria-label": "Edit your message from " + clock(m.at), title: "LinkedIn allows edits until " + clock(can.until), onclick: () => startEdit(conv.urn, m.urn) }, "Edit") : null,
                 h("time", { title: fullTime(m.at), text: clock(m.at) + (m.edited ? " (edited)" : "") }))),
             m.subject ? h("div", { class: "msg-subject", text: m.subject }) : null,
-            ed ? ed.form : highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments && !(m.files && m.files.length) ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms),
-            m.files && m.files.length ? h("div", { class: "msg-files", title: "Open the conversation in LinkedIn to see the file" }, icon("attach"), h("span", { text: m.files.join(", ") })) : null));
+            ed ? ed.form : highlightInto(h("div", { class: "msg-body" }), m.text || (m.attachments && !attachmentsOf(m).length ? "Attachment. Open the conversation in LinkedIn to see it." : ""), terms),
+            attachmentList(conv, m)));
         }
         el.append(list);
         if (msgs.length >= 20) el.append(h("p", { class: "d-note", text: "Showing the latest " + msgs.length + " messages. Open the conversation in LinkedIn for older ones." }));
@@ -1300,6 +1304,113 @@
     const thread = D.threads[convUrn];
     return (thread && Array.isArray(thread.messages) && thread.messages.find((m) => m.urn === msgUrn)) || null;
   };
+
+  // ---------- opening and saving the files a message carries ----------
+
+  // A message's attachments as the thread shows them: what LinkedIn sent about each one, or, for
+  // a message stored by an earlier version or sent from here, only the names of its files (legacy: the
+  // messages are downloaded again before one of those is opened).
+  function attachmentsOf(m) {
+    if (!m) return [];
+    if (Array.isArray(m.media) && m.media.length) return m.media;
+    return (Array.isArray(m.files) ? m.files : []).map((name) => ({ kind: "file", name, size: 0, type: "", url: null, legacy: true }));
+  }
+
+  // Can this attachment be shown in a tab, as far as is known before fetching it? Pictures, GIFs
+  // and voice messages can; videos unless LinkedIn says they are a kind Firefox can't play.
+  function canView(a) {
+    if (a.kind === "file") return L.viewable(a.type, a.name);
+    if (a.kind === "video") return !a.type || L.viewable(a.type);
+    return true;
+  }
+
+  // The attachment at `index` of a message. After the messages are downloaded again, `prev` says
+  // which one is wanted: the one of the same kind and name (a legacy entry counts files only).
+  function attachmentAt(convUrn, msgUrn, index, prev) {
+    const list = attachmentsOf(findMessage(convUrn, msgUrn));
+    if (!prev) return list[index] || null;
+    const same = (a) => !!a && a.kind === prev.kind && (a.name || "") === (prev.name || "");
+    if (same(list[index])) return list[index];
+    if (prev.legacy) { const files = list.filter((a) => a.kind === "file"); if (same(files[index])) return files[index]; }
+    return list.find(same) || null;
+  }
+
+  // The attachments under a message, each with Open (when Firefox can show it) and Download.
+  function attachmentList(conv, m) {
+    const list = attachmentsOf(m);
+    if (!list.length) return null;
+    return h("ul", { class: "msg-files", "aria-label": list.length === 1 ? "Attachment" : list.length + " attachments" }, list.map((a, i) => {
+      const label = L.mediaLabel(a);
+      const job = S.fileJobs.get(m.urn + "#" + i);
+      const wait = job ? "Getting " + label + " from LinkedIn" : null;
+      return h("li", { class: "msg-file" },
+        icon("attach"),
+        h("span", { class: "msg-file-name", text: label, title: label }),
+        a.size ? h("span", { class: "msg-file-size", text: L.formatBytes(a.size) }) : null,
+        h("span", { class: "msg-file-actions" },
+          canView(a) ? h("button", { class: "msg-file-btn", type: "button", disabled: job ? true : null, "aria-label": "Open " + label, title: wait || "Open in a new tab", onclick: () => getAttachment(conv.urn, m.urn, i, "open") }, icon("external"), h("span", { text: job === "open" ? "Opening" : "Open" })) : null,
+          h("button", { class: "msg-file-btn", type: "button", disabled: job ? true : null, "aria-label": "Download " + label, title: wait || "Save to your downloads", onclick: () => getAttachment(conv.urn, m.urn, i, "save") }, icon("download"), h("span", { text: job === "save" ? "Downloading" : "Download" }))));
+    }));
+  }
+
+  // Downloads a conversation's messages again, for new links to its files. Throws its problem.
+  async function reloadThread(urn) {
+    await loadThread(urn, { throws: true });
+    const st = S.threadState[urn];
+    if (st && st.error) throw new L.LinkedInError("reload-failed", st.error);
+  }
+
+  // Opens an attachment in a new tab (how "open") or saves it to Firefox's downloads (how
+  // "save"). The links LinkedIn sends with messages stop working after a while: when LinkedIn
+  // turns one down, the messages are downloaded again, which brings new links, and the file is
+  // fetched once more. Files the LinkedIn tab can't fetch open in a tab of their own instead.
+  async function getAttachment(convUrn, msgUrn, index, how) {
+    const key = msgUrn + "#" + index;
+    if (S.fileJobs.has(key)) return;
+    let a = attachmentAt(convUrn, msgUrn, index, null);
+    const what = a ? L.mediaLabel(a) : "the attachment";
+    S.fileJobs.set(key, how);
+    S.fileRev++;
+    renderDetail();
+    try {
+      if (!a) throw new L.LinkedInError("gone", "This message is no longer here. Reload the messages, then try again.");
+      await ensureReady();
+      let fresh = false;
+      const renew = async () => {
+        fresh = true;
+        await reloadThread(convUrn);
+        a = attachmentAt(convUrn, msgUrn, index, a);
+        if (!a) throw new L.LinkedInError("gone", "This message is no longer among the latest messages here. Open the conversation in LinkedIn to get it.");
+        if (!a.url) throw new L.LinkedInError("no-link", "LinkedIn sent no link for it. Open the conversation in LinkedIn to get it.");
+      };
+      if (a.legacy || !a.url || (a.expires && a.expires < Date.now() + 60000)) await renew();
+      let got;
+      try {
+        got = await client.getMedia(a.url);
+      } catch (e) {
+        if (e.code !== "link-expired" || fresh) throw e;
+        await renew();
+        got = await client.getMedia(a.url);
+      }
+      const type = got.type && got.type !== "application/octet-stream" ? got.type : L.cleanType(a.type) || L.typeFromName(a.name);
+      const sent = findMessage(convUrn, msgUrn);
+      const name = L.mediaFileName(a, type, sent ? sent.at : 0);
+      const show = L.viewable(type) ? type : L.viewable("", name) ? L.typeFromName(name) : "";
+      if (how === "open" && show) {
+        await env.openFile(new File([got.data], name, { type: show === "text/plain" ? "text/plain;charset=utf-8" : show }));
+      } else {
+        env.saveFile(new File([got.data], name, { type: "application/octet-stream" }));
+        if (how === "open") showNotice("Firefox can't show " + name + " in a tab, so it was saved to your downloads.");
+      }
+    } catch (e) {
+      if (e.code === "fetch-here-failed" && a && a.url) { env.openUrl(a.url); return; }
+      showError(withDone(e, "Could not " + (how === "open" ? "open " : "download ") + what + ". "));
+    } finally {
+      S.fileJobs.delete(key);
+      S.fileRev++;
+      renderDetail();
+    }
+  }
 
   // Puts an edit box in place of one of your messages, as LinkedIn's Edit does. LinkedIn lets you
   // change the text, for 60 minutes after sending. One message is edited at a time; its box is
@@ -1486,9 +1597,17 @@
     markRead(c.urn, { auto: true });
   }
 
-  async function loadThread(urn, opts) {
+  // Downloads a conversation's messages. While a download of it is under way, waits for that one.
+  // opts.quiet: part of a bulk download (no "Loading" shown, saved less often, throws problems);
+  // opts.throws: throws problems too.
+  function loadThread(urn, opts) {
     const st = (S.threadState[urn] = S.threadState[urn] || {});
-    if (st.loading) return;
+    if (st.loading) return st.running ? st.running.catch(() => {}) : Promise.resolve();
+    st.running = runLoadThread(urn, st, opts);
+    return st.running;
+  }
+
+  async function runLoadThread(urn, st, opts) {
     st.loading = true;
     st.error = null;
     if (!opts || !opts.quiet) renderDetail();
@@ -1502,7 +1621,7 @@
     } catch (e) {
       st.error = e.message || String(e);
       if (["rate-limited", "signed-out", "api-changed", "no-tab", "account-changed"].includes(e.code)) showError(e);
-      if (opts && opts.quiet) throw e;
+      if (opts && (opts.quiet || opts.throws)) throw e;
     } finally {
       st.loading = false;
       if (!opts || !opts.quiet || S.active === urn) refresh({ keepFocus: true });

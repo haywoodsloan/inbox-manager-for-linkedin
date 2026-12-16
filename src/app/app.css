@@ -543,8 +543,19 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .msg-edit .mx-diag { margin-top: -6px; padding-top: 0; }
 .msg-edit .mx-preview { margin-top: 0; }
 .msg-edit .pv-body { max-height: min(160px, 20vh); }
-.msg-files { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 8px; border: 1px solid var(--rule-strong); border-radius: var(--radius); font-size: var(--small); font-weight: 560; overflow-wrap: anywhere; }
-.msg-files .icon { width: 14px; height: 14px; color: var(--graphite); }
+/* Files, pictures and videos a message carries, each with Open and Download. */
+.msg-files { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-width: 72ch; }
+.msg-body:empty + .msg-files { margin-top: 0; }
+.msg-file { display: flex; align-items: center; gap: 6px; padding: 3px 3px 3px 8px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--panel); font-size: var(--small); }
+.msg-file > .icon { width: 14px; height: 14px; color: var(--graphite); }
+.msg-file-name { min-width: 0; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-file-size { flex: none; color: var(--graphite); font-size: var(--tiny); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg-file-actions { flex: none; display: inline-flex; gap: 2px; margin-left: auto; padding-left: 6px; }
+.msg-file-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 3px 7px; border-radius: 4px; color: var(--teal-ink); font: inherit; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.msg-file-btn .icon { width: 14px; height: 14px; }
+.msg-file-btn:hover:not(:disabled) { background: var(--teal-wash); }
+.msg-file-btn:disabled { opacity: 0.5; cursor: progress; }
+.msg-file-btn:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
 
 /* ---------- writing a message ---------- */
 

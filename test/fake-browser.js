@@ -26,6 +26,13 @@
     changes: [],      // conversations archived, moved back to the inbox or deleted: { action, ids }
     edits: [],        // messages edited: { id (conversation), urn, text }
     reads: [],        // conversations marked read: their IDs, one list per request
+    // Files that messages carry, by ID: { bytes (Uint8Array), type, name }. LinkedIn serves them
+    // under /dms/ on www.linkedin.com, to your own session only. Links carry fileToken: those
+    // from before li.renewLinks() are turned down, as LinkedIn's old links are.
+    files: {},
+    fileToken: "t1",
+    fileGets: [],     // requests for files: { path, host, credentials, status }
+    licdnCors: true,  // false: media.licdn.com does not let the LinkedIn tab read its files
   });
 
   const people = [
@@ -139,8 +146,44 @@
   // newest message was deleted; newest message is a file only
   const x4 = addConv({ id: "2-X4", other: "urn:li:fsd_profile:P5", otherP: member(people[5], "urn:li:fsd_profile:P5"), created: NOW - 90 * D });
   x4.messages = [msg(x4, false, "First", NOW - 90 * D), msg(x4, false, "", NOW - 89 * D, { format: "RECALLED" })];
+  // Files, as LinkedIn describes them in a message (fileLinks() puts in the current links).
+  const bytesOf = (text, n) => { const b = new Uint8Array(n || text.length); for (let i = 0; i < b.length; i++) b[i] = i < text.length ? text.charCodeAt(i) : 120; return b; };
+  const addFile = (id, name, type, bytes) => { li.files[id] = { bytes, type, name }; return id; };
+  const fileRc = (id) => ({ file: { assetUrn: "urn:li:digitalmediaAsset:" + id, byteSize: li.files[id].bytes.length, name: li.files[id].name, mediaType: li.files[id].type, _type: "com.linkedin.messenger.FileAttachment", __id: id } });
+  addFile("PLAN1", "plan.pdf", "application/pdf", bytesOf("%PDF-1.4 plan", 2100));
+  addFile("NOTES1", "notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytesOf("PK\u0003\u0004notes", 1500));
+  addFile("PIC1", "", "image/png", bytesOf("\u0089PNG\r\n\u001a\n", 600));
+  addFile("VID1", "", "video/mp4", bytesOf("\u0000\u0000\u0000\u0018ftypmp42", 3000));
+  addFile("VOICE1", "", "audio/mp4", bytesOf("\u0000\u0000\u0000\u0018ftypM4A ", 900));
+  addFile("GIF1", "", "image/gif", bytesOf("GIF89a", 400));
+  li.fileUrl = (id) => "https://www.linkedin.com/dms/prv/vid/v2/" + id + "/messaging-attachmentFile/0?m=AQ" + id + "&ne=1&v=beta&t=" + li.fileToken;
+  li.renewLinks = () => { li.fileToken = "t" + (Number(li.fileToken.slice(1)) + 1); };
+  // A message as LinkedIn sends it now: its files with links that work today.
+  function fileLinks(m) {
+    const out = JSON.parse(JSON.stringify(m));
+    for (const r of out.renderContent || []) {
+      if (r.file && r.file.__id) { r.file.url = li.fileUrl(r.file.__id); delete r.file.__id; }
+      if (r.vectorImage && r.vectorImage.__id) {
+        r.vectorImage.rootUrl = "https://www.linkedin.com/dms/prv/image/v2/" + r.vectorImage.__id + "/messaging-image-720/";
+        r.vectorImage.artifacts = [{ width: 200, height: 150, fileIdentifyingUrlPathSegment: "B4EZ/0/small?t=" + li.fileToken }, { width: 720, height: 540, fileIdentifyingUrlPathSegment: "B4EZ/0/large?t=" + li.fileToken, expiresAt: Date.now() + 86400000 }];
+        delete r.vectorImage.__id;
+      }
+      if (r.video && r.video.__id) { r.video.progressiveStreams = [{ width: 640, height: 360, size: li.files[r.video.__id].bytes.length, mediaType: "video/mp4", streamingLocations: [{ url: li.fileUrl(r.video.__id) }] }]; delete r.video.__id; }
+      if (r.audio && r.audio.__id) { r.audio.url = li.fileUrl(r.audio.__id); r.audio.duration = 4000; delete r.audio.__id; }
+      if (r.externalMedia && r.externalMedia.__id) { r.externalMedia.media = { url: "https://media.licdn.com/dms/gif/" + r.externalMedia.__id + "?t=" + li.fileToken, originalWidth: 200, originalHeight: 200 }; delete r.externalMedia.__id; }
+    }
+    return out;
+  }
+  // a conversation whose messages carry files, a picture, a video, a voice message and a GIF
   const x5 = addConv({ id: "2-X5", other: "urn:li:fsd_profile:P6", otherP: member(people[6], "urn:li:fsd_profile:P6"), created: NOW - 95 * D });
-  x5.messages = [msg(x5, true, "", NOW - 94 * D, { renderContent: [{ file: { name: "plan.pdf" } }] })];
+  x5.messages = [
+    msg(x5, false, "The notes and a photo from the offsite", NOW - 94.9 * D, { renderContent: [fileRc("NOTES1"), { vectorImage: { __id: "PIC1" } }] }),
+    msg(x5, false, "", NOW - 94.8 * D, { renderContent: [{ video: { __id: "VID1" } }] }),
+    msg(x5, false, "", NOW - 94.7 * D, { renderContent: [{ audio: { __id: "VOICE1" } }] }),
+    msg(x5, false, "", NOW - 94.6 * D, { renderContent: [{ externalMedia: { title: "Thumbs up", __id: "GIF1" } }] }),
+    msg(x5, false, "A role you may like", NOW - 94.5 * D, { renderContent: [{ hostUrnData: { type: "RECRUITER_INMAIL", hostUrn: "urn:li:fsd_profile:P6" } }] }),
+    msg(x5, true, "", NOW - 94 * D, { renderContent: [fileRc("PLAN1")] }),
+  ];
 
   // extra recent conversations, so folders span several pages (?extra=N)
   for (let k = 0; k < Number(params.get("extra") || 0); k++) {
@@ -228,7 +271,7 @@
       lastActivityAt: lastMsg.deliveredAt,
       createdAt: c.created,
       disabledFeatures: [{ disabledFeature: "ADD_PARTICIPANT" }, { disabledFeature: "RENAMED_CONVERSATION" }].concat(c.noReply ? [{ disabledFeature: "REPLY" }] : [], c.noEdit ? [{ disabledFeature: "EDIT_MESSAGE" }] : []),
-      messages: { elements: [lastMsg] },
+      messages: { elements: [fileLinks(lastMsg)] },
     };
   }
 
@@ -359,7 +402,7 @@
     const existing = c.messages.find((m) => m.originToken === b.message.originToken);
     if (existing && b.dedupeByClientGeneratedToken) return reply({ json: { value: { entityUrn: existing.entityUrn, deliveredAt: existing.deliveredAt, originToken: existing.originToken } } });
     if (existing) li.duplicates++;
-    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken, subject: b.message.subject, renderContent: files.map((f) => ({ file: Object.assign({ url: "https://www.linkedin.com/dms/" + f.assetUrn.split(":").pop() + "/messaging-attachmentFile/0" }, f) })) });
+    const m = msg(c, true, b.message.body.text, Date.now(), { originToken: b.message.originToken, subject: b.message.subject, renderContent: files.map((f) => { const id = f.assetUrn.split(":").pop(); addFile(id, f.name, f.mediaType, bytesOf("sent " + f.name, f.byteSize)); return { file: Object.assign({ __id: id }, f) }; }) });
     c.messages.push(m);
     files.forEach((f) => { li.uploads[f.assetUrn].used = true; });
     return reply({ json: { value: { entityUrn: m.entityUrn, deliveredAt: m.deliveredAt, originToken: m.originToken, conversationUrn: urnOf(c) } } });
@@ -531,7 +574,7 @@
       }
       if (qid === li.ids.msgs) {
         const c = li.convs.find((x) => vars === "(conversationUrn:" + urnOf(x) + ")");
-        return reply({ json: { data: { messengerMessagesBySyncToken: { elements: c ? c.messages.slice().reverse() : [] } } } });
+        return reply({ json: { data: { messengerMessagesBySyncToken: { elements: c ? c.messages.slice().reverse().map(fileLinks) : [] } } } });
       }
       return reply({ status: 400, json: { message: "Unknown queryId" } });
     }
@@ -551,9 +594,43 @@
   const realEntries = performance.getEntriesByType.bind(performance);
   performance.getEntriesByType = (type) => (type === "resource" ? realEntries(type).concat([{ name: SDK }]) : realEntries(type));
 
+  // A file of a message: www.linkedin.com/dms/ with your session, or media.licdn.com without one.
+  async function serveFile(u, init) {
+    const o = init || {};
+    const entry = { method: (o.method || "GET").toUpperCase(), path: u.pathname + u.search, host: u.host, credentials: o.credentials, file: true, at: Date.now(), headers: {} };
+    li.log.push(entry);
+    li.fileGets.push(entry);
+    await wait(li.delay);
+    const done = (status, body, headers) => {
+      entry.status = status;
+      const buf = body ? body.slice().buffer : new ArrayBuffer(0);
+      const hd = new Headers(Object.assign({ "content-length": String(buf.byteLength) }, headers || {}));
+      return { status, ok: status >= 200 && status < 300, redirected: false, url: u.href, headers: hd, arrayBuffer: async () => buf, text: async () => new TextDecoder().decode(buf) };
+    };
+    if (li.fileHook) {
+      const r = li.fileHook(entry);
+      if (r && r.throw) throw new TypeError("NetworkError when attempting to fetch resource.");
+      if (r && r.redirect) { entry.status = 200; return { status: 200, ok: true, redirected: true, url: location.origin + "/uas/login", headers: new Headers({ "content-type": "text/html" }), arrayBuffer: async () => new ArrayBuffer(0), text: async () => "<html>Sign in</html>" }; }
+      if (r) return done(r.status || 200, r.bytes || null, r.headers);
+    }
+    if (u.hostname === "media.licdn.com") {
+      if (!li.licdnCors) { entry.status = 0; throw new TypeError("NetworkError when attempting to fetch resource."); }
+      const id = (u.pathname.match(/^\/dms\/gif\/([A-Za-z0-9]+)$/) || [])[1];
+      if (o.credentials !== "omit" || !id || !li.files[id]) return done(404);
+      return done(200, li.files[id].bytes, { "content-type": li.files[id].type });
+    }
+    if (li.signedOut || o.credentials !== "include" || entry.method !== "GET") return done(401);
+    const id = (u.pathname.match(/^\/dms\/prv\/(?:vid|image)\/v2\/([A-Za-z0-9]+)\//) || [])[1];
+    const f = id && li.files[id];
+    if (!f) return done(404);
+    if (u.searchParams.get("t") !== li.fileToken) return done(403);
+    return done(200, f.bytes, { "content-type": f.type, "content-disposition": "attachment; filename=\"" + (f.name || id) + "\"", "cache-control": "no-cache, no-store, no-transform" });
+  }
+
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, init) => {
     const u = new URL(url, location.origin);
+    if ((u.hostname === "www.linkedin.com" && u.pathname.startsWith("/dms/")) || u.hostname === "media.licdn.com") return serveFile(u, init);
     if (u.origin === location.origin && (u.pathname.startsWith("/voyager/api/") || u.pathname.startsWith("/dms-uploads/"))) return linkedIn(u, init || {});
     if (u.hostname === "static.licdn.com") { li.log.push({ method: "GET", path: u.href, static: true, at: Date.now(), headers: {} }); return reply({ body: u.href === SDK ? sdkText() : "" }); }
     return realFetch(url, init);
@@ -692,7 +769,7 @@
           if (r !== undefined && answer === undefined) answer = r;
         }
         const out = await answer;
-        return out === undefined ? undefined : JSON.parse(JSON.stringify(out));
+        return out === undefined ? undefined : out && out.data instanceof ArrayBuffer ? structuredClone(out) : JSON.parse(JSON.stringify(out));
       },
       executeScript: async (id) => { fake.injected++; const tab = fake.tabs.find((t) => t.id === id); if (!tab) throw new Error("No tab with id " + id); tab.noBridge = false; return []; },
       create: async (o) => { const t = { id: 8, url: o.url, status: "complete", windowId: 1 }; fake.tabs.push(t); return t; },

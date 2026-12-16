@@ -114,6 +114,90 @@
     return pick && typeof pick.fileIdentifyingUrlPathSegment === "string" ? mediaUrl(pic.rootUrl + pick.fileIdentifyingUrlPathSegment) : null;
   }
 
+  // ---------- files, pictures and videos in messages (pure functions) ----------
+
+  // What each kind of attachment is called when LinkedIn gives it no name.
+  const MEDIA_LABEL = { file: "File", image: "Picture", video: "Video", audio: "Voice message", gif: "GIF" };
+  // Kinds of file Firefox shows in a tab itself. Nothing that can run a script (HTML, SVG, XML)
+  // is ever opened from the Inbox Manager: everything else is only saved.
+  const VIEWABLE = ["application/pdf", "image/jpeg", "image/png", "image/gif", "image/bmp", "image/webp", "video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/webm", "text/plain"];
+  const TYPE_EXT = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/bmp": "bmp", "image/webp": "webp", "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/ogg": "ogg", "audio/wav": "wav", "audio/webm": "weba", "application/pdf": "pdf", "text/plain": "txt" };
+  const MAX_MEDIA = 10; // attachments kept for one message
+  const kindLabel = (kind) => (Object.prototype.hasOwnProperty.call(MEDIA_LABEL, kind) ? MEDIA_LABEL[kind] : "");
+
+  // A media type without its parameters, in lower case, or "" when it is not one.
+  function cleanType(t) {
+    const s = typeof t === "string" ? t.split(";")[0].trim().toLowerCase() : "";
+    return /^[a-z]+\/[a-z0-9.+-]+$/.test(s) ? s : "";
+  }
+  const cleanName = (n) => (typeof n === "string" ? n.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200) : "");
+  const count = (n) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Math.floor(Number(n)) : 0);
+  // The media type a file name stands for, from its extension ("" when unknown).
+  function typeFromName(name) {
+    const m = String(name || "").match(/\.([A-Za-z0-9]+)$/);
+    const ext = m ? m[1].toLowerCase() : "";
+    return Object.prototype.hasOwnProperty.call(FILE_TYPES, ext) ? FILE_TYPES[ext] : "";
+  }
+
+  // Can Firefox show this kind of file in a tab? `type` from LinkedIn, or else from the name.
+  function viewable(type, name) {
+    const t = cleanType(type);
+    return VIEWABLE.includes(t && t !== "application/octet-stream" ? t : typeFromName(name));
+  }
+
+  // The files, pictures, videos, GIFs and voice messages a message carries, from LinkedIn's
+  // renderContent: [{ kind, name, size, type, url, expires? }]. url is null when LinkedIn sent no
+  // link on its own https hosts. Shared posts and other content are not attachments.
+  function mediaOf(list) {
+    const out = [];
+    for (const r of Array.isArray(list) ? list : []) {
+      if (!r || typeof r !== "object") continue;
+      let a = null;
+      if (r.file && typeof r.file === "object") {
+        const f = r.file;
+        a = { kind: "file", name: cleanName(f.name), size: count(f.byteSize), type: cleanType(f.mediaType), url: mediaUrl(f.url) };
+      } else if (r.vectorImage && typeof r.vectorImage === "object") {
+        const v = r.vectorImage;
+        const arts = (Array.isArray(v.artifacts) ? v.artifacts : []).filter((x) => x && typeof x.fileIdentifyingUrlPathSegment === "string");
+        const big = arts.slice().sort((x, y) => (count(y.width) * count(y.height)) - (count(x.width) * count(x.height)))[0];
+        a = { kind: "image", name: "", size: 0, type: "", url: big && typeof v.rootUrl === "string" ? mediaUrl(v.rootUrl + big.fileIdentifyingUrlPathSegment) : null, expires: big ? count(big.expiresAt) : 0 };
+      } else if (r.video && typeof r.video === "object") {
+        const streams = (Array.isArray(r.video.progressiveStreams) ? r.video.progressiveStreams : [])
+          .filter((s) => s && Array.isArray(s.streamingLocations) && s.streamingLocations.some((l) => l && mediaUrl(l.url)));
+        const best = streams.slice().sort((x, y) => (count(y.width) * count(y.height)) - (count(x.width) * count(x.height)))[0];
+        a = { kind: "video", name: "", size: best ? count(best.size) : 0, type: best ? cleanType(best.mediaType) : "", url: best ? mediaUrl(best.streamingLocations.find((l) => l && mediaUrl(l.url)).url) : null };
+      } else if (r.audio && typeof r.audio === "object") {
+        a = { kind: "audio", name: "", size: 0, type: "", url: mediaUrl(r.audio.url) };
+      } else if (r.externalMedia && typeof r.externalMedia === "object") {
+        const m = r.externalMedia.media;
+        a = { kind: "gif", name: cleanName(txt(r.externalMedia.title)), size: 0, type: "image/gif", url: m && typeof m === "object" ? mediaUrl(m.url) : null };
+      }
+      if (!a) continue;
+      if (!a.expires) delete a.expires;
+      out.push(a);
+      if (out.length >= MAX_MEDIA) break;
+    }
+    return out;
+  }
+
+  // What to call an attachment in the conversation: its name, or what kind it is.
+  const mediaLabel = (a) => (a && a.name) || kindLabel(a && a.kind) || "Attachment";
+
+  // The name an attachment is saved under: its own name, or what kind it is and the day it was
+  // sent, with the extension its media type calls for. Never a path.
+  function mediaFileName(a, type, at) {
+    let name = (a && a.name ? a.name : "").replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "_").replace(/^[.\s]+|[.\s]+$/g, "");
+    const t = cleanType(type) || (a && cleanType(a.type)) || "";
+    const ext = Object.prototype.hasOwnProperty.call(TYPE_EXT, t) ? TYPE_EXT[t] : "";
+    if (!name) {
+      const d = new Date(Number(at) || Date.now());
+      const day = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      name = "LinkedIn " + (kindLabel(a && a.kind) || "attachment").toLowerCase() + " " + day;
+    }
+    if (ext && !/\.[A-Za-z0-9]{1,5}$/.test(name)) name += "." + ext;
+    return name.slice(0, 200);
+  }
+
   function normParticipant(p) {
     const urn = (p && p.hostIdentityUrn) || "";
     const pt = (p && p.participantType) || {};
@@ -165,6 +249,9 @@
     };
     const files = (Array.isArray(m.renderContent) ? m.renderContent : []).map((r) => (r && r.file && typeof r.file.name === "string" ? r.file.name.trim().slice(0, 200) : "")).filter(Boolean);
     if (files.length) out.files = files.slice(0, 10);
+    // What each attachment is and where LinkedIn keeps it, so it can be opened or saved here.
+    const media = mediaOf(m.renderContent);
+    if (media.length) out.media = media;
     if (format === "RECALLED") out.recalled = true;
     if (format === "EDITED") out.edited = true;
     return out;
@@ -557,6 +644,39 @@
       return (Array.isArray(c.elements) ? c.elements : []).map((m) => normMessage(m, meUrn)).sort((a, b) => a.at - b.at);
     }
 
+    // Gets a file, picture, video or voice message that a message carries, from its link in
+    // mediaOf(). LinkedIn only hands these to your own session, so the LinkedIn tab fetches it.
+    // Nothing changes on LinkedIn. Returns { data (ArrayBuffer), type }. Error codes of note:
+    // "link-expired" (LinkedIn no longer takes this link: get the messages again for a new one)
+    // and "fetch-here-failed" (the tab could not fetch it: open the link in a tab instead).
+    async function getMedia(url) {
+      const target = mediaUrl(url);
+      if (!target) throw new LinkedInError("no-link", "LinkedIn did not send a link for this file.");
+      let res;
+      try {
+        res = await transport({ kind: "li-file", url: target });
+      } catch (e) {
+        throw new LinkedInError("no-tab", MSG.noTab, String((e && e.message) || e));
+      }
+      if (!res || typeof res.status !== "number") throw new LinkedInError("no-tab", MSG.noTab, "No answer from the LinkedIn tab.");
+      if (res.tooLarge) throw new LinkedInError("fetch-here-failed", "The file is too large to fetch here.", { size: res.size || 0 });
+      if (res.invalid) throw new LinkedInError("fetch-here-failed", "The LinkedIn tab did not fetch the file: " + (res.error || "it was refused."));
+      if (res.status === 0) {
+        // A file on LinkedIn's picture servers that the tab may not read (they don't allow it).
+        if (!/^https:\/\/www\.linkedin\.com\//.test(target)) throw new LinkedInError("fetch-here-failed", "The LinkedIn tab could not fetch the file.", res.error || null);
+        throw new LinkedInError("network", "The request to LinkedIn did not go through. Check your connection, then try again.", res.error || null);
+      }
+      if (res.redirected) throw new LinkedInError("signed-out", MSG.signedOut);
+      if (res.status === 429 || res.status === 999) throw new LinkedInError("rate-limited", MSG.rateLimited, { status: res.status });
+      if ([401, 403, 404, 410].includes(res.status)) throw new LinkedInError("link-expired", "LinkedIn did not hand over the file (error " + res.status + "). Open the conversation in LinkedIn to get it.", { status: res.status });
+      if (res.status >= 400) throw new LinkedInError("http", "LinkedIn returned an error (" + res.status + "). Try again in a few minutes.", { status: res.status });
+      const type = cleanType(res.contentType);
+      // LinkedIn never serves a message's file as a web page: that is a sign-in page instead.
+      if (type === "text/html") throw new LinkedInError("signed-out", MSG.signedOut);
+      if (Object.prototype.toString.call(res.data) !== "[object ArrayBuffer]") throw new LinkedInError("parse", "The LinkedIn tab sent the file back in a form the Inbox Manager could not read.");
+      return { data: res.data, type };
+    }
+
     // Uploads one file for a message, the way the LinkedIn website does: LinkedIn says where
     // to put it, then takes the file there. Both steps happen inside the LinkedIn tab. Nothing is
     // sent to anyone; the file only reaches a person with the message that carries it.
@@ -918,12 +1038,13 @@
       return { pages, total, ended, stopped };
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, markRead, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, getMedia, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, markRead, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {
     createClient, normConversation, normMessage, normParticipant, normConnection, safeUrl, newOriginToken, trackingIdFor, buildSendBody, parseProfileLinks, composeKind, cleanSubject,
     checkFile, formatBytes, folderFromCategories, archivedCategories, editable,
+    mediaOf, mediaLabel, mediaFileName, viewable, cleanType, typeFromName, MEDIA_LABEL, VIEWABLE,
     FOLDERS, FOLDER_BY_ID, DEFAULT_QUERY_IDS, MAX_MESSAGE_LENGTH, MAX_SUBJECT_LENGTH, MAX_FILE_BYTES, MAX_ATTACHMENTS, MAX_GROUP, FILE_TYPES, FILE_KINDS, SEND_PATH, CREDITS_PATH, CONNECTIONS_PATH, CONNECTIONS_PAGE, CONVERSATIONS_PATH, MAX_ARCHIVE_BATCH, MESSAGES_PATH, EDIT_WINDOW_MS, PROFILE_URN, LinkedInError,
   };
 })(window.LIM = window.LIM || {});

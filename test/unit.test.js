@@ -1056,7 +1056,7 @@ const SENDP = "/voyager/api/voyagerMessagingDashMessengerMessages?action=createM
 function bridge(opts) {
   const o = opts || {};
   const log = { fetch: [], page: [], listeners: [], stored: {} };
-  const response = (r) => ({ status: r.status == null ? 200 : r.status, ok: (r.status == null ? 200 : r.status) < 400, redirected: !!r.redirected, url: r.url || "", headers: { get: (k) => (r.headers || {})[k.toLowerCase()] || null }, text: async () => r.text || "" });
+  const response = (r) => ({ status: r.status == null ? 200 : r.status, ok: (r.status == null ? 200 : r.status) < 400, redirected: !!r.redirected, url: r.url || "", headers: { get: (k) => (r.headers || {})[k.toLowerCase()] || null }, text: async () => r.text || "", arrayBuffer: async () => r.bytes || new ArrayBuffer(0) });
   const sandbox = {
     document: { cookie: o.cookie == null ? 'bcookie="v=2"; JSESSIONID="ajax:123"; liap=true' : o.cookie },
     location: { origin: "https://www.linkedin.com", href: "https://www.linkedin.com/feed/", pathname: "/feed/" },
@@ -2427,6 +2427,136 @@ t("writer: encrypts in the background page, in order; forgets a key left unused"
   } finally {
     delete global.browser;
   }
+});
+
+// ---------------------------------------------------------------- files that messages carry
+const FILE_URL = "https://www.linkedin.com/dms/prv/vid/v2/D560AQ/messaging-attachmentFile/0?m=AQ&ne=1&v=beta&t=x";
+t("media: files, pictures, videos, voice messages and GIFs are read from a message", () => {
+  const m = L.normMessage({ entityUrn: "m1", deliveredAt: 1, body: { text: "" }, renderContent: [
+    { file: { assetUrn: ASSET, byteSize: 1239077, name: " plan.pdf ", mediaType: "application/pdf", url: FILE_URL, _type: "com.linkedin.messenger.FileAttachment" } },
+    { vectorImage: { rootUrl: "https://www.linkedin.com/dms/prv/image/v2/X/messaging-image-720/", artifacts: [{ width: 100, height: 75, fileIdentifyingUrlPathSegment: "small", expiresAt: 5 }, { width: 720, height: 540, fileIdentifyingUrlPathSegment: "large", expiresAt: 9 }, null] } },
+    { video: { progressiveStreams: [{ width: 320, height: 180, size: 10, mediaType: "video/mp4", streamingLocations: [{ url: "https://www.linkedin.com/dms/v/low" }] },
+      { width: 1280, height: 720, size: 99, mediaType: "video/mp4", streamingLocations: [{ url: "javascript:x" }, { url: "https://www.linkedin.com/dms/v/high" }] },
+      { width: 4000, height: 4000, streamingLocations: [{ url: "https://evil.example/v" }] }] } },
+    { audio: { url: "https://www.linkedin.com/dms/a/1", duration: 4000 } },
+    { externalMedia: { title: "Thumbs up", media: { url: "https://media.licdn.com/gif/1" } } },
+    { hostUrnData: { type: "RECRUITER_INMAIL", hostUrn: "urn:li:fsd_profile:X" } },
+    { file: { name: "x\u0000.pdf", url: "https://evil.example/x.pdf", byteSize: -4, mediaType: "text/html<script>" } },
+    { vectorImage: { rootUrl: "https://www.linkedin.com/dms/i/", artifacts: [] } },
+    null, "x",
+  ] }, ME);
+  same(m.media, [
+    { kind: "file", name: "plan.pdf", size: 1239077, type: "application/pdf", url: FILE_URL },
+    { kind: "image", name: "", size: 0, type: "", url: "https://www.linkedin.com/dms/prv/image/v2/X/messaging-image-720/large", expires: 9 },
+    { kind: "video", name: "", size: 99, type: "video/mp4", url: "https://www.linkedin.com/dms/v/high" },
+    { kind: "audio", name: "", size: 0, type: "", url: "https://www.linkedin.com/dms/a/1" },
+    { kind: "gif", name: "Thumbs up", size: 0, type: "image/gif", url: "https://media.licdn.com/gif/1" },
+    { kind: "file", name: "x.pdf", size: 0, type: "", url: null },
+    { kind: "image", name: "", size: 0, type: "", url: null },
+  ]);
+  assert.deepStrictEqual([m.files, m.attachments], [["plan.pdf", "x\u0000.pdf"], 10]);
+  assert.strictEqual("media" in L.normMessage({ renderContent: [{ hostUrnData: {} }] }, ME), false, "a shared post is not an attachment");
+  assert.strictEqual("media" in L.normMessage({ body: { text: "hi" } }, ME), false);
+  assert.strictEqual(L.mediaOf(Array.from({ length: 15 }, () => ({ audio: {} }))).length, 10);
+  same([L.mediaOf("nope"), L.mediaOf(null)], [[], []]);
+  // the conversation list keeps them for the latest message too
+  same(L.normConversation({ entityUrn: CONV, messages: { elements: [{ entityUrn: "m2", deliveredAt: 2, renderContent: [{ audio: { url: "https://www.linkedin.com/dms/a/2" } }] }] } }, ME).last.media, [{ kind: "audio", name: "", size: 0, type: "", url: "https://www.linkedin.com/dms/a/2" }]);
+});
+t("media: names, the kinds Firefox shows in a tab, and what files are saved as", () => {
+  for (const type of ["application/pdf", "Application/PDF; charset=x", "image/jpeg", "image/png", "image/gif", "video/mp4", "audio/mp4", "audio/mpeg", "text/plain"]) assert.ok(L.viewable(type), type);
+  for (const type of ["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/javascript", "video/quicktime", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "", null, 5]) assert.ok(!L.viewable(type), String(type));
+  assert.deepStrictEqual([L.viewable("", "plan.PDF"), L.viewable("application/octet-stream", "photo.jpg"), L.viewable("", "page.html"), L.viewable("", "x.svg"), L.viewable("text/html", "x.pdf")], [true, true, false, false, false]);
+  for (const name of ["constructor", "x.constructor", "x.toString", "x.__proto__", "x.hasOwnProperty", "", null]) assert.strictEqual(L.typeFromName(name), "", String(name));
+  assert.deepStrictEqual([L.cleanType(" Image/PNG ; q=1"), L.cleanType("text/html<b>"), L.cleanType(null)], ["image/png", "", ""]);
+  const day = new Date(2026, 11, 3, 15).getTime();
+  assert.deepStrictEqual([
+    L.mediaFileName({ kind: "file", name: "plan.pdf" }, "application/pdf", day),
+    L.mediaFileName({ kind: "file", name: "../../etc/passwd" }, "", day),
+    L.mediaFileName({ kind: "file", name: "C:\\Users\\a\\x.pdf" }, "", day),
+    L.mediaFileName({ kind: "file", name: "report" }, "application/pdf", day),
+    L.mediaFileName({ kind: "file", name: "  ...  " }, "text/plain", day),
+    L.mediaFileName({ kind: "image" }, "image/jpeg", day),
+    L.mediaFileName({ kind: "audio" }, "audio/mp4", day),
+    L.mediaFileName({ kind: "video", type: "video/mp4" }, "", day),
+    L.mediaFileName({ kind: "gif", name: "Thumbs up" }, "image/gif", day),
+    L.mediaFileName({ kind: "odd" }, "text/html", day),
+    L.mediaFileName(null, "constructor/x", day),
+  ], ["plan.pdf", "_.._etc_passwd", "C_Users_a_x.pdf", "report.pdf", "LinkedIn file 2026-12-03.txt", "LinkedIn picture 2026-12-03.jpg", "LinkedIn voice message 2026-12-03.m4a", "LinkedIn video 2026-12-03.mp4", "Thumbs up.gif", "LinkedIn attachment 2026-12-03", "LinkedIn attachment 2026-12-03"]);
+  assert.strictEqual(L.mediaFileName({ kind: "file", name: "x".repeat(300) }, "", day).length, 200);
+  assert.deepStrictEqual([L.mediaLabel({ kind: "image" }), L.mediaLabel({ kind: "file", name: "a.pdf" }), L.mediaLabel({ kind: "audio" }), L.mediaLabel(null), L.mediaLabel({ kind: "toString" })], ["Picture", "a.pdf", "Voice message", "Attachment", "Attachment"]);
+});
+t("requests: a message's file is fetched through the LinkedIn tab", async () => {
+  const buf = new Uint8Array([1, 2, 3]).buffer;
+  const x = clientWith(() => ({ status: 200, data: buf, contentType: "application/pdf; charset=binary" }));
+  const got = await x.c.getMedia(FILE_URL);
+  same([got.type, got.data.byteLength], ["application/pdf", 3]);
+  same(x.calls, [{ kind: "li-file", url: FILE_URL }]);
+  const run = (res, url) => codeOf(clientWith(() => res).c.getMedia(url || FILE_URL));
+  const LICDN = "https://media.licdn.com/dms/image/x";
+  for (const [res, code, url] of [
+    [{ status: 401 }, "link-expired"], [{ status: 403 }, "link-expired"], [{ status: 404 }, "link-expired"], [{ status: 410 }, "link-expired"],
+    [{ status: 429 }, "rate-limited"], [{ status: 999 }, "rate-limited"], [{ status: 500 }, "http"], [{ status: 400 }, "http"],
+    [{ status: 200, redirected: true }, "signed-out"], [{ status: 200, data: buf, contentType: "text/html; charset=utf-8" }, "signed-out"],
+    [{ status: 200, data: "AAA" }, "parse"], [{ status: 200 }, "parse"],
+    [{ status: 0, error: "NetworkError" }, "network"], [{ status: 0, error: "NetworkError" }, "fetch-here-failed", LICDN],
+    [{ status: 200, tooLarge: true, size: 5 }, "fetch-here-failed"], [{ status: 0, invalid: true, error: "no" }, "fetch-here-failed"],
+    [undefined, "no-tab"], [{}, "no-tab"],
+    [{ status: 200, data: buf }, "no-link", "https://evil.example/dms/x"], [{ status: 200, data: buf }, "no-link", "http://www.linkedin.com/dms/x"], [{ status: 200, data: buf }, "no-link", "javascript:x"],
+  ]) assert.strictEqual(await run(res, url), code, JSON.stringify([res, url]));
+  assert.strictEqual(await codeOf(L.createClient(async () => { throw new Error("tab closed"); }).getMedia(FILE_URL)), "no-tab");
+  const none = clientWith(() => ({ status: 200, data: buf }));
+  await codeOf(none.c.getMedia(null));
+  assert.strictEqual(none.calls.length, 0, "no request without a LinkedIn link");
+});
+t("bridge file: a message's file is fetched with your session, and only LinkedIn's", async () => {
+  const bytes = new Uint8Array([37, 80, 68, 70]).buffer;
+  let x = bridge({ fetch: () => ({ status: 200, bytes, headers: { "content-type": "application/pdf", "content-length": "4" } }) });
+  let r = await x.api.handleFile({ kind: "li-file", url: FILE_URL });
+  assert.deepStrictEqual([r.status, r.contentType, r.data.byteLength, Array.from(new Uint8Array(r.data))], [200, "application/pdf", 4, [37, 80, 68, 70]]);
+  assert.notStrictEqual(r.data, bytes, "a copy of its own");
+  const [[u, init]] = x.log.fetch;
+  same([u, init.method, init.credentials, Object.keys(init).sort()], [FILE_URL, "GET", "include", ["credentials", "method"]]);
+  // LinkedIn's picture servers: without your session
+  x = bridge({ fetch: () => ({ status: 200, bytes, headers: {} }) });
+  r = await x.api.handleFile({ url: "https://media.licdn.com/dms/image/x" });
+  same([r.status, r.contentType, x.log.fetch[0][1].credentials], [200, "", "omit"]);
+  // the page's own fetch is used when there is one
+  x = bridge({ content: () => ({ status: 200, bytes, headers: {} }) });
+  r = await x.api.handleFile({ url: FILE_URL });
+  same([r.status, x.log.page.length, x.log.fetch.length], [200, 1, 0]);
+  // anything else is turned away without a request
+  for (const url of ["https://www.linkedin.com/voyager/api/me", "https://www.linkedin.com/feed/", "https://www.linkedin.com/dmsx/a", "http://www.linkedin.com/dms/x", "https://user:pw@www.linkedin.com/dms/x", "https://evil.example/dms/x",
+    "https://www.linkedin.com.evil.example/dms/x", "https://licdn.com.evil.example/x", "https://evillicdn.com/x", "https://licdn.com/x", "http://media.licdn.com/x", "javascript:alert(1)", "", null, 5]) {
+    x = bridge({ fetch: () => ({ status: 200, bytes }) });
+    r = await x.api.handleFile({ url });
+    assert.deepStrictEqual([r.status, r.invalid, x.log.fetch.length], [0, true, 0], String(url));
+  }
+  assert.strictEqual((await bridge().api.handleFile(null)).invalid, true);
+  // LinkedIn's answers
+  for (const [answer, want] of [
+    [{ status: 401 }, { status: 401 }],
+    [{ status: 403 }, { status: 403 }],
+    [{ status: 200, redirected: true, url: "https://www.linkedin.com/uas/login" }, { status: 200, redirected: true }],
+    [{ status: 200, bytes, headers: { "content-length": String(100 * 1024 * 1024 + 1) } }, { status: 200, tooLarge: true, size: 100 * 1024 * 1024 + 1 }],
+  ]) {
+    x = bridge({ fetch: () => answer });
+    same(await x.api.handleFile({ url: FILE_URL }), want, JSON.stringify(answer));
+  }
+  // a move within LinkedIn's file store is followed
+  x = bridge({ fetch: () => ({ status: 200, redirected: true, url: "https://www.linkedin.com/dms/prv/other", bytes, headers: {} }) });
+  assert.strictEqual((await x.api.handleFile({ url: FILE_URL })).data.byteLength, 4);
+  // the connection fails, or the body can't be read
+  x = bridge({ fetch: () => { throw new TypeError("NetworkError"); } });
+  same(await x.api.handleFile({ url: FILE_URL }), { status: 0, error: "NetworkError" });
+  x = bridge({ fetch: () => ({ status: 200, bytes: null, headers: {} }) });
+  x.sandbox.fetch = async () => ({ status: 200, ok: true, redirected: false, url: FILE_URL, headers: { get: () => null }, arrayBuffer: async () => { throw new Error("aborted"); } });
+  same(await x.api.handleFile({ url: FILE_URL }), { status: 0, error: "aborted" });
+});
+t("bridge file: reached through the extension's messages", async () => {
+  const x = bridge({ browser: true, fetch: () => ({ status: 200, bytes: new ArrayBuffer(2), headers: {} }) });
+  const r = await x.log.listeners[0]({ kind: "li-file", url: FILE_URL }, { id: "ext@id" });
+  assert.strictEqual(r.data.byteLength, 2);
+  assert.strictEqual(x.log.listeners[0]({ kind: "li-file", url: FILE_URL }, { id: "someone-else" }), undefined);
 });
 
 (async () => {

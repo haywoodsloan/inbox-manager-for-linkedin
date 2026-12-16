@@ -155,7 +155,18 @@ Select **Attach file** under the message box (in a reply, or in the message dial
 - When one message goes to several conversations, each one gets its own copy of the file: it is uploaded to LinkedIn again before each message, the same as sending it by hand.
 - The file is uploaded first and the message is sent only once LinkedIn has taken it. If LinkedIn does not take the file, nothing is sent and the batch stops.
 - Attached files are not saved with drafts. They stay attached until you send, remove them, or close the Inbox Manager tab.
-- Messages with files show the file name in the thread. Open the conversation in LinkedIn to open the file.
+- Messages with files show the file name in the thread, with **Open** and **Download** (see below).
+
+### Open or download a file someone sent
+
+Files, pictures, videos, voice messages and GIFs in a conversation are listed under their message, with their name (or what they are) and size.
+
+- **Open** shows it in a new Firefox tab: PDFs, pictures, MP4 videos, voice messages and text files. Word, Excel and PowerPoint files have no **Open**: Firefox can't show them in a tab.
+- **Download** saves it to your Firefox downloads under its own name. Pictures, videos and voice messages have no name on LinkedIn, so they are saved as, for example, "LinkedIn picture 2026-12-16.jpg", after the day they were sent.
+- The file comes from LinkedIn through your LinkedIn tab, with your session, the way the LinkedIn website gets it. Nothing changes on LinkedIn, and nothing is stored here.
+- LinkedIn's links to files stop working after a while. When LinkedIn turns one down, the Inbox Manager downloads the conversation's messages again for a new link and tries once more. Files in messages downloaded by an earlier version get their link the same way the first time.
+- Files over 100 MB, and any file the LinkedIn tab can't fetch, open in a new tab straight from LinkedIn instead, where Firefox shows or saves it.
+- Word, Excel and PowerPoint files open from Firefox's downloads list once saved.
 
 ### New message, or one message to several conversations
 
