@@ -2863,7 +2863,8 @@ def run(pw):
         check("Tab goes from the count into its list", pg.evaluate("document.activeElement.closest('.people-list') !== null") and tip() is not None)
         pg.keyboard.press("Escape"); time.sleep(0.1)
         check("Esc closes it and goes back to the count", tip() is None and pg.evaluate("document.activeElement.classList.contains('people-count')") and pg.locator(".send-dlg").is_visible())
-        pg.focus(".dlg-text"); pg.focus(".left-out .people-count >> nth=1"); pg.keyboard.press("Tab"); time.sleep(0.1)
+        # (a scroll that focusing the text box sets off closes the list, so it is let settle first)
+        pg.focus(".dlg-text"); time.sleep(0.3); pg.focus(".left-out .people-count >> nth=1"); pg.keyboard.press("Tab"); time.sleep(0.1)
         check("(back in the list)", tip() is not None and pg.evaluate("document.activeElement.closest('.people-list') !== null"))
         pg.focus(".dlg-text"); time.sleep(0.1)
         check("focus leaving the list closes it", tip() is None)
@@ -3093,6 +3094,9 @@ def run(pw):
         with pg.context.expect_page() as pop:
             btn("plan.pdf", "Open").click()
         tab = pop.value
+        # A new tab can still show about:blank for a moment before the file.
+        try: tab.wait_for_url(lambda u: u.startswith("blob:"), timeout=10000)
+        except Exception: pass
         check("attachments: Open shows the file in a new tab", tab.url.startswith("blob:") and pg.evaluate("window.__xss === undefined"), tab.url)
         tab.close()
         check("no console errors (attachments)", not [e for e in pg.errs if "favicon" not in e], pg.errs[:5])
