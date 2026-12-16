@@ -2414,7 +2414,8 @@ def run(pw):
         check("live: nothing new changes nothing, and the status bar says when it looked", rows(pg) == total and right() == "Checked just now", right())
 
         # a message arrives, and one is sent from the phone
-        pg.evaluate("(() => { __li.incoming('2-T12', 'Are you free Friday?'); __li.outgoing('2-T15', 'Sent from my phone'); })()")
+        # (the one from the phone 5 ms earlier, so the order of the two never depends on the clock)
+        pg.evaluate("(() => { __li.incoming('2-T12', 'Are you free Friday?'); __li.outgoing('2-T15', 'Sent from my phone', 5); })()")
         look()
         top = pg.inner_text("tr.row >> nth=0")
         check("live: a new message shows on top, unread, waiting on you", st("2-T12")[1] == 1 and "Are you free Friday?" in top and "Waiting on you" in top and len(reads()) == 3, [top, st("2-T12")])
