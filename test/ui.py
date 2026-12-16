@@ -3091,13 +3091,16 @@ def run(pw):
         d = dl.value
         size = os.path.getsize(d.path())
         check("attachments: Download hands Firefox the file with its name", d.suggested_filename == "notes.docx" and size == 1500, [d.suggested_filename, size])
+        # What the new tab is given. (Some headless Chromium builds save a PDF instead of showing
+        # it, so the new tab's own address can stay empty.)
+        pg.evaluate("(() => { const o = window.open; window.__opened = []; window.open = function (u) { window.__opened.push(String(u)); return o.apply(this, arguments); }; })()")
         with pg.context.expect_page() as pop:
             btn("plan.pdf", "Open").click()
         tab = pop.value
-        # A new tab can still show about:blank for a moment before the file.
-        try: tab.wait_for_url(lambda u: u.startswith("blob:"), timeout=10000)
+        try: tab.wait_for_url(lambda u: u.startswith("blob:"), timeout=3000)
         except Exception: pass
-        check("attachments: Open shows the file in a new tab", tab.url.startswith("blob:") and pg.evaluate("window.__xss === undefined"), tab.url)
+        opened = pg.evaluate("window.__opened")
+        check("attachments: Open shows the file in a new tab", len(opened) == 1 and opened[0].startswith("blob:") and (tab.url.startswith("blob:") or tab.url in ("", "about:blank")) and pg.evaluate("window.__xss === undefined"), [opened, tab.url])
         tab.close()
         check("no console errors (attachments)", not [e for e in pg.errs if "favicon" not in e], pg.errs[:5])
         done(pg)
