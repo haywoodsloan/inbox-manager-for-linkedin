@@ -309,10 +309,10 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 
 /* ---------- sync menu ---------- */
 
-.menu { position: relative; }
-.menu > summary { list-style: none; }
-.menu > summary::-webkit-details-marker { display: none; }
-.menu-panel {
+.menu, .tasks-menu { position: relative; }
+.menu > summary, .tasks-menu > summary { list-style: none; }
+.menu > summary::-webkit-details-marker, .tasks-menu > summary::-webkit-details-marker { display: none; }
+.menu-panel, .tasks-panel {
   position: absolute;
   right: 0;
   top: 38px;
@@ -338,10 +338,35 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
 .menu-note { margin: 0; padding: 2px 10px 6px; }
 .menu-select-input { flex: 1; height: 30px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--panel); color: var(--ink); font: inherit; padding: 0 6px; }
 
+/* ---------- background tasks ---------- */
+
+.tasks-btn { gap: 8px; }
+/* Its own class, not .spinner: that one means the page is busy with a sync or the like. */
+.tasks-spin { display: none; width: 12px; height: 12px; border: 2px solid var(--rule-strong); border-top-color: var(--teal); border-radius: 50%; animation: spin 0.9s linear infinite; }
+.tasks-menu.is-running .tasks-spin { display: inline-block; }
+.tasks-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--alert); color: #fff; font-size: var(--tiny); font-weight: 700; line-height: 18px; text-align: center; }
+@media (prefers-color-scheme: dark) { .tasks-count { color: #2a0b07; } }
+.tasks-panel { width: 430px; max-width: calc(100vw - 24px); max-height: min(70vh, calc(100vh - 56px)); }
+.task-row { padding: 10px 10px 8px; }
+.task-row + .task-row { border-top: 1px solid var(--rule); }
+.task-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.task-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-actions { display: flex; gap: 14px; white-space: nowrap; }
+.task-actions .linklike, .tasks-tools .linklike { margin-left: 0; }
+.task-actions .linklike:disabled { color: var(--faint); cursor: default; text-decoration: none; }
+.task-quote { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-bar { height: 4px; margin: 8px 0 6px; border-radius: 2px; background: var(--rule); overflow: hidden; }
+.task-fill { height: 100%; background: var(--teal); }
+.task-row.is-halted .task-fill { background: var(--alert); }
+.task-line { display: block; margin-top: 4px; font-size: var(--small); color: var(--graphite); }
+.task-row.is-halted .task-line, .task-row.is-alert .task-line { color: var(--alert); font-weight: 620; }
+.tasks-tools { padding: 2px 10px 4px; }
+.tasks-notify-note { color: var(--alert); }
+
 /* ---------- list ---------- */
 
 .list { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--rule); }
-.banner {
+.banner, .task-banner {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -352,7 +377,7 @@ mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 0
   color: var(--alert);
   font-weight: 540;
 }
-.banner[hidden] { display: none; }
+.banner[hidden], .task-banner[hidden] { display: none; }
 .banner.is-notice { background: var(--teal-wash); color: var(--teal-ink); }
 .banner-text { flex: 1; }
 .toolbar {

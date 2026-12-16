@@ -405,6 +405,153 @@ t("batch: which conversations can be messaged", () => {
   assert.ok(SEND.MAX_BATCH <= 500 && SEND.GAP_MS >= 10000);
 });
 
+// ---------------------------------------------------------------- background tasks: taking turns
+function named(prefix, n) {
+  let k = 0;
+  return SEND.createItems(Array.from({ length: n }, (_, i) => ({ urn: prefix + i, name: prefix.toUpperCase() + i })), () => prefix + "tok" + k++);
+}
+t("pacer: two batches take turns, one message per gap in all, the first at once", async () => {
+  const pacer = SEND.createPacer({ gapMs: 60, step: 5 });
+  const a = named("a", 3), b = named("b", 3);
+  const log = [];
+  const send = async (it) => { log.push([it.urn, Date.now()]); return { at: 1 }; };
+  const t0 = Date.now();
+  const [ra, rb] = await Promise.all([SEND.runBatch(a, "x", { pacer, send }), SEND.runBatch(b, "y", { pacer, send })]);
+  assert.deepStrictEqual(log.map((x) => x[0]), ["a0", "b0", "a1", "b1", "a2", "b2"]);
+  assert.ok(log[0][1] - t0 < 40, "the first message goes at once");
+  for (let i = 1; i < log.length; i++) assert.ok(log[i][1] - log[i - 1][1] >= 55, "gap " + i + ": " + (log[i][1] - log[i - 1][1]) + "ms");
+  assert.deepStrictEqual([ra.sent, rb.sent, pacer.held, pacer.waiting], [3, 3, false, 0]);
+});
+t("pacer: a batch that starts later waits for the gap after the last message", async () => {
+  const pacer = SEND.createPacer({ gapMs: 80, step: 5 });
+  const log = [];
+  const send = async (it) => { log.push([it.urn, Date.now()]); return { at: 1 }; };
+  await SEND.runBatch(named("a", 1), "x", { pacer, send });
+  await SEND.runBatch(named("b", 1), "y", { pacer, send });
+  assert.ok(log[1][1] - log[0][1] >= 75, (log[1][1] - log[0][1]) + "ms");
+});
+t("pacer: a batch stopped while it waits leaves the line, and the other keeps its pace", async () => {
+  const pacer = SEND.createPacer({ gapMs: 50, step: 5 });
+  const a = named("a", 3), b = named("b", 3);
+  let stopB = false;
+  const log = [];
+  const send = async (it) => { log.push(it.urn); if (it.urn === "a0") stopB = true; return { at: 1 }; };
+  const [ra, rb] = await Promise.all([SEND.runBatch(a, "x", { pacer, send }), SEND.runBatch(b, "y", { pacer, send, shouldStop: () => stopB })]);
+  assert.deepStrictEqual(log, ["a0", "a1", "a2"]);
+  assert.deepStrictEqual([ra.sent, rb.notSent, rb.stopped, b.map((i) => i.state)], [3, 3, true, ["not-sent", "not-sent", "not-sent"]]);
+  assert.deepStrictEqual([pacer.held, pacer.waiting], [false, 0]);
+  // turn() itself: false once shouldStop is true, and the line is left
+  const p2 = SEND.createPacer({ gapMs: 1000, step: 5 });
+  assert.strictEqual(await p2.turn(), true);
+  let stop = false;
+  setTimeout(() => { stop = true; }, 30);
+  assert.strictEqual(await p2.turn(() => stop), false);
+  assert.strictEqual(p2.waiting, 0);
+  p2.done();
+});
+t("pacer: a batch halted by a problem frees the line for the others", async () => {
+  const pacer = SEND.createPacer({ gapMs: 30, step: 5 });
+  const a = named("a", 3), b = named("b", 3);
+  const log = [];
+  const send = async (it) => { log.push(it.urn); if (it.urn === "a0") throw err("rate-limited"); return { at: 1 }; };
+  const [ra, rb] = await Promise.all([SEND.runBatch(a, "x", { pacer, send }), SEND.runBatch(b, "y", { pacer, send })]);
+  assert.deepStrictEqual([ra.halted, a.map((i) => i.state)], ["rate-limited", ["failed", "not-sent", "not-sent"]]);
+  assert.deepStrictEqual([log, rb.sent], [["a0", "b0", "b1", "b2"], 3]);
+});
+t("batch: skip() fails an entry without sending it, and takes no time off the pace", async () => {
+  const pacer = SEND.createPacer({ gapMs: 100, step: 5 });
+  const items = named("c", 3);
+  const at = [];
+  const t0 = Date.now();
+  const r = await SEND.runBatch(items, "x", {
+    pacer,
+    skip: (it) => (it.urn === "c1" ? err("gone") : null),
+    send: async (it) => { at.push([it.urn, Date.now() - t0]); return { at: 1 }; },
+  });
+  assert.deepStrictEqual(items.map((i) => [i.state, i.code, i.attempts]), [["sent", "", 1], ["failed", "gone", 0], ["sent", "", 1]]);
+  assert.deepStrictEqual(at.map((x) => x[0]), ["c0", "c2"]);
+  assert.ok(at[1][1] < 180, "c2 went one gap after c0, not two: " + at[1][1] + "ms");
+  assert.deepStrictEqual([r.sent, r.failed, r.halted], [2, 1, ""]);
+  // a skipped entry can be put back in line and sent later
+  assert.strictEqual(SEND.requeue(items), 1);
+  await SEND.runBatch(items, "x", { pacer, send: async () => ({ at: 2 }) });
+  assert.deepStrictEqual(items.map((i) => i.state), ["sent", "sent", "sent"]);
+});
+t("tasks: where a started batch stands", () => {
+  const items = (states) => states.map((state) => ({ state }));
+  const st = (o) => SEND.taskStatus(Object.assign({ items: items(["sent", "waiting"]) }, o)).state;
+  assert.strictEqual(st({ running: true }), "sending");
+  assert.strictEqual(st({ running: true, stop: true }), "stopping");
+  assert.strictEqual(st({ running: true, haltNow: { code: "rate-limited" } }), "stopping");
+  assert.strictEqual(st({ halt: { code: "rate-limited" } }), "halted");
+  assert.strictEqual(st({ stopped: true }), "stopped");
+  assert.strictEqual(SEND.taskStatus({ items: items(["sent", "failed"]) }).state, "issues");
+  assert.strictEqual(SEND.taskStatus({ items: items(["sent", "unknown"]) }).state, "issues");
+  assert.strictEqual(SEND.taskStatus({ items: items(["sent", "not-sent"]) }).state, "issues");
+  const done = SEND.taskStatus({ items: items(["sent", "sent"]) });
+  assert.deepStrictEqual([done.state, done.sum.sent], ["done", 2]);
+  for (const code of SEND.STOPS_ALL) assert.ok(SEND.HALT_REASON[code], code);
+});
+t("tasks: time left counts the turns the other running batches take", () => {
+  assert.strictEqual(SEND.timeLeft([5], 0, 1000), 5000);
+  assert.strictEqual(SEND.timeLeft([3, 10], 0, 1000), 6000, "3 of its own and 3 of the other's in between");
+  assert.strictEqual(SEND.timeLeft([3, 10], 1, 1000), 13000);
+  assert.strictEqual(SEND.timeLeft([0, 10], 0, 1000), 0);
+  assert.strictEqual(SEND.timeLeft([2, 2, 2], 2, 1000), 6000);
+  assert.strictEqual(SEND.timeLeft([4], 0), 4 * SEND.GAP_MS, "GAP_MS by default");
+});
+t("background page: an update waits while the Inbox Manager is sending", () => {
+  const listeners = { connect: [], update: [] };
+  let reloads = 0;
+  const port = (name) => {
+    const p = { name, gone: [], onDisconnect: { addListener: (fn) => p.gone.push(fn) } };
+    listeners.connect.forEach((fn) => fn(p));
+    return { close: () => p.gone.forEach((fn) => fn()) };
+  };
+  const browser = {
+    runtime: {
+      getURL: (x) => "moz-extension://id/" + x,
+      reload: () => { reloads++; },
+      onConnect: { addListener: (fn) => listeners.connect.push(fn) },
+      onUpdateAvailable: { addListener: (fn) => listeners.update.push(fn) },
+    },
+    browserAction: { onClicked: { addListener: () => {} } },
+  };
+  const sandbox = { browser, LIM: { writer: { forgetIdleKey: async () => {} } }, setInterval: () => 0, console };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(BASE + "background.js", "utf8"), sandbox, { filename: BASE + "background.js" });
+  const hold = sandbox.LIM.updateHold;
+  // nothing sending: the update is applied at once
+  listeners.update.forEach((fn) => fn({ version: "9.9.9" }));
+  assert.strictEqual(reloads, 1);
+  // sending: it waits for the last "sending" port to close; other ports don't count
+  reloads = 0;
+  const a = port("sending"), b = port("sending"), other = port("something-else");
+  assert.strictEqual(hold.holders, 2);
+  listeners.update.forEach((fn) => fn({ version: "9.9.9" }));
+  assert.strictEqual(reloads, 0);
+  other.close();
+  a.close();
+  assert.strictEqual(reloads, 0, "one page still sending");
+  b.close();
+  assert.strictEqual(reloads, 1);
+});
+t("background page: a page that stops sending with no update waiting changes nothing", () => {
+  const listeners = { connect: [], update: [] };
+  let reloads = 0;
+  const browser = {
+    runtime: { getURL: (x) => x, reload: () => { reloads++; }, onConnect: { addListener: (fn) => listeners.connect.push(fn) }, onUpdateAvailable: { addListener: (fn) => listeners.update.push(fn) } },
+    browserAction: { onClicked: { addListener: () => {} } },
+  };
+  const sandbox = { browser, LIM: { writer: { forgetIdleKey: async () => {} } }, setInterval: () => 0, console };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(BASE + "background.js", "utf8"), sandbox, { filename: BASE + "background.js" });
+  const p = { name: "sending", gone: [], onDisconnect: { addListener: (fn) => p.gone.push(fn) } };
+  listeners.connect.forEach((fn) => fn(p));
+  p.gone.forEach((fn) => fn());
+  assert.deepStrictEqual([reloads, sandbox.LIM.updateHold.holders, sandbox.LIM.updateHold.pending], [0, 0, false]);
+});
+
 
 // ---------------------------------------------------------------- people without a conversation yet
 t("links: profile links are picked out of pasted text", () => {
@@ -1453,9 +1600,21 @@ const signedOut = (msg) => (msg.kind === "li-ping" ? { ok: true, signedIn: false
 function envWith(tabs, o) {
   const opts = o || {};
   const list = tabs.map((t) => Object.assign({ url: "https://www.linkedin.com/feed/", status: "complete", windowId: 1 }, t));
-  const log = { sent: [], injected: [], created: [], focused: [] };
+  const log = { sent: [], injected: [], created: [], focused: [], ports: [], notes: [], asked: [] };
   const browser = {
-    runtime: { getURL: (p) => "moz-extension://x/" + p },
+    runtime: {
+      getURL: (p) => "moz-extension://x/" + p,
+      connect: (c) => { const port = { name: c.name, open: true, disconnect() { port.open = false; } }; log.ports.push(port); return port; },
+    },
+    permissions: {
+      request: async (p) => { log.asked.push(p.permissions.join()); return !!opts.allowNotify; },
+      contains: async () => !!opts.allowNotify,
+    },
+    notifications: opts.noNotifications ? undefined : {
+      create: async (id, n) => { log.notes.push([id, n.title, n.message, n.iconUrl]); return id; },
+      clear: async () => true,
+      onClicked: { addListener: (fn) => { log.noteClick = fn; } },
+    },
     tabs: {
       query: async (q) => list.filter((t) => !q || !q.url || /^https:\/\/www\.linkedin\.com\//.test(t.url)).map((t) => Object.assign({}, t)),
       sendMessage: async (id, msg) => {
@@ -1484,6 +1643,35 @@ function envWith(tabs, o) {
   return { env: sandbox.window.LIM.env, log, tabs: list };
 }
 const apiCalls = (log) => log.sent.filter((x) => x[1] === "li-api").map((x) => x[0]);
+t("env: holding back updates opens one port while sending, and closes it after", () => {
+  const x = envWith([]);
+  x.env.holdUpdates(true);
+  x.env.holdUpdates(true);
+  assert.deepStrictEqual(x.log.ports.map((p) => [p.name, p.open]), [["sending", true]]);
+  x.env.holdUpdates(false);
+  x.env.holdUpdates(false);
+  assert.deepStrictEqual(x.log.ports.map((p) => p.open), [false]);
+  x.env.holdUpdates(true);
+  assert.deepStrictEqual(x.log.ports.map((p) => p.open), [false, true]);
+});
+t("env: notifications ask for the optional permission and show with the add-on's icon", async () => {
+  let x = envWith([], { allowNotify: true });
+  assert.strictEqual(await x.env.requestNotify(), true);
+  assert.strictEqual(await x.env.notifyAllowed(), true);
+  assert.deepStrictEqual(x.log.asked, ["notifications"]);
+  assert.strictEqual(await x.env.notify("task-3", "Message sent", "Sent to all 4 conversations."), true);
+  assert.deepStrictEqual(x.log.notes, [["task-3", "Message sent", "Sent to all 4 conversations.", "moz-extension://x/icons/icon.svg"]]);
+  const clicked = [];
+  x.env.onNotifyClick((id) => clicked.push(id));
+  x.log.noteClick("task-3");
+  assert.deepStrictEqual(clicked, ["task-3"]);
+  x = envWith([], { allowNotify: false });
+  assert.strictEqual(await x.env.requestNotify(), false);
+  // Firefox without the notifications API in this page: nothing is shown, and nothing fails
+  x = envWith([], { noNotifications: true });
+  assert.strictEqual(await x.env.notify("task-1", "a", "b"), false);
+  x.env.onNotifyClick(() => {});
+});
 t("env: the signed-in LinkedIn tab is chosen; unloaded tabs are skipped", async () => {
   let x = envWith([{ id: 1, discarded: true, bridge: signedIn }, { id: 2, bridge: signedOut }, { id: 3, url: "https://www.linkedin.com/messaging/", bridge: signedIn }, { id: 4, url: "https://example.com/", bridge: signedIn }]);
   let link = await x.env.connect();

@@ -370,14 +370,13 @@ def run(pw):
         urns = pg.evaluate("[...LIM.app._state.selected]")
         check("Message button shows for a selection", "4 selected" in pg.inner_text(".toolbar"))
         open_dialog(pg)
-        check("dialog lists the conversations and waits for text", pg.locator(".rcpt").count() == 4 and pg.inner_text("#send-title") == "Send one message to 4 conversations" and pg.locator(".dlg-foot .btn-primary").is_disabled())
+        check("dialog lists the conversations and waits for text", pg.locator(".rcpt").count() == 4 and pg.inner_text("#send-title") == "Send one message to 4 conversations" and pg.locator(".dlg-foot .btn-go").is_disabled())
         pg.keyboard.type("Weekly check-in: anything you need from me?")
         pg.screenshot(path=OUT + "/07-send-dialog.png")
         pg.keyboard.press("j")
-        pg.click(".dlg-foot .btn-primary"); time.sleep(0.3)
-        pg.keyboard.press("Escape"); time.sleep(0.2)
-        check("Esc does not close the dialog while sending", pg.evaluate("document.querySelector('.send-dlg').open"))
-        check("the Sync button and single Send are held during a batch", pg.locator(".top-actions .btn-primary").is_disabled())
+        pg.click(".dlg-foot .btn-go"); time.sleep(0.3)
+        check("while sending, the dialog offers Stop sending and Move to background", pg.inner_text(".dlg-foot .btn-cancel") == "Stop sending" and pg.locator(".dlg-foot .btn-bg").is_visible() and not pg.locator(".dlg-foot .btn-go").is_visible())
+        check("a batch does not hold up Sync", not pg.locator(".top-actions .btn-primary").is_disabled())
         pg.screenshot(path=OUT + "/08-sending.png")
         finished(pg)
         p = posts(pg)
@@ -387,7 +386,7 @@ def run(pw):
         check("every message is identical and well-formed", len(set(x["body"]["message"]["body"]["text"] for x in p)) == 1 and pg.evaluate("__li.sendProblems") == [] and len(set(x["body"]["message"]["originToken"] for x in p)) == 4)
         check("all four show as sent", states(pg) == ["sent"] * 4 and "4 sent" in pg.inner_text(".dlg-summary"), states(pg))
         pg.screenshot(path=OUT + "/09-sent.png")
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3)
         check("sent conversations leave the selection", pg.evaluate("LIM.app._state.selected.size") == 0 and not pg.evaluate("document.querySelector('.send-dlg').open"))
         check("the list shows the new message", pg.inner_text(".list-body").count("You: Weekly check-in: anything you need") >= 4)
         check("sends are counted", stored(pg, "(S.sendLog || []).length") == 4)
@@ -398,40 +397,40 @@ def run(pw):
         select_first(pg, 4)
         n0 = len(posts(pg))
         pg.evaluate("(() => { let n = 0; __li.hook = e => (e.method === 'POST' && ++n === 2) ? {status: 429} : null; })()")
-        open_dialog(pg); pg.keyboard.type("Second batch"); pg.click(".dlg-foot .btn-primary")
+        open_dialog(pg); pg.keyboard.type("Second batch"); pg.click(".dlg-foot .btn-go")
         finished(pg)
         p = posts(pg)[n0:]
         check("a rate limit stops the batch at once", len(p) == 2 and states(pg) == ["sent", "failed", "not-sent", "not-sent"], [len(p), states(pg)])
         check("the reason is shown next to the conversation", "limiting requests" in pg.inner_text(".send-item.is-failed"))
-        btn = pg.inner_text(".dlg-foot .btn-primary")
+        btn = pg.inner_text(".dlg-foot .btn-go")
         check("the rest can be sent later", btn == "Send to the 3 not sent", btn)
         pg.screenshot(path=OUT + "/10-rate-limited.png")
         pg.evaluate("__li.hook = null")
-        pg.click(".dlg-foot .btn-primary"); time.sleep(0.4)
+        pg.click(".dlg-foot .btn-go"); time.sleep(0.4)
         finished(pg)
         p2 = posts(pg)[n0:]
         retry = p2[2:]
         check("sending the rest reaches only the three that did not get it", len(p2) == 5 and states(pg) == ["sent"] * 4 and len(set(x["body"]["message"]["conversationUrn"] for x in p2)) == 4, [len(p2), states(pg)])
         check("the repeated message carries its original ID and the duplicate guard", retry[0]["body"]["message"]["originToken"] == p[1]["body"]["message"]["originToken"] and retry[0]["body"]["dedupeByClientGeneratedToken"] is True and retry[1]["body"]["dedupeByClientGeneratedToken"] is False)
         check("no conversation got the message twice", pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.convs.every(c => c.messages.filter(m => m.body.text === 'Second batch').length <= 1)"))
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3)
 
         # connection lost on the first message
         setq(pg, "folder:focused -is:group -onerror -\"anything you need from me\" -\"Second batch\"")
         select_first(pg, 3)
         n0 = len(posts(pg))
         pg.evaluate("(() => { let n = 0; __li.hook = e => (e.method === 'POST' && ++n === 1) ? {throw: true} : null; })()")
-        open_dialog(pg); pg.keyboard.type("Third batch"); pg.click(".dlg-foot .btn-primary")
+        open_dialog(pg); pg.keyboard.type("Third batch"); pg.click(".dlg-foot .btn-go")
         finished(pg)
         check("an unconfirmed send stops the batch", len(posts(pg)) - n0 == 1 and states(pg) == ["unknown", "not-sent", "not-sent"], [len(posts(pg)) - n0, states(pg)])
-        check("the unconfirmed one is left for you to check", "did not confirm" in pg.inner_text(".send-item.is-unknown") and pg.inner_text(".dlg-foot .btn-primary") == "Send to the 2 not sent")
+        check("the unconfirmed one is left for you to check", "did not confirm" in pg.inner_text(".send-item.is-unknown") and pg.inner_text(".dlg-foot .btn-go") == "Send to the 2 not sent")
         pg.evaluate("__li.hook = null")
         first_unknown = posts(pg)[n0]["body"]["message"]["conversationUrn"]
-        pg.click(".dlg-foot .btn-primary"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-go"); time.sleep(0.3)
         finished(pg)
         later = [x["body"]["message"]["conversationUrn"] for x in posts(pg)[n0 + 1:]]
         check("sending the rest skips the unconfirmed conversation", len(later) == 2 and first_unknown not in later and states(pg) == ["unknown", "sent", "sent"], [later, states(pg)])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3)
         check("unconfirmed conversation stays selected", pg.evaluate("LIM.app._state.selected.size") == 1)
         pg.keyboard.press("Escape"); time.sleep(0.2)
 
@@ -440,13 +439,13 @@ def run(pw):
         setq(pg, "folder:focused -is:group -onerror -\"anything you need from me\" -\"Second batch\" -\"Third batch\"")
         select_first(pg, 4)
         n0 = len(posts(pg))
-        open_dialog(pg); pg.keyboard.type("Fourth batch"); pg.click(".dlg-foot .btn-primary")
+        open_dialog(pg); pg.keyboard.type("Fourth batch"); pg.click(".dlg-foot .btn-go")
         pg.wait_for_function("document.querySelectorAll('.send-item.is-sent').length === 1", timeout=10000)
-        pg.click(".dlg-foot .btn:not(.btn-primary)")
+        pg.click(".dlg-foot .btn-cancel")
         finished(pg, 10000)
         time.sleep(3)
         check("Stop sending ends the batch after the current message", len(posts(pg)) - n0 == 1 and states(pg) == ["sent", "not-sent", "not-sent", "not-sent"], [len(posts(pg)) - n0, states(pg)])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3)
         pg.keyboard.press("Escape"); time.sleep(0.2)
         pg.evaluate("LIM.send.GAP_MS = 300")
 
@@ -459,15 +458,15 @@ def run(pw):
         total = pg.evaluate("LIM.app._state.selected.size")
         open_dialog(pg); pg.keyboard.type("Too many")
         left = pg.inner_text(".send-dlg")
-        check("selection over the batch size cannot be sent as is", pg.locator(".dlg-foot .btn-primary").is_disabled() and "up to 10 conversations" in pg.inner_text(".dlg-warn") and total > 10, [total, pg.inner_text(".dlg-warn")[:80]])
+        check("selection over the batch size cannot be sent as is", pg.locator(".dlg-foot .btn-go").is_disabled() and "up to 10 conversations" in pg.inner_text(".dlg-warn") and total > 10, [total, pg.inner_text(".dlg-warn")[:80]])
         check("message requests and empty conversations are left out with a reason", "Left out" in left and "Owen Brennan Message request" in left.replace("\n", " ") and "No one else is in this conversation" in left, left[:300])
         pg.screenshot(path=OUT + "/11-too-many.png")
         pg.click("text=Keep the first 10"); time.sleep(0.2)
-        check("keeping the first ten makes it sendable", pg.locator(".rcpt").count() == 10 and not pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.inner_text("#send-title") == "Send one message to 10 conversations")
+        check("keeping the first ten makes it sendable", pg.locator(".rcpt").count() == 10 and not pg.locator(".dlg-foot .btn-go").is_disabled() and pg.inner_text("#send-title") == "Send one message to 10 conversations")
         pg.locator(".rcpt .chip-x").first.click(); time.sleep(0.2)
         check("a conversation can be removed before sending", pg.locator(".rcpt").count() == 9 and pg.input_value(".dlg-text") == "Too many")
         n0 = len(posts(pg))
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3)
         check("Cancel sends nothing and keeps the selection", len(posts(pg)) == n0 and pg.evaluate("LIM.app._state.selected.size") == total)
         pg.keyboard.press("Escape"); time.sleep(0.2)
         pg.evaluate("n => { LIM.send.MAX_BATCH = n; }", real_batch)
@@ -477,13 +476,13 @@ def run(pw):
         select_first(pg, 2)
         pg.evaluate("__li.signedOut = true")
         n0 = len(posts(pg))
-        open_dialog(pg); pg.keyboard.type("Not today"); pg.click(".dlg-foot .btn-primary")
+        open_dialog(pg); pg.keyboard.type("Not today"); pg.click(".dlg-foot .btn-go")
         pg.wait_for_function("!document.querySelector('.send-dlg .dlg-warn[role=alert]:last-of-type').hidden || document.querySelector('.dlg-text').offsetParent", timeout=10000); time.sleep(0.6)
         check("signed out: no message leaves and the text is still there", len(posts(pg)) == n0 and pg.input_value(".dlg-text") == "Not today" and "signed out" in pg.inner_text(".send-dlg").lower(), pg.inner_text(".send-dlg")[-200:])
         pg.evaluate("__li.signedOut = false")
         # a different account is signed in: the batch is refused before anything is sent
         pg.evaluate("__li.me = {urn: 'urn:li:fsd_profile:OTHER9', first: 'Jordan', last: 'Blake'}")
-        pg.click(".dlg-foot .btn-primary"); time.sleep(1.0)
+        pg.click(".dlg-foot .btn-go"); time.sleep(1.0)
         check("another account signed in: nothing is sent", len(posts(pg)) == n0 and "Jordan Blake" in pg.inner_text(".send-dlg"), pg.inner_text(".send-dlg")[-200:])
         check("no console errors (batch)", not pg.errs, pg.errs[:5])
         done(pg)
@@ -551,7 +550,7 @@ def run(pw):
         pg.evaluate("(() => { const u = __li.urnOf('2-T5'); LIM.app._data.tags[u] = ['keep']; })()")
         check("stopping a sync keeps what was read", True)
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.15)
-        pg.click("text=Stop"); idle(pg)
+        pg.click(".st-progress button"); idle(pg)
         check("Stop ends a sync cleanly", banner(pg) == "" and rows(pg) == total - 2, [banner(pg), rows(pg)])
         # while a sync runs, what has to wait for it is turned off at once, and its tooltip says why
         WAITS = """() => Array.from(document.querySelectorAll('.top-actions > .btn-primary, .d-archive, .d-delete, .sel-archive, .sel-delete')).filter(b => b.offsetParent)
@@ -675,7 +674,7 @@ def run(pw):
         sel = pg.evaluate("LIM.app._state.selected.size")
         check("select all covers every match, not only drawn rows", sel == 3000 and time.time() - t0 < 3, [sel, round(time.time() - t0, 2)])
         open_dialog(pg)
-        check("a 3,000-conversation selection cannot be sent", pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.locator(".dlg-warn").first.is_visible())
+        check("a 3,000-conversation selection cannot be sent", pg.locator(".dlg-foot .btn-go").is_disabled() and pg.locator(".dlg-warn").first.is_visible())
         pg.screenshot(path=OUT + "/14-large.png")
         check("no console errors (large)", not pg.errs, pg.errs[:5])
         done(pg)
@@ -693,7 +692,7 @@ def run(pw):
 
         check("New message is offered with nothing selected", pg.locator(".top-actions .btn-new").is_visible() and pg.evaluate("LIM.app._state.selected.size") == 0)
         pg.click(".top-actions .btn-new"); time.sleep(0.2)
-        check("it opens empty, ready to add people", pg.inner_text("#send-title") == "New message" and pg.locator(".rcpt").count() == 0 and pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.evaluate("document.activeElement === document.querySelector('.add-input')"))
+        check("it opens empty, ready to add people", pg.inner_text("#send-title") == "New message" and pg.locator(".rcpt").count() == 0 and pg.locator(".dlg-foot .btn-go").is_disabled() and pg.evaluate("document.activeElement === document.querySelector('.add-input')"))
         # by name, from stored conversations
         pg.keyboard.type("ana"); time.sleep(0.2)
         opts = pg.inner_text(".add-options")
@@ -709,7 +708,7 @@ def run(pw):
         paste(link("dana-whitfield")); time.sleep(0.25)
         pend = chips()
         pg.evaluate("(() => { __li.delay = 25; })()")
-        check("a pasted link shows as being looked up", pend == ["Ana Ruiz", "Looking up dana-whitfield [pending]"] and pg.locator(".dlg-foot .btn-primary").is_disabled(), pend)
+        check("a pasted link shows as being looked up", pend == ["Ana Ruiz", "Looking up dana-whitfield [pending]"] and pg.locator(".dlg-foot .btn-go").is_disabled(), pend)
         settled()
         check("a connection without a conversation is added as new", chips() == ["Ana Ruiz", "Dana Whitfield [new]"] and len(lookups()) == n0 + 1, chips())
         pg.screenshot(path=OUT + "/15-new-message.png")
@@ -728,15 +727,15 @@ def run(pw):
         pg.screenshot(path=OUT + "/16-left-out.png")
         # send
         pg.click(".dlg-text"); pg.keyboard.type("Hi, quick question about the style guide.")
-        check("the button names how many will get it", pg.inner_text(".dlg-foot .btn-primary") == "Send to 4 conversations" and not pg.locator(".dlg-foot .btn-primary").is_disabled())
-        pg.click(".dlg-foot .btn-primary")
+        check("the button names how many will get it", pg.inner_text(".dlg-foot .btn-go") == "Send to 4 conversations" and not pg.locator(".dlg-foot .btn-go").is_disabled())
+        pg.click(".dlg-foot .btn-go")
         finished(pg)
         p = posts(pg)
         kinds = ["person" if "hostRecipientUrns" in x["body"] else "conversation" for x in p]
         check("one request each: into the conversation, a first message to each connection, a message request to Rosa", kinds == ["conversation", "person", "person", "person"] and [x["body"].get("hostRecipientUrns") for x in p[1:]] == [["urn:li:fsd_profile:ACoAADANA01"], ["urn:li:fsd_profile:ACoAAROSA-5"], ["urn:li:fsd_profile:ACoAAIMANI2"]] and [bool(x["body"].get("messageRequestContextByRecipient")) for x in p] == [False, False, True, False], kinds)
         check("the requests are what the LinkedIn website would send", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.nonConnectionAttempts || 0") == 0 and pg.evaluate("__li.requestsSent") == 1, pg.evaluate("__li.sendProblems"))
         check("all four show as sent", states(pg) == ["sent"] * 4, states(pg))
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.4); idle(pg)
         txt = pg.inner_text(".list-body")
         check("new conversations appear in the list", "Dana Whitfield" in txt and "Imani Okoye" in txt and "Rosa Lind" in txt and txt.count("You: Hi, quick question about the style guide.") == 4, txt[:200])
         check("and are replaced by LinkedIn's own copy after the sync", pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => c.local).length") == 0 and pg.evaluate("Object.values(LIM.app._data.conversations).filter(c => /Whitfield|Okoye/.test(c.participants[0] && c.participants[0].name)).every(c => c.participants[0].headline)"))
@@ -755,11 +754,11 @@ def run(pw):
         check("Backspace in the empty box removes the last person", chips() == ["Dana Whitfield"], chips())
         paste(link("quinn-avery")); settled()
         n0 = len(posts(pg))
-        pg.click(".dlg-text"); pg.keyboard.type("Following up."); pg.click(".dlg-foot .btn-primary")
+        pg.click(".dlg-text"); pg.keyboard.type("Following up."); pg.click(".dlg-foot .btn-go")
         finished(pg)
         p = posts(pg)[n0:]
         check("both go into their existing conversations", len(p) == 2 and all("hostRecipientUrns" not in x["body"] for x in p) and p[1]["body"]["message"]["conversationUrn"] == quinn and pg.evaluate("__li.sendProblems") == [], [list(x["body"].keys()) for x in p])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.4); idle(pg)
         check("the conversation found through LinkedIn is now stored", "Quinn Avery" in pg.inner_text(".list-body"))
         # a batch stays a batch: links beyond its size are not looked up (a batch of 10 here, so the
         # test data can fill it)
@@ -771,7 +770,7 @@ def run(pw):
         paste(" ".join(link(s) for s in ["victor-hale", "uma-patel", "nobody-1", "nobody-2"]))
         settled()
         check("links beyond the batch size are not looked up", len(lookups()) - t0 == 2 and "2 links were not looked up: a batch holds up to 10 conversations." in pg.inner_text(".add-note"), [len(lookups()) - t0, pg.inner_text(".add-note")])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3); pg.keyboard.press("Escape"); time.sleep(0.2)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3); pg.keyboard.press("Escape"); time.sleep(0.2)
         pg.evaluate("n => { LIM.send.MAX_BATCH = n; }", real_batch)
         setq(pg, "")
         # closing the dialog stops the lookups
@@ -841,10 +840,10 @@ def run(pw):
         # send to both
         pg.click(".dlg-text"); pg.keyboard.type("Hello from the Inbox Manager.")
         n0 = len(posts(pg))
-        pg.click(".dlg-foot .btn-primary"); finished(pg)
+        pg.click(".dlg-foot .btn-go"); finished(pg)
         p = posts(pg)[n0:]
         check("each connection gets a first message", [x["body"].get("hostRecipientUrns") for x in p] == [["urn:li:fsd_profile:ACoAAANAIS11"], ["urn:li:fsd_profile:ACoAAFELIX12"]] and pg.evaluate("__li.sendProblems") == [], [x["body"].get("hostRecipientUrns") for x in p])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.4); idle(pg)
         pg.click(".top-actions .btn-new"); time.sleep(0.2)
         typed("anai")
         check("once there is a conversation, it is offered instead of the connection", options() == ["Anaïs Moreau"], options())
@@ -899,7 +898,7 @@ def run(pw):
         link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
         ROSA = "urn:li:fsd_profile:ACoAAROSA-5"
         TESS = "urn:li:fsd_profile:ACoAATESS-6"
-        go = ".dlg-foot .btn-primary"
+        go = ".dlg-foot .btn-go"
         def add_by_name(name):
             pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
 
@@ -982,7 +981,7 @@ def run(pw):
         check("LinkedIn accepted both requests and nothing else was attempted", pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.nonConnectionAttempts || 0") == 0 and pg.evaluate("__li.requestsSent") == 2 and pg.evaluate("__li.duplicates") == 0 and states(pg) == ["sent"] * 4, [pg.evaluate("__li.sendProblems"), states(pg)])
         times = [x["at"] for x in p]
         check("sent one at a time with the pause between", all(times[i + 1] - times[i] >= 280 for i in range(3)), [times[i + 1] - times[i] for i in range(3)])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.4); idle(pg)
         txt = pg.inner_text(".list-body")
         check("the new conversations show in the list", "Rosa Lind" in txt and "Tess Moreno" in txt and txt.count("You: Hi, quick question about docs tooling.") == 4, txt[:300])
         # the same person again: now there is a conversation, so they are an ordinary recipient
@@ -1005,7 +1004,7 @@ def run(pw):
         link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
         VIC = "urn:li:fsd_profile:ACoAAVICT_4"
         XAV = "urn:li:fsd_profile:ACoAAXAVI9"
-        go = ".dlg-foot .btn-primary"
+        go = ".dlg-foot .btn-go"
         credit_reads = lambda: pg.evaluate("__li.log.filter(e => /voyagerMessagingDashCredits/.test(e.path)).length")
         def add_by_name(name):
             pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
@@ -1071,7 +1070,7 @@ def run(pw):
         check("the progress shows the subject", pg.inner_text(".send-subject") == "InMail subject: Docs tooling question", pg.inner_text(".send-subject"))
         times = [x["at"] for x in p]
         check("sent one at a time with the pause between", all(times[i + 1] - times[i] >= 280 for i in range(2)), [times[i + 1] - times[i] for i in range(2)])
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.4); idle(pg)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.4); idle(pg)
         setq(pg, "is:inmail")
         txt = pg.inner_text(".list-body")
         check("the new conversations are listed as InMail", "Victor Hale" in txt and "Xavier Ng" in txt, txt[:300])
@@ -1105,7 +1104,7 @@ def run(pw):
         pg.click(go); finished(pg)
         check("a refused InMail is explained", states(pg) == ["failed"] and "refused this InMail" in pg.inner_text(".send-item.is-failed"), [states(pg), pg.inner_text(".send-list")])
         pg.evaluate("(() => { __li.hook = null; })()")
-        pg.click(".dlg-foot .btn:not(.btn-primary)"); time.sleep(0.3)
+        pg.click(".dlg-foot .btn-cancel"); time.sleep(0.3)
         check("no console errors (InMail)", not pg.errs, pg.errs[:5])
         done(pg)
 
@@ -1354,7 +1353,8 @@ def run(pw):
         pg.wait_for_function("__li.log.filter(e => /queryId=messengerMessages/.test(e.path)).length >= 1", timeout=10000)
         pg.keyboard.press("n"); time.sleep(0.2)
         pg.keyboard.type("ana"); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
-        check("a message waits for the download to finish", pg.locator(".dlg-foot .btn-primary").is_disabled() and pg.inner_text(".dlg-foot .btn-primary") == "Wait for the download to finish", pg.inner_text(".dlg-foot .btn-primary"))
+        pg.fill(".dlg-text", "During a download"); pg.locator(".dlg-text").dispatch_event("input"); time.sleep(0.2)
+        check("a message does not wait for the download", not pg.locator(".dlg-foot .btn-go").is_disabled() and pg.inner_text(".dlg-foot .btn-go") == "Send to Ana Ruiz", pg.inner_text(".dlg-foot .btn-go"))
         pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.2)
         pg.click(".st-progress button")
         pg.wait_for_function("!LIM.app._state.busy", timeout=10000); time.sleep(2)
@@ -1545,9 +1545,9 @@ def run(pw):
 
     def resend():
         pg = page(gap=300)
-        go = ".dlg-foot .btn-primary"
-        close = ".dlg-foot .btn:not(.btn-primary)"
-        # A batch that starts a new conversation is followed by a sync; sending the rest waits for it.
+        go = ".dlg-foot .btn-go"
+        close = ".dlg-foot .btn-cancel"
+        # A batch that starts a new conversation is followed by a sync; sending the rest need not wait for it.
         pg.evaluate("__li.find('2-T0').refuse = true")
         pg.click(".top-actions .btn-new"); time.sleep(0.2)
         pg.keyboard.type("ana"); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
@@ -1557,8 +1557,7 @@ def run(pw):
         n0 = len(posts(pg))
         pg.click(go); finished(pg)
         check("a batch that started a conversation is followed by a sync", pg.evaluate("LIM.app._state.busy") == "sync" and states(pg) == ["failed", "sent"], [pg.evaluate("LIM.app._state.busy"), states(pg)])
-        check("while it runs, sending the rest waits", pg.locator(go).is_disabled() and pg.inner_text(go) == "Wait for the sync to finish", pg.inner_text(go))
-        pg.evaluate("document.querySelector('.dlg-foot .btn-primary').click()")
+        check("while it runs, the rest can be sent", not pg.locator(go).is_disabled() and pg.inner_text(go) == "Send to the 1 not sent", pg.inner_text(go))
         idle(pg)
         pg.evaluate("(() => { window.fetch = window.__fetch0; })()")
         check("after the sync, the refused one can still be sent", states(pg) == ["failed", "sent"] and pg.inner_text(go) == "Send to the 1 not sent" and not pg.locator(go).is_disabled(), [states(pg), pg.inner_text(go)])
@@ -1643,7 +1642,7 @@ def run(pw):
         def settled(timeout=30000):
             pg.wait_for_function("!document.querySelector('.rcpt.is-pending')", timeout=timeout); time.sleep(0.15)
         link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
-        go = ".dlg-foot .btn-primary"
+        go = ".dlg-foot .btn-go"
         def add_by_name(name):
             pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
         def new_dialog():
@@ -1862,7 +1861,7 @@ def run(pw):
         def settled(timeout=30000):
             pg.wait_for_function("!document.querySelector('.rcpt.is-pending') && !(LIM.app._state.batch && LIM.app._state.batch.creditsBusy)", timeout=timeout); time.sleep(0.15)
         link = lambda slug: "https://www.linkedin.com/in/%s/" % slug
-        go = ".dlg-foot .btn-primary"
+        go = ".dlg-foot .btn-go"
         def add_by_name(name):
             pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2); pg.keyboard.press("Enter"); time.sleep(0.2)
         def new_dialog():
@@ -2031,7 +2030,7 @@ def run(pw):
     # ------------------------------------------------------------------ tag macros: {tag:event} from "event: DevDays"
     def tagmacros():
         pg = page(gap=300)
-        go = ".dlg-foot .btn-primary"
+        go = ".dlg-foot .btn-go"
         def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent + (li.querySelector('.rcpt-tag') ? ' [' + li.querySelector('.rcpt-tag').textContent + ']' : ''))")
         def add_by_name(name):
             # pick the suggestion with exactly this name, so a group conversation named "Ana Ruiz, Bo Chen" is never taken for Ana
@@ -2279,7 +2278,7 @@ def run(pw):
         pg.keyboard.press("Enter"); time.sleep(0.1)
         check("reply macros: Enter adds no second line to a subject", pg.input_value(".subject-input") == "For {firstName}")
         pg.keyboard.type(" {lastNme}"); time.sleep(0.15)
-        check("reply macros: a misspelled subject macro is marked", marks("#mx-subject-hl") == ["{firstName}", "{lastNme} !"] and pg.locator(".dlg-foot .btn-primary").is_disabled(), marks("#mx-subject-hl"))
+        check("reply macros: a misspelled subject macro is marked", marks("#mx-subject-hl") == ["{firstName}", "{lastNme} !"] and pg.locator(".dlg-foot .btn-go").is_disabled(), marks("#mx-subject-hl"))
         pg.fill(".subject-input", "For {firstName}\nfrom Docs"); time.sleep(0.15)
         check("reply macros: a pasted line break becomes a space", pg.input_value(".subject-input") == "For {firstName} from Docs", pg.input_value(".subject-input"))
         blur(".subject-input")
@@ -2294,7 +2293,7 @@ def run(pw):
         g = pg.evaluate("(() => { const t = document.querySelector('.subject-input'), hl = document.querySelector('#mx-subject-hl'), s = hl.querySelector('.mx'); const r = t.getBoundingClientRect(), x = hl.getBoundingClientRect(); return [t.offsetHeight > 40, t.scrollHeight <= t.clientHeight + 1, Math.abs(r.height - x.height) < 1, s.getBoundingClientRect().bottom <= r.bottom]; })()")
         check("reply macros: a long subject grows to more lines, and the colors stay in line", g == [True, True, True, True], g)
         n0 = len(posts(pg))
-        pg.click(".dlg-foot .btn-primary"); finished(pg)
+        pg.click(".dlg-foot .btn-go"); finished(pg)
         p = posts(pg)[n0:]
         check("reply macros: the InMail goes out with the subject filled in", len(p) == 1 and p[0]["body"]["message"].get("subject") == "A much longer subject that wraps onto a second line, so the macro Victor at its end must stay where it is typed" and sent_text(p[0]) == "Hello Victor", [x["body"]["message"] for x in p])
         pg.click(".send-dlg [aria-label=Close]"); time.sleep(0.3)
@@ -2303,7 +2302,7 @@ def run(pw):
 
     def previewing():
         pg = page(gap=300)
-        go = ".dlg-foot .btn-primary"
+        go = ".dlg-foot .btn-go"
         def chips(): return pg.evaluate("[...document.querySelectorAll('.rcpt')].map(li => li.querySelector('.rcpt-name').textContent)")
         def add_by_name(name):
             pg.click(".add-input"); pg.keyboard.type(name); time.sleep(0.2)
@@ -3105,8 +3104,186 @@ def run(pw):
         check("no console errors (attachments)", not [e for e in pg.errs if "favicon" not in e], pg.errs[:5])
         done(pg)
 
+    # ------------------------------------------------------------------ background tasks
+    def tasks():
+        pg = page(gap=1000)
+        go, cancel, bgb = ".dlg-foot .btn-go", ".dlg-foot .btn-cancel", ".dlg-foot .btn-bg"
+        FROZEN = 10 ** 8  # a gap nothing gets through, so the test decides when messages go out
+        def gap(ms): pg.evaluate("g => { LIM.send.GAP_MS = g; }", ms)
+        def pick(names):
+            for n in names:
+                pg.locator("tr.row:has(.who-name:text-is(\"%s\")) td.c-sel input" % n).click(); time.sleep(0.08)
+        def unselect(): pg.evaluate("(() => { LIM.app._state.selected.clear(); })()"); setq(pg, "folder:focused -is:group -onerror")
+        def start(names, text, wait_sent=0):
+            unselect(); pick(names); open_dialog(pg)
+            pg.fill(".dlg-text", text); pg.locator(".dlg-text").dispatch_event("input"); time.sleep(0.15)
+            pg.click(go)
+            pg.wait_for_function("n => LIM.app._state.batch && LIM.app._state.batch.running && LIM.app._state.batch.items.filter(i => i.state === 'sent').length >= n", arg=wait_sent, timeout=20000)
+        def task(i): return pg.evaluate("i => { const t = LIM.app._state.tasks[i]; return t && { running: t.running, alert: !!t.alert, bg: !!t.background, states: t.items.map(x => x.state), halt: t.halt && t.halt.code }; }", i)
+        def ntasks(): return pg.evaluate("LIM.app._state.tasks.length")
+        def running(): return pg.evaluate("LIM.app._state.tasks.filter(t => t.running).length")
+        def wait_ended(timeout=30000): pg.wait_for_function("!LIM.app._state.tasks.some(t => t.running)", timeout=timeout); time.sleep(0.2)
+        def rows_(): return pg.evaluate("[...document.querySelectorAll('.task-row')].map(r => [r.querySelector('.task-title').textContent, r.querySelector('.task-line').textContent])")
+        def label(): return pg.get_attribute(".tasks-btn", "aria-label")
+        def count(): return pg.evaluate("(() => { const c = document.querySelector('.tasks-count'); return c.hidden ? '' : c.textContent; })()")
+        def tbanner(): return pg.evaluate("(() => { const b = document.querySelector('.task-banner'); return b.hidden ? '' : b.textContent; })()")
+        def texts(n0): return [x["body"]["message"]["body"]["text"] for x in posts(pg)[n0:]]
+        def holding(): return pg.evaluate("__fake.ports.filter(p => p.name === 'sending' && p.open).length")
+        def dlg_open(): return pg.evaluate("document.querySelector('.send-dlg').open")
+        def open_menu():
+            if not pg.evaluate("document.querySelector('.tasks-menu').open"): pg.click(".tasks-btn"); time.sleep(0.2)
+        def close_menu(): pg.evaluate("void (document.querySelector('.tasks-menu').open = false)")
+        def row_button(title_index, text): pg.locator(".task-row").nth(title_index).locator("button:text-is('%s')" % text).click(); time.sleep(0.25)
+
+        setq(pg, "folder:focused -is:group -onerror")
+        names = pg.evaluate("[...document.querySelectorAll('tr.row .who-name')].map(e => e.textContent)")
+        names = [n for n in names if names.count(n) == 1]  # picked by name, so only names that appear once
+        check("tasks: precondition: enough conversations to send to", len(names) >= 9, len(names))
+        check("tasks: no Tasks button before anything is sent", pg.locator(".tasks-menu").is_hidden())
+
+        # ---- a batch moved to the background keeps going; replies and syncs don't wait for it
+        n0 = len(posts(pg))
+        start(names[0:4], "Background one", wait_sent=1)
+        gap(FROZEN)
+        check("tasks: the sending screen offers Move to background", pg.locator(bgb).is_visible() and pg.inner_text(cancel) == "Stop sending", pg.inner_text(".dlg-foot"))
+        pg.screenshot(path=OUT + "/tasks-01-sending.png")
+        pg.click(bgb); time.sleep(0.3)
+        check("tasks: Move to background closes the screen and the batch carries on", not dlg_open() and task(0)["running"] and task(0)["bg"], task(0))
+        check("tasks: the Tasks button shows it and takes the focus", pg.locator(".tasks-btn").is_visible() and label() == "Background tasks: 1 sending" and pg.evaluate("document.activeElement.classList.contains('tasks-btn')"), label())
+        check("tasks: the tab's title says how far it has got", pg.title() == "Sending 1 of 4 · Inbox Manager", pg.title())
+        check("tasks: an update of the extension waits while sending", holding() == 1)
+        check("tasks: closing the tab asks first while sending", pg.evaluate("(() => { const e = new Event('beforeunload', {cancelable: true}); window.dispatchEvent(e); return e.defaultPrevented; })()"))
+        # a second batch, with Esc: it waits its turn behind the first
+        start(names[4:7], "Background two")
+        pg.keyboard.press("Escape"); time.sleep(0.3)
+        check("tasks: Esc moves a sending batch to the background too", not dlg_open() and running() == 2 and label() == "Background tasks: 2 sending", label())
+        # a reply goes out at once, between the batches' turns
+        setq(pg, 'name:"%s"' % names[8]); pg.locator("tr.row").first.click(); time.sleep(0.6)
+        pg.fill(".composer .composer-input", "A quick reply"); pg.locator(".composer .composer-input").dispatch_event("input"); time.sleep(0.15)
+        check("tasks: the reply box is not held up by the batches", not pg.locator(".composer .btn-primary").is_disabled() and "batch" not in pg.inner_text(".composer-status"), pg.inner_text(".composer-status"))
+        pg.click(".composer .btn-primary")
+        pg.wait_for_function("/^Sent /.test(document.querySelector('.composer-status').textContent)", timeout=15000)
+        check("tasks: the reply went out while both batches wait", texts(n0) == ["Background one", "A quick reply"] and running() == 2, texts(n0))
+        check("tasks: Sync, Archive and Delete are not held up", not pg.locator(".top-actions .btn-primary").is_disabled() and not pg.locator(".d-archive").is_disabled() and not pg.locator(".d-delete").is_disabled())
+        sync_now(pg)
+        check("tasks: a sync runs while the batches are sending", "Synced" in pg.inner_text(".st-right") and running() == 2, pg.inner_text(".st-right"))
+        # the menu lists both, newest first
+        open_menu()
+        r = rows_()
+        check("tasks: the menu lists each task, newest first, with its progress", [x[0] for x in r] == ["Message to 3 conversations", "Message to 4 conversations"] and r[0][1].startswith("Sending: 0 of 3 sent") and r[1][1].startswith("Sending: 1 of 4 sent"), r)
+        check("tasks: running tasks offer Open and Stop, not Remove", pg.locator(".task-row").nth(0).locator("button:text-is('Stop')").is_visible() and pg.locator(".task-row").nth(0).locator("button:text-is('Remove')").is_hidden())
+        pg.keyboard.press("Escape"); time.sleep(0.15)
+        check("tasks: Esc closes the menu and returns to its button", not pg.evaluate("document.querySelector('.tasks-menu').open") and pg.evaluate("document.activeElement.classList.contains('tasks-btn')"))
+        # let them go: they take turns, one message per gap in all
+        n1 = len(posts(pg))
+        gap(700)
+        wait_ended()
+        p = posts(pg)[n1:]
+        t2 = [x["body"]["message"]["body"]["text"] for x in p]
+        gaps = [p[i + 1]["at"] - p[i]["at"] for i in range(len(p) - 1)]
+        check("tasks: two batches take turns", t2 == ["Background one", "Background two"] * 3, t2)
+        check("tasks: one message per gap in all", all(g >= 650 for g in gaps), gaps)
+        check("tasks: both finished with nothing to look at", task(0)["states"] == ["sent"] * 4 and task(1)["states"] == ["sent"] * 3 and count() == "" and tbanner() == "", [task(0), task(1), count(), tbanner()])
+        check("tasks: finished tasks stay listed", label() == "Background tasks: 2 finished" and all(x[1].startswith("Finished ") for x in rows_()) and rows_()[1][1].endswith(". 4 sent"), [label(), rows_()])
+        check("tasks: the title and the update hold are back to normal", pg.title() == "Inbox Manager" and holding() == 0, [pg.title(), holding()])
+        check("tasks: sent conversations left the selection", pg.evaluate("LIM.app._state.selected.size") == 0)
+        check("tasks: nobody got a message twice", pg.evaluate("__li.duplicates") == 0 and pg.evaluate("__li.sendProblems") == [])
+
+        # ---- LinkedIn limits sending: the task that meets it stops, and so does the other
+        gap(FROZEN)
+        start(names[0:3], "Third")
+        pg.click(bgb); time.sleep(0.2)
+        start(names[3:6], "Fourth")
+        pg.click(bgb); time.sleep(0.2)
+        n2 = len(posts(pg))
+        pg.evaluate("(() => { let n = 0; __li.hook = e => (e.method === 'POST' && ++n === 2) ? {status: 429} : null; })()")
+        gap(400)
+        wait_ended()
+        pg.evaluate("__li.hook = null")
+        check("tasks: a rate limit stops every task, not only the one that met it", len(posts(pg)) - n2 == 2 and task(2)["states"] == ["sent", "not-sent", "not-sent"] and task(3)["states"] == ["failed", "not-sent", "not-sent"] and task(2)["halt"] == task(3)["halt"] == "rate-limited", [len(posts(pg)) - n2, task(2), task(3)])
+        check("tasks: automatic syncs pause after the rate limit", pg.evaluate("LIM.app._auto.state.retryAt > Date.now() + 50 * 60000"))
+        check("tasks: a banner says two tasks need a look", tbanner().startswith("2 background tasks need a look.") and "Open Tasks" in tbanner(), tbanner())
+        check("tasks: the Tasks button counts them, and the title is marked", count() == "2" and "2 need a look" in label() and pg.title() == "(!) Inbox Manager", [count(), label(), pg.title()])
+        pg.click(".task-banner .btn:has-text('Open Tasks')"); time.sleep(0.2)
+        r = rows_()
+        check("tasks: each says why it stopped", r[0][1] == "Stopped: LinkedIn is limiting how fast you can send. 1 refused or failed, 2 not sent" and r[1][1] == "Stopped: LinkedIn is limiting how fast you can send. 1 sent, 2 not sent", r[:2])
+        pg.screenshot(path=OUT + "/tasks-02-menu.png")
+        row_button(0, "Open")
+        check("tasks: Open shows the task on the sending screen", dlg_open() and pg.inner_text("#send-title") == "Finished sending" and states(pg) == ["failed", "not-sent", "not-sent"] and pg.inner_text(go) == "Send to the 3 not sent", [pg.inner_text("#send-title"), states(pg)])
+        check("tasks: opening it answers its alert", count() == "1" and tbanner().startswith("Sending to 3 conversations stopped: LinkedIn is limiting how fast you can send. 1 sent, 2 not sent.") and "Open task" in tbanner(), [count(), tbanner()])
+        pg.click(go); time.sleep(0.3)
+        pg.keyboard.press("Escape"); time.sleep(0.2)
+        wait_ended()
+        check("tasks: the rest go out from the background", task(3)["states"] == ["sent"] * 3 and not task(3)["alert"] and count() == "1", [task(3), count()])
+        pg.click(".task-banner .btn:has-text('Open task')"); time.sleep(0.3)
+        check("tasks: Open task in the banner shows that task", dlg_open() and states(pg) == ["sent", "not-sent", "not-sent"])
+        pg.click(cancel); time.sleep(0.3)
+        check("tasks: closing it keeps it listed, with nothing left to look at", ntasks() == 4 and count() == "" and tbanner() == "" and pg.title() == "Inbox Manager", [ntasks(), count(), tbanner(), pg.title()])
+        pg.evaluate("(() => { LIM.app._auto.state.retryAt = 0; })()")
+        open_menu()
+        row_button(1, "Remove")
+        check("tasks: Remove takes an ended task off the list", ntasks() == 3 and len(rows_()) == 3, rows_())
+        pg.click(".tasks-clear"); time.sleep(0.2)
+        check("tasks: Clear finished empties the list, and the button goes", ntasks() == 0 and pg.locator(".tasks-menu").is_hidden())
+
+        # ---- Stop from the menu
+        gap(800)
+        start(names[0:3], "Fifth", wait_sent=1)
+        pg.click(bgb); time.sleep(0.2)
+        open_menu()
+        row_button(0, "Stop")
+        wait_ended()
+        check("tasks: Stop in the menu ends it after the current message", task(0)["states"] == ["sent", "not-sent", "not-sent"] and rows_()[0][1] == "Stopped by you. 1 sent, 2 not sent" and count() == "", [task(0), rows_()])
+        close_menu()
+
+        # ---- a refused message, and a conversation deleted before its turn
+        gap(FROZEN)
+        start(names[0:3], "Sixth")
+        urns = pg.evaluate("LIM.app._state.batch.items.map(i => i.urn)")
+        pg.click(bgb); time.sleep(0.2)
+        pg.evaluate("u => { __li.find(u.split(',').pop().replace(')', '')).refuse = true; }", urns[1])
+        pg.evaluate("u => { delete LIM.app._data.conversations[u]; }", urns[2])
+        n3 = len(posts(pg))
+        gap(400)
+        wait_ended()
+        pg.evaluate("u => { __li.find(u.split(',').pop().replace(')', '')).refuse = false; }", urns[1])
+        t5 = task(1)
+        check("tasks: a refusal doesn't stop the task, and a deleted conversation is skipped", t5["states"] == ["sent", "failed", "failed"] and len(posts(pg)) - n3 == 2 and not t5["halt"], [t5, len(posts(pg)) - n3])
+        check("tasks: finishing with some not sent raises an alert", count() == "1" and tbanner().startswith("Sending to 3 conversations finished: 1 sent, 2 refused or failed."), [count(), tbanner()])
+        pg.click(".task-banner .btn:has-text('Open task')"); time.sleep(0.3)
+        check("tasks: the skipped one says why", "no longer in your inbox" in pg.inner_text(".send-item >> nth=2"), pg.inner_text(".send-item >> nth=2"))
+        pg.click(cancel); time.sleep(0.3)
+
+        # ---- Firefox notifications, turned on in the menu
+        open_menu()
+        check("tasks: notifications start off", not pg.is_checked(".tasks-panel input[type=checkbox]"))
+        pg.click(".tasks-panel .menu-check"); time.sleep(0.3)
+        check("tasks: turning them on asks Firefox, once", pg.evaluate("__fake.notifyAsked") == 1 and pg.is_checked(".tasks-panel input[type=checkbox]") and stored(pg, "S.prefs.taskNotify") is True)
+        close_menu()
+        pg.evaluate("(() => { document.hasFocus = () => false; })()")
+        gap(300)
+        start(names[0:2], "Seventh")
+        pg.click(bgb)
+        wait_ended()
+        notes = pg.evaluate("__fake.notes.map(n => [n.id, n.title, n.message])")
+        check("tasks: a task that ends while you are away shows a notification", len(notes) == 1 and notes[0][1:] == ["Message sent", "Sent to all 2 conversations."], notes)
+        pg.evaluate("id => __fake.noteClicks.forEach(fn => fn(id))", notes[0][0] if notes else "")
+        time.sleep(0.3)
+        check("tasks: clicking it opens that task", dlg_open() and pg.inner_text("#send-title") == "Finished sending" and states(pg) == ["sent", "sent"])
+        pg.click(cancel); time.sleep(0.2)
+        pg.evaluate("(() => { delete document.hasFocus; })()")
+        # refused by Firefox: the box stays off and says so
+        pg.evaluate("(() => { __fake.notifyGranted = false; __fake.notifyAnswer = false; })()")
+        open_menu()
+        pg.click(".tasks-panel .menu-check"); time.sleep(0.2)
+        pg.click(".tasks-panel .menu-check"); time.sleep(0.3)
+        check("tasks: if Firefox refuses, the box stays off and says why", not pg.is_checked(".tasks-panel input[type=checkbox]") and "did not allow" in pg.inner_text(".tasks-notify-note") and stored(pg, "S.prefs.taskNotify") is False, pg.inner_text(".tasks-panel"))
+        close_menu()
+        check("tasks: no console errors", not pg.errs, pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("attachsearch", attachsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen), ("attachments", attachments)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("attachsearch", attachsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen), ("attachments", attachments), ("tasks", tasks)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

@@ -96,7 +96,16 @@
     files: {},    // files attached in the reply box, by conversation; kept in memory only
     fileJobs: new Map(), // attachments being opened or saved now: "<message>#<index>" -> "open" | "save"
     fileRev: 0,   // goes up when one starts or ends, so the thread is drawn again
-    batch: null,
+    batch: null,  // what the send dialog shows: a draft, or one of the tasks
+    // Batches that have started, in the order they started (see "background tasks"). Each is a
+    // batch as the dialog uses it, with id, startedAt, background (it has been out of the dialog),
+    // halt ({ code, message }: a problem stopped it), haltNow (stop it with that problem), stopped
+    // (you stopped it) and alert (it has a problem nobody has opened yet).
+    tasks: [],
+    taskSeq: 0,
+    alertsHidden: new Set(), // tasks whose banner was dismissed
+    notifyAllowed: false,     // Firefox lets the Inbox Manager show notifications
+    notifyNote: "",
     connectionsError: "", // why the last sync could not read your connections
     lastListRender: 0,
   };
@@ -115,6 +124,9 @@
 
   const els = {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Every batch takes turns through this, so messages leave one GAP_MS apart however many run.
+  const pacer = SEND.createPacer();
+  const sending = () => S.tasks.some((t) => t.running);
   const isUnread = (c) => c.unread > 0 || c.read === false;
   const fullName = (me) => ((me && (me.first + " " + me.last).trim()) || "another account");
 
@@ -309,12 +321,13 @@
     els.top = h("header", { class: "top" },
       els.sideToggle,
       h("div", { class: "q-wrap" }, els.qbar, els.qmaybe, els.qdiag, els.suggest),
-      h("div", { class: "top-actions" }, els.newBtn, els.helpBtn, els.syncBtn, els.syncMenu));
+      h("div", { class: "top-actions" }, els.newBtn, els.tasks = buildTasks(), els.helpBtn, els.syncBtn, els.syncMenu));
 
+    els.taskBanner = h("div", { class: "task-banner", role: "alert", hidden: true });
     els.banner = h("div", { class: "banner", role: "alert", hidden: true });
     els.toolbar = buildToolbar();
     els.listBody = h("div", { class: "list-body" });
-    els.list = h("main", { class: "list", "aria-label": "Conversations" }, els.banner, els.toolbar, els.listBody);
+    els.list = h("main", { class: "list", "aria-label": "Conversations" }, els.taskBanner, els.banner, els.toolbar, els.listBody);
     els.detail = h("section", { class: "detail", "aria-label": "Conversation details" });
     els.status = h("footer", { class: "status" });
     els.help = buildHelp();
@@ -977,11 +990,10 @@
   const canArchive = (c) => !!c && (c.folder === "focused" || c.folder === "other");
   const canUnarchive = (c) => !!c && c.folder === "archived";
 
-  // Why archiving or deleting has to wait, or "" when it can go ahead.
+  // Why archiving or deleting has to wait, or "" when it can go ahead. Messages being sent don't
+  // hold it up: each one checks its conversation is still there just before it goes out.
   function changeBlocked() {
-    if (S.busy) return waitingFor();
-    if (S.batch && S.batch.running) return "Wait for the batch to finish";
-    return "";
+    return S.busy ? waitingFor() : "";
   }
 
   // What the e and # keys act on: the selected conversations, or else the current row, or else
@@ -1493,24 +1505,23 @@
     const e = S.edit;
     if (!e || !e.input.isConnected) return;
     const k = editCheck(e);
-    const batchRunning = !!(S.batch && S.batch.running);
     e.input.readOnly = e.saving; // read-only, not disabled: a disabled box would lose the cursor
     e.ed.refresh();
     renderPreview(e.preview, replyPreview(e.conv, e.input.value));
-    e.save.disabled = e.saving || !!k.problem || k.unchanged || batchRunning;
+    e.save.disabled = e.saving || !!k.problem || k.unchanged;
     e.save.textContent = e.saving ? "Saving" : "Save";
     e.cancel.disabled = e.saving;
     e.count.textContent = k.text.length > L.MAX_MESSAGE_LENGTH - 500 ? k.text.length.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
     e.count.classList.toggle("is-over", k.over);
     const error = e.error || (e.saving ? "" : k.problem);
-    const note = e.saving ? "Saving the edit" : batchRunning ? "Waiting for the batch to finish." : k.mx.note || "LinkedIn allows edits until " + clock(k.allowed.until) + ".";
+    const note = e.saving ? "Saving the edit" : k.mx.note || "LinkedIn allows edits until " + clock(k.allowed.until) + ".";
     e.status.textContent = error || note;
     e.status.className = "composer-status" + (error ? " is-error" : "");
   }
 
   async function saveEdit() {
     const e = S.edit;
-    if (!e || e.saving || (S.batch && S.batch.running)) return;
+    if (!e || e.saving) return;
     const k = editCheck(e);
     if (k.problem || k.unchanged) { updateEdit(); return; }
     // The flag is set before anything else happens, so a double click cannot save twice.
@@ -1861,17 +1872,16 @@
     const files = S.files[d.urn] || [];
     const over = len > L.MAX_MESSAGE_LENGTH;
     const emptied = !!raw && !len && !files.length && !mx.problem;
-    const batchRunning = !!(S.batch && S.batch.running);
     c.input.readOnly = !!st.sending; // read-only, not disabled: a disabled box would lose the cursor
     c.mx.refresh();
     renderPreview(c.preview, replyPreview(d.urn, c.input.value));
     c.picker.render();
-    c.btn.disabled = (!len && !files.length) || over || !!mx.problem || !!st.sending || batchRunning;
+    c.btn.disabled = (!len && !files.length) || over || !!mx.problem || !!st.sending;
     c.btn.lastChild.textContent = st.sending ? "Sending" : "Send";
     c.count.textContent = len > L.MAX_MESSAGE_LENGTH - 500 ? len.toLocaleString() + " / " + L.MAX_MESSAGE_LENGTH.toLocaleString() : "";
     c.count.classList.toggle("is-over", over);
     const problem = mx.problem || (emptied ? "With the macros filled in, the message is empty." : "");
-    const text = st.error || (over ? "Shorten the message to send it." : problem || (batchRunning ? "Waiting for the batch to finish." : st.note || mx.note));
+    const text = st.error || (over ? "Shorten the message to send it." : problem || st.note || mx.note);
     c.status.textContent = text;
     c.status.className = "composer-status" + (st.error || over || problem ? " is-error" : "");
   }
@@ -1885,7 +1895,7 @@
     const text = mx.text.trim();
     const files = (S.files[urn] || []).slice();
     // The flag is set before anything else happens, so a double click cannot send twice.
-    if (st.sending || mx.problem || (!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH || (S.batch && S.batch.running)) return;
+    if (st.sending || mx.problem || (!text && !files.length) || text.length > L.MAX_MESSAGE_LENGTH) return;
     st.sending = true;
     st.error = "";
     st.note = "";
@@ -1975,7 +1985,7 @@
       text: h("textarea", { class: "composer-input dlg-text", rows: "7", "aria-label": "Message", placeholder: "Write your message" }),
       mxWarn: h("div", { class: "dlg-warn mx-warn", role: "alert", hidden: true }),
       preview: buildPreview("mx-preview"),
-      howNote: h("p", { class: "dlg-note", text: "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart. Keep this tab open until the last one is sent." }),
+      howNote: h("p", { class: "dlg-note" }),
       count: h("span", { class: "composer-count" }),
       progress: h("div", { class: "dlg-part", hidden: true }),
       list: h("ol", { class: "send-list" }),
@@ -1984,8 +1994,10 @@
       summary: h("p", { class: "dlg-summary", role: "status" }),
       error: h("p", { class: "dlg-warn", role: "alert" }),
       log: h("span", { class: "dlg-log" }),
-      cancel: h("button", { class: "btn", type: "button" }),
-      go: h("button", { class: "btn btn-primary", type: "button" }, icon("send"), h("span", {})),
+      cancel: h("button", { class: "btn btn-cancel", type: "button" }),
+      go: h("button", { class: "btn btn-primary btn-go", type: "button" }, icon("send"), h("span", {})),
+      // While messages go out: close the dialog and let them carry on (see "background tasks").
+      bg: h("button", { class: "btn btn-primary btn-bg", type: "button", hidden: true, title: "Keep sending while you do other things. Find it again under Tasks." }, "Move to background"),
     };
     const sd = els.sd;
     // Separate messages, or one new group conversation with everyone.
@@ -2024,7 +2036,7 @@
     dlg.append(
       h("div", { class: "help-head" }, sd.title, sd.close),
       sd.compose, sd.progress, sd.error,
-      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go));
+      h("div", { class: "dlg-foot" }, sd.log, sd.cancel, sd.go, sd.bg));
     sd.text.addEventListener("input", () => { if (S.batch) { S.batch.text = sd.text.value; renderSendDialog(); } });
     sd.subject.addEventListener("input", () => { if (S.batch) { S.batch.subject = sd.subject.value; renderSendDialog(); } });
     sd.add.addEventListener("input", () => { if (S.batch) { S.batch.addIndex = 0; renderAddOptions(); } });
@@ -2046,24 +2058,25 @@
     });
     sd.go.addEventListener("click", () => {
       const b = S.batch;
-      if (!b || b.running || S.busy) return;
-      if (b.phase === "compose") startBatch();
-      else if (b.phase === "done") { if (SEND.requeue(b.items)) startBatch(); }
+      if (!b || b.running) return;
+      if (b.phase === "compose") startBatch(b);
+      else if (b.phase === "done") { if (SEND.requeue(b.items)) startBatch(b); }
     });
-    // Esc must not close the dialog while messages are going out. With macro suggestions open,
-    // it closes those instead.
+    sd.bg.addEventListener("click", () => closeSendDialog());
+    // With macro suggestions or a list of names open, Esc closes those. Otherwise it closes the
+    // dialog; messages that are going out carry on in the background.
     dlg.addEventListener("cancel", (ev) => {
       if (whoOpen()) { ev.preventDefault(); hideWho(); return; }
       if (sd.mx.suggesting() || sd.subjectMx.suggesting()) { ev.preventDefault(); sd.mx.close(); sd.subjectMx.close(); return; }
-      if (S.batch && S.batch.running) ev.preventDefault();
     });
-    dlg.addEventListener("close", () => { hideWho(); finishSendDialog(); });
+    // Firefox fires "close" a moment after the dialog closes; by then it may show another task.
+    dlg.addEventListener("close", () => { if (dlg.open) return; hideWho(); finishSendDialog(); });
     return dlg;
   }
 
   // fromSelection: start with the selected conversations. Otherwise start empty and add people in the dialog.
   function openSendDialog(fromSelection) {
-    if (S.batch && (S.batch.running || S.batch.phase === "done")) { els.sendDlg.showModal(); return; }
+    if (els.sendDlg.open) return;
     // credits: InMail credits as LinkedIn last said (undefined: not asked yet, null: unknown).
     // mode: "separate" (each gets their own message) or "group" (one new group conversation).
     // files: attached files, in memory only.
@@ -2487,25 +2500,47 @@
     return parts;
   }
 
+  // Closes the dialog. Messages that are still going out carry on in the background.
   function closeSendDialog() {
-    if (S.batch && S.batch.running) return;
-    if (els.sendDlg.open) els.sendDlg.close(); else finishSendDialog();
+    if (els.sendDlg.open) els.sendDlg.close();
+    finishSendDialog();
   }
 
-  // After the dialog closes: conversations that got the message leave the selection, the rest stay selected.
+  // After the dialog closes. A batch that is sending becomes a background task. Once one has
+  // finished, conversations that got the message leave the selection and the rest stay selected;
+  // it is forgotten unless it is listed under Tasks.
   function finishSendDialog() {
     const b = S.batch;
-    if (!b || b.running) return;
-    if (b.phase === "done") for (const it of b.items) if (it.state === "sent") { S.selected.delete(it.urn); it.covers.forEach((u) => S.selected.delete(u)); }
+    if (!b) return;
     S.batch = null;
     els.sd.mx.close();
     els.sd.subjectMx.close();
+    if (b.running) {
+      b.background = true;
+      renderTasks();
+      refresh({ keepFocus: true });
+      if (els.tasksBtn && !els.tasks.hidden) els.tasksBtn.focus();
+      return;
+    }
+    if (b.phase === "done") {
+      deselectSent(b);
+      b.alert = false;
+      if (!b.background) S.tasks = S.tasks.filter((t) => t !== b);
+    }
+    renderTasks();
     refresh();
   }
 
-  // Why a control is turned off while a task in the status bar runs (a sync, a download, archiving,
-  // deleting or sending), or "" when none is running. It is the control's tooltip, and the send
-  // button's label.
+  // Conversations that got the message leave the selection, once for each time the batch ran.
+  function deselectSent(b) {
+    if (!b.deselect) return;
+    b.deselect = false;
+    for (const it of b.items) if (it.state === "sent") { S.selected.delete(it.urn); it.covers.forEach((u) => S.selected.delete(u)); }
+  }
+
+  // Why a control is turned off while a task in the status bar runs (a sync, a download, archiving
+  // or deleting), or "" when none is running. It is the control's tooltip. Sending messages is not
+  // one of these: it runs beside them (see "background tasks").
   function waitingFor() {
     if (!S.busy) return "";
     return {
@@ -2514,7 +2549,6 @@
       archive: "Wait for the archiving to finish",
       unarchive: "Wait for the move to the inbox to finish",
       delete: "Wait for the deleting to finish",
-      send: "Wait for the sending to finish",
     }[S.busy] || "Wait for the current task in the status bar to finish";
   }
 
@@ -3116,7 +3150,10 @@
     const composing = b.phase === "compose";
     sd.compose.hidden = !composing;
     sd.progress.hidden = composing;
-    sd.close.hidden = b.running;
+    sd.close.hidden = false;
+    sd.close.title = b.running ? "Move to background" : "";
+    sd.close.setAttribute("aria-label", b.running ? "Move to background" : "Close");
+    sd.bg.hidden = !b.running;
     sd.error.textContent = b.error || "";
     sd.error.hidden = !b.error;
     const day = sentLastDay();
@@ -3166,7 +3203,7 @@
       sd.howNote.hidden = n < 2;
       sd.howNote.textContent = group
         ? "Everyone gets this message in one new group conversation, and can see who else is in it" + (files.length ? " and open " + (files.length === 1 ? "the file." : "the files.") : ".")
-        : "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart" + (files.length ? ", with its own copy of " + (files.length === 1 ? "the file" : "the " + files.length + " files") : "") + ". Keep this tab open until the last one is sent.";
+        : "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart" + (files.length ? ", with its own copy of " + (files.length === 1 ? "the file" : "the " + files.length + " files") : "") + ". You can keep working while they go out, as long as this tab stays open.";
       sd.text.placeholder = group ? "Write the message for the group" : n > 1 ? "Write the message every conversation will get" : "Write your message";
       sd.fileNote.textContent = b.fileNote || "";
       sd.fileNote.hidden = !b.fileNote;
@@ -3224,9 +3261,9 @@
       sd.cancel.textContent = "Cancel";
       sd.cancel.disabled = false;
       sd.go.hidden = false;
-      sd.go.lastChild.textContent = waitingFor() || (b.pending.length ? "Looking up profiles" : !n ? "Send" : group ? "Start group conversation" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations");
-      sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || !!S.busy || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0 || mc.blocked;
-      sd.go.title = waitingFor();
+      sd.go.lastChild.textContent = b.pending.length ? "Looking up profiles" : !n ? "Send" : group ? "Start group conversation" : oneRequest ? "Send message request" : oneInmail ? "Send InMail" : n === 1 ? "Send to " + b.items[0].name : "Send to " + n + " conversations";
+      sd.go.disabled = !n || extra > 0 || (!len && !files.length) || over || b.pending.length > 0 || (!group && (short || b.creditsBusy)) || blocked.length > 0 || mc.blocked;
+      sd.go.title = "";
       syncWho();
       return;
     }
@@ -3261,7 +3298,9 @@
     if (sum.unknown) parts.push(sum.unknown + " not confirmed");
     if (sum.failed) parts.push(sum.failed + " refused or failed");
     if (sum.notSent) parts.push(sum.notSent + " not sent");
-    sd.summary.textContent = b.running ? (b.stop ? "Stopping after the message that is being sent." : parts.join(", ")) : parts.join(", ") + ".";
+    const left = b.running ? leftText(taskLeftMs(b)) : "";
+    const line = [parts.join(", "), left ? left[0].toUpperCase() + left.slice(1) : ""].filter(Boolean).join(". ");
+    sd.summary.textContent = b.running && (b.stop || b.haltNow) ? "Stopping after the message that is being sent." : line ? line + "." : "";
     const again = sum.failed + sum.notSent;
     if (b.running) {
       sd.cancel.textContent = b.stop ? "Stopping" : "Stop sending";
@@ -3271,9 +3310,9 @@
       sd.cancel.disabled = false;
       sd.cancel.textContent = "Close";
       sd.go.hidden = !again;
-      sd.go.disabled = !!S.busy;
-      sd.go.title = waitingFor();
-      sd.go.lastChild.textContent = waitingFor() || "Send to the " + again + " not sent";
+      sd.go.disabled = false;
+      sd.go.title = "";
+      sd.go.lastChild.textContent = "Send to the " + again + " not sent";
     }
   }
 
@@ -3288,9 +3327,12 @@
     return b.mode === "group" && b.items.length > 1 ? Math.min(SEND.MAX_BATCH, L.MAX_GROUP) : SEND.MAX_BATCH;
   }
 
-  async function startBatch() {
-    const b = S.batch;
-    if (!b || b.running || S.busy) return;
+  // Starts sending batch `b` (the dialog's, unless another is given), or sends the rest of one that
+  // has run before. The first start makes it a task: it keeps going when the dialog closes, and the
+  // Tasks menu lists it once it has been in the background.
+  async function startBatch(b) {
+    b = b || S.batch;
+    if (!b || b.running) return;
     const text = b.text.trim();
     const files = b.files.slice();
     const mc = macroCheck(b);
@@ -3310,26 +3352,47 @@
       b.recipients = b.items;
       b.items = SEND.createItems([{ group: true, recipientUrns: urns, people, covers: b.items.map((it) => it.urn), name: "Group with " + fewNames(people.map((p) => p.name)) }], L.newOriginToken);
     }
+    if (!b.id) { b.id = ++S.taskSeq; b.startedAt = Date.now(); }
+    // Which entries' conversations are stored here now. Some (found through a profile link) are
+    // not, and are sent to all the same; one that was stored and is gone by its turn is not.
+    for (const it of b.items) if (it.urn && it.stored === undefined) it.stored = !!D.conversations[it.urn];
+    if (!S.tasks.includes(b)) S.tasks.push(b);
     b.running = true;
     b.stop = false;
+    b.stopped = false;
+    b.halt = null;
+    b.haltNow = null;
+    b.alert = false;
     b.error = "";
     b.phase = "sending";
-    S.busy = "send";
-    S.stopRequested = false;
-    hideError();
-    renderSendDialog();
-    renderStatus();
+    S.alertsHidden.delete(b.id);
+    if (S.batch === b) renderSendDialog();
+    tasksChanged();
     updateComposer();
+    let res = null;
     try {
       // Confirms the LinkedIn tab is still signed in to the account these conversations belong to.
       await ensureReady({ verify: true });
       // InMail that needs credits: check the balance again, and send nothing if it is too low.
+      // Other batches that are sending InMail will use theirs too.
+      const others = S.tasks.filter((t) => t !== b && t.running).reduce((n, t) => n + SEND.creditsNeeded(t.items.filter((i) => i.state === "waiting")), 0);
       const need = SEND.creditsNeeded(b.items);
       if (need) {
         b.credits = await client.getInMailCredits();
-        if (typeof b.credits === "number" && b.credits < need) throw new L.LinkedInError("no-credits", "You have " + plural(b.credits, "InMail credit") + " left, and this message needs " + need + ". Nothing was sent.");
+        if (typeof b.credits === "number" && b.credits < need + others) {
+          throw new L.LinkedInError("no-credits", "You have " + plural(b.credits, "InMail credit") + " left, and this message needs " + need + (others ? " besides the " + others + " your other messages being sent need" : "") + ". Nothing was sent.");
+        }
       }
-      await SEND.runBatch(b.items, text, {
+      res = await SEND.runBatch(b.items, text, {
+        pacer,
+        // A conversation can be archived, deleted or synced away while the batch waits its turn.
+        skip: (it) => {
+          if (!it.urn || it.isGroup) return null;
+          const conv = D.conversations[it.urn];
+          if (!conv && !it.stored) return null;
+          const ok = SEND.eligibility(conv);
+          return ok.ok ? null : new L.LinkedInError("gone", ok.reason + " Nothing was sent here.");
+        },
         send: async (it, t, o) => {
           let sent;
           // Each conversation gets the text, and an InMail subject, with its own name and tags in
@@ -3363,34 +3426,346 @@
           if (it.person || it.isGroup) b.createdNew = true;
           return sent;
         },
-        shouldStop: () => b.stop || S.stopRequested,
+        shouldStop: () => b.stop || !!b.haltNow,
         onUpdate: () => {
-          const sum = SEND.summarize(b.items);
-          S.progress = "Sending: " + sum.sent + " of " + b.items.length + " sent";
-          renderSendDialog();
-          renderStatus();
+          if (S.batch === b) renderSendDialog();
+          renderTasks();
         },
       });
     } catch (e) {
       b.error = e.message || String(e);
+      b.halt = { code: e.code || "error", message: b.error };
       for (const it of b.items) if (it.state === "waiting") it.state = "not-sent";
       if (e.code === "account-changed") showError(e);
     } finally {
       b.running = false;
-      // Nothing went out (for example LinkedIn was signed out): back to the draft, ready to try again.
-      if (b.items.some((it) => it.attempts > 0)) b.phase = "done";
-      else {
+      b.endedAt = Date.now();
+      if (res && res.halted) {
+        const failed = b.items.find((it) => it.code === res.halted && (it.state === "failed" || it.state === "unknown"));
+        b.halt = { code: res.halted, message: (failed && failed.error) || "" };
+      } else if (res && res.stopped && b.haltNow) {
+        b.halt = b.haltNow;
+      } else if (res && res.stopped) {
+        b.stopped = true;
+      }
+      b.haltNow = null;
+      const shown = S.batch === b;
+      // Nothing went out (for example LinkedIn was signed out). In the dialog, back to the draft,
+      // ready to try again. In the background, it stays a task with everything not sent.
+      if (b.items.some((it) => it.attempts > 0) || !shown) {
+        b.phase = "done";
+      } else {
         b.phase = "compose";
         if (b.recipients) { b.items = b.recipients; b.recipients = null; }
         b.items.forEach((it) => { it.state = "waiting"; });
+        S.tasks = S.tasks.filter((t) => t !== b);
       }
-      S.busy = null;
-      S.progress = "";
-      renderSendDialog();
+      if (b.phase === "done") {
+        b.deselect = true;
+        if (!shown) deselectSent(b);
+      }
+      // A problem that affects every message stops the other batches too, before they send into it.
+      if (b.halt && SEND.STOPS_ALL.includes(b.halt.code)) haltAll(b.halt, b);
+      if (b.halt && b.halt.code === "rate-limited") AUTO.retryAt = Math.max(AUTO.retryAt, Date.now() + RATE_PAUSE_MS);
+      // Forgotten when you switched accounts: it ends quietly.
+      if (b.forget) S.tasks = S.tasks.filter((t) => t !== b);
+      else if (b.phase === "done") taskEnded(b, shown);
+      if (shown) renderSendDialog();
+      tasksChanged();
       refresh({ keepFocus: true });
       // Conversations started just now are read back from LinkedIn so they show with full details.
-      if (b.createdNew) { b.createdNew = false; sync("new"); }
+      // After any sync that is running now, and not straight after LinkedIn limited requests.
+      if (b.createdNew) { b.createdNew = false; autoSync(); }
     }
+  }
+
+  // ---------- background tasks ----------
+  //
+  // A batch that has started is a task. Closing the sending screen (Move to background, the X or
+  // Esc) leaves it sending, and the Tasks button in the top bar lists it: its progress, Open to see
+  // the sending screen again, Stop, and Remove once it has ended. Tasks take turns through one
+  // pacer, so one message leaves every GAP_MS however many run. When one stops early or ends with
+  // people not sent, a banner, a count on the Tasks button and the tab's title say so, and so does
+  // a Firefox notification if you turned them on. Tasks live in this tab: closing it stops them
+  // (Firefox asks first), and an update of the extension waits until they are done.
+
+  // Stops every other running task, with the problem that stopped this one.
+  function haltAll(halt, except) {
+    for (const t of S.tasks) if (t !== except && t.running && !t.haltNow) t.haltNow = { code: halt.code, message: halt.message };
+  }
+
+  // Something about the tasks changed: the Tasks button, banner and tab title follow, and an update
+  // of the extension waits while any task is sending.
+  function tasksChanged() {
+    renderTasks();
+    if (env.holdUpdates) env.holdUpdates(sending());
+  }
+
+  // A run has ended. It needs a look if a problem stopped it or some people did not get the message;
+  // you hear of it unless the sending screen shows it now.
+  function taskEnded(t, shown) {
+    const st = SEND.taskStatus(t).state;
+    if (!shown && (st === "halted" || st === "issues")) {
+      t.alert = true;
+      S.alertsHidden.delete(t.id);
+    }
+    // A Firefox notification, if you asked for them, when you are not looking at this tab.
+    if (D.prefs.taskNotify && S.notifyAllowed && (document.hidden || !document.hasFocus()) && (t.background || !shown) && st !== "stopped" && env.notify) {
+      env.notify("task-" + t.id, st === "done" ? "Message sent" : "A message needs a look", taskAlertText(t)).catch(() => {});
+    }
+  }
+
+  // Milliseconds until a running task is done, counting the turns the other running tasks take.
+  function taskLeftMs(t) {
+    const running = S.tasks.filter((x) => x.running && !x.stop && !x.haltNow);
+    const i = running.indexOf(t);
+    if (i < 0) return 0;
+    return SEND.timeLeft(running.map((x) => x.items.filter((it) => it.state === "waiting" || it.state === "sending").length), i);
+  }
+
+  // "less than a minute left", "about 14 min left", "about 1 h 25 min left".
+  function leftText(ms) {
+    if (!(ms > 0)) return "";
+    if (ms < 60000) return "less than a minute left";
+    const min = Math.ceil(ms / 60000);
+    if (min < 60) return "about " + min + " min left";
+    return "about " + Math.floor(min / 60) + " h" + (min % 60 ? " " + (min % 60) + " min" : "") + " left";
+  }
+
+  // Who a task writes to, for its title: never a list of names.
+  function taskTitle(t) {
+    const its = t.items;
+    if (its.length === 1 && its[0].isGroup) return "Group conversation with " + plural(its[0].recipientUrns.length, "person", "people");
+    if (its.length === 1) return (its[0].isRequest ? "Message request to " : its[0].isInmail ? "InMail to " : "Message to ") + its[0].name;
+    return "Message to " + its.length + " conversations";
+  }
+
+  // The same, inside a sentence: "Sending to 42 conversations stopped".
+  function taskWho(t) {
+    const its = t.items;
+    if (its.length === 1 && its[0].isGroup) return "the group conversation with " + plural(its[0].recipientUrns.length, "person", "people");
+    if (its.length === 1) return its[0].name;
+    return its.length + " conversations";
+  }
+
+  // The message's first line, or what it carries when it has no text.
+  function taskQuote(t) {
+    const line = t.text.trim().split("\n")[0];
+    return line || (t.files.length === 1 ? "1 file" : t.files.length + " files");
+  }
+
+  function taskCounts(sum) {
+    const parts = [];
+    if (sum.sent) parts.push(sum.sent + " sent");
+    if (sum.unknown) parts.push(sum.unknown + " not confirmed");
+    if (sum.failed) parts.push(sum.failed + " refused or failed");
+    if (sum.notSent || sum.waiting) parts.push(sum.notSent + sum.waiting + " not sent");
+    return parts.join(", ");
+  }
+
+  // Why a task stopped by itself, in a few words.
+  function haltReason(t) {
+    const h = t.halt || {};
+    return SEND.HALT_REASON[h.code] || (h.message || "a problem with LinkedIn").replace(/\.\s*$/, "").replace(/ Nothing was sent\.?$/, "");
+  }
+
+  function taskLine(t) {
+    const { state, sum } = SEND.taskStatus(t);
+    const counts = taskCounts(sum);
+    const at = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    if (state === "sending") {
+      const left = leftText(taskLeftMs(t));
+      return t.items.length === 1 ? "Sending" + (left ? ", " + left : "") : "Sending: " + sum.sent + " of " + t.items.length + " sent" + (left ? ", " + left : "");
+    }
+    if (state === "stopping") return "Stopping after the message that is being sent";
+    if (state === "halted") return "Stopped: " + haltReason(t) + ". " + counts;
+    if (state === "stopped") return "Stopped by you. " + counts;
+    return "Finished " + at(t.endedAt) + ". " + counts;
+  }
+
+  // What the banner and a notification say about a task that ended.
+  function taskAlertText(t) {
+    const { state, sum } = SEND.taskStatus(t);
+    if (state === "halted") return "Sending to " + taskWho(t) + " stopped: " + haltReason(t) + ". " + taskCounts(sum) + ".";
+    if (state === "issues") return "Sending to " + taskWho(t) + " finished: " + taskCounts(sum) + ".";
+    const one = t.items.length === 1;
+    if (one && t.items[0].isGroup) return "Started " + taskWho(t) + ".";
+    return one ? "Sent to " + taskWho(t) + "." : "Sent to all " + taskWho(t) + ".";
+  }
+
+  // Shows a task on the sending screen. Returns false when the dialog holds a draft, which is
+  // never thrown away for this.
+  function openTask(t) {
+    if (!t || !S.tasks.includes(t)) return false;
+    if (els.sendDlg.open) {
+      if (S.batch === t) return true;
+      if (!S.batch || S.batch.phase === "compose") return false;
+      closeSendDialog();
+    }
+    els.tasks.open = false;
+    t.alert = false;
+    S.batch = t;
+    renderSendDialog();
+    els.sendDlg.showModal();
+    renderTasks();
+    return true;
+  }
+
+  function removeTask(t) {
+    if (t.running) return;
+    S.tasks = S.tasks.filter((x) => x !== t);
+    S.alertsHidden.delete(t.id);
+    renderTasks();
+  }
+
+  function buildTasks() {
+    // Styled like the More menu, under its own class names.
+    const details = h("details", { class: "tasks-menu", hidden: true });
+    els.tasksBtn = h("summary", { class: "btn tasks-btn" },
+      h("span", { class: "tasks-spin", "aria-hidden": "true" }), h("span", { text: "Tasks" }), h("span", { class: "tasks-count", "aria-hidden": "true" }));
+    els.tasksList = h("div", { class: "tasks-list" });
+    els.tasksClear = h("button", { class: "linklike tasks-clear", type: "button", onclick: () => { S.tasks.filter((t) => t.background && !t.running).forEach((t) => S.tasks.splice(S.tasks.indexOf(t), 1)); S.alertsHidden.clear(); renderTasks(); } }, "Clear finished");
+    els.notifyBox = h("input", { type: "checkbox" });
+    // Firefox only asks for the permission from inside the click, so nothing is awaited before it.
+    els.notifyBox.addEventListener("click", () => {
+      const on = els.notifyBox.checked;
+      S.notifyNote = "";
+      if (!on) { D.prefs.taskNotify = false; store.save("prefs"); renderTasks(); return; }
+      const asked = env.requestNotify ? env.requestNotify() : Promise.resolve(false);
+      asked.catch(() => false).then((ok) => {
+        S.notifyAllowed = !!ok;
+        D.prefs.taskNotify = !!ok;
+        if (!ok) S.notifyNote = "Firefox did not allow notifications.";
+        store.save("prefs");
+        renderTasks();
+      });
+    });
+    els.notifyNote = h("p", { class: "menu-desc menu-note tasks-notify-note", role: "status" });
+    const panel = h("div", { class: "tasks-panel" },
+      h("div", { class: "menu-head", text: "Background tasks" }),
+      els.tasksList,
+      h("div", { class: "tasks-tools" }, els.tasksClear),
+      h("div", { class: "menu-sep" }),
+      h("label", { class: "menu-check" }, els.notifyBox, "Tell me with a Firefox notification when a task stops or finishes"),
+      els.notifyNote,
+      h("p", { class: "menu-desc menu-note", text: "Tasks take turns, so one message leaves every " + Math.round(SEND.GAP_MS / 1000) + " seconds however many are running. They stop if this tab is closed." }));
+    details.append(els.tasksBtn, panel);
+    // Closes on a click anywhere else, and on Esc (focus goes back to the button).
+    // The event's path, not contains(): Remove takes its own row (and itself) out of the menu.
+    document.addEventListener("click", (ev) => { if (details.open && !ev.composedPath().includes(details)) details.open = false; });
+    details.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && details.open) { ev.preventDefault(); ev.stopPropagation(); details.open = false; els.tasksBtn.focus(); } });
+    details.addEventListener("toggle", () => { if (details.open) renderTasks(); });
+    els.taskRows = new Map();
+    return details;
+  }
+
+  // One row for each task that has been in the background, newest first. Rows are kept and only
+  // their text changes, so hover and focus stay put while messages go out.
+  function taskRow(t) {
+    let r = els.taskRows.get(t.id);
+    if (r) return r;
+    r = {
+      root: h("div", { class: "task-row" }),
+      title: h("span", { class: "task-title menu-label" }),
+      quote: h("span", { class: "task-quote menu-desc" }),
+      bar: h("div", { class: "task-bar", role: "progressbar", "aria-valuemin": "0" }),
+      fill: h("div", { class: "task-fill" }),
+      line: h("span", { class: "task-line" }),
+      open: h("button", { class: "linklike", type: "button", onclick: () => openTask(t) }, "Open"),
+      stop: h("button", { class: "linklike", type: "button", onclick: () => { t.stop = true; if (S.batch === t) renderSendDialog(); renderTasks(); } }, "Stop"),
+      remove: h("button", { class: "linklike", type: "button", onclick: () => { removeTask(t); if (els.tasks.open) els.tasksBtn.focus(); } }, "Remove"),
+    };
+    r.bar.append(r.fill);
+    r.root.append(h("div", { class: "task-head" }, r.title, h("span", { class: "task-actions" }, r.open, r.stop, r.remove)), r.quote, r.bar, r.line);
+    els.taskRows.set(t.id, r);
+    return r;
+  }
+
+  function renderTasks() {
+    if (!els.tasks) return;
+    const listed = S.tasks.filter((t) => t.background).sort((a, b) => b.id - a.id);
+    const states = listed.map((t) => SEND.taskStatus(t));
+    const running = states.filter((x) => x.state === "sending" || x.state === "stopping").length;
+    const alerts = listed.filter((t) => t.alert);
+    const ended = listed.length - running;
+    els.tasks.hidden = !listed.length;
+    if (!listed.length) els.tasks.open = false;
+    els.tasks.classList.toggle("is-running", running > 0);
+    const count = els.tasksBtn.lastChild;
+    count.textContent = alerts.length ? String(alerts.length) : "";
+    count.hidden = !alerts.length;
+    const says = [running ? running + " sending" : "", alerts.length ? alerts.length + (alerts.length === 1 ? " needs" : " need") + " a look" : "", ended - alerts.length > 0 ? ended - alerts.length + " finished" : ""].filter(Boolean);
+    const label = "Background tasks" + (says.length ? ": " + says.join(", ") : "");
+    els.tasksBtn.setAttribute("aria-label", label);
+    els.tasksBtn.title = label;
+    // The rows.
+    const keep = new Set(listed.map((t) => t.id));
+    for (const [id, r] of els.taskRows) if (!keep.has(id)) { r.root.remove(); els.taskRows.delete(id); }
+    listed.forEach((t, i) => {
+      const r = taskRow(t);
+      const { state, sum } = states[i];
+      const multi = t.items.length > 1;
+      r.root.className = "task-row is-" + state + (t.alert ? " is-alert" : "");
+      r.title.textContent = taskTitle(t);
+      r.quote.textContent = taskQuote(t);
+      r.quote.title = t.text.trim().slice(0, 300);
+      r.bar.hidden = !multi;
+      r.bar.setAttribute("aria-valuemax", String(t.items.length));
+      r.bar.setAttribute("aria-valuenow", String(sum.sent));
+      r.bar.setAttribute("aria-label", sum.sent + " of " + t.items.length + " sent");
+      r.fill.style.width = (t.items.length ? Math.round((100 * sum.sent) / t.items.length) : 0) + "%";
+      r.line.textContent = taskLine(t);
+      const live = state === "sending" || state === "stopping";
+      r.stop.hidden = !live;
+      r.stop.disabled = state === "stopping";
+      r.stop.textContent = state === "stopping" ? "Stopping" : "Stop";
+      r.remove.hidden = live;
+      r.open.setAttribute("aria-label", "Open " + taskTitle(t));
+      if (els.tasksList.children[i] !== r.root) els.tasksList.insertBefore(r.root, els.tasksList.children[i] || null);
+    });
+    els.tasksClear.hidden = ended < 2;
+    els.notifyBox.checked = !!D.prefs.taskNotify && S.notifyAllowed;
+    els.notifyNote.textContent = S.notifyNote;
+    els.notifyNote.hidden = !S.notifyNote;
+    renderTaskBanner(alerts);
+    renderTitle();
+  }
+
+  // The banner for tasks that need a look. It is its own, so notices and other problems never
+  // replace it; Dismiss hides it until another task needs a look.
+  function renderTaskBanner(alerts) {
+    const shown = alerts.filter((t) => !S.alertsHidden.has(t.id));
+    const el = els.taskBanner;
+    paint(el, shown.map((t) => t.id + ":" + taskAlertText(t)).join("|"), () => {
+      if (!shown.length) return;
+      const one = shown.length === 1 ? shown[0] : null;
+      el.append(h("span", { class: "banner-text", text: one ? taskAlertText(one) : shown.length + " background tasks need a look." }));
+      // The click must not reach the document, whose handler closes the menu it just opened.
+      el.append(h("button", { class: "btn", type: "button", onclick: (ev) => { ev.stopPropagation(); if (one) openTask(one); else { els.tasks.open = true; els.tasksBtn.focus(); } } }, one ? "Open task" : "Open Tasks"));
+      if (one && one.halt && one.halt.code === "no-tab") {
+        el.append(h("button", { class: "btn", type: "button", onclick: async () => {
+          setConn("unknown", "Opening LinkedIn");
+          const tab = await env.openLinkedIn();
+          if (tab) await checkConnection(); else setConn("no-tab", "LinkedIn did not finish loading");
+        } }, "Open LinkedIn"));
+      }
+      el.append(h("button", { class: "btn btn-quiet", type: "button", "aria-label": "Dismiss", onclick: () => { shown.forEach((t) => S.alertsHidden.add(t.id)); renderTasks(); } }, icon("close")));
+    });
+    el.hidden = !shown.length;
+  }
+
+  // The tab's title: a mark while a task needs a look, otherwise how far the sending has got.
+  function renderTitle() {
+    const base = "Inbox Manager";
+    let title = base;
+    if (S.tasks.some((t) => t.alert)) title = "(!) " + base;
+    else if (sending()) {
+      const run = S.tasks.filter((t) => t.running);
+      const sent = run.reduce((n, t) => n + t.items.filter((i) => i.state === "sent").length, 0);
+      const all = run.reduce((n, t) => n + t.items.length, 0);
+      title = "Sending " + sent + " of " + all + " · " + base;
+    }
+    if (document.title !== title) document.title = title;
   }
 
   // ---------- LinkedIn connection and sync ----------
@@ -3665,10 +4040,10 @@
   // The page syncs when it opens (unless turned off under More), and as soon as LinkedIn can be
   // reached if it couldn't be then. While it stays open it looks at the newest page of Focused,
   // Other and Message requests every minute (or as chosen under More), keeps what changed there,
-  // and syncs when a page is not enough. A look never runs next to a sync, a download, archiving,
-  // deleting or a batch of messages, and gives way to any of them that starts.
+  // and syncs when a page is not enough. A look never runs next to a sync, a download, archiving or
+  // deleting, and gives way to any of them that starts. Messages being sent don't hold it up.
 
-  const otherWork = () => !!S.busy || !!(S.batch && S.batch.running);
+  const otherWork = () => !!S.busy;
 
   // Starts a sync nobody clicked for, unless something else is running or an earlier one failed
   // moments ago (then it is tried again later).
@@ -3802,6 +4177,13 @@
   // Starts over with the account that is signed in to LinkedIn now. Tags and notes are kept.
   async function switchAccount(me) {
     hideError();
+    // Messages of the other account stop, and their tasks go.
+    haltAll({ code: "account-changed", message: "" }, null);
+    if (S.batch && S.batch.phase !== "compose") closeSendDialog();
+    S.tasks.forEach((t) => { t.forget = true; });
+    S.tasks = S.tasks.filter((t) => t.running);
+    S.alertsHidden.clear();
+    renderTasks();
     D.me = me;
     D.conversations = {};
     D.connections = {};
@@ -3830,6 +4212,8 @@
 
   function showError(e) {
     S.error = e;
+    // Nothing more goes out from the account these conversations belong to.
+    if (e.code === "account-changed") haltAll({ code: "account-changed", message: e.message || "" }, null);
     clear(els.banner);
     els.banner.hidden = false;
     els.banner.classList.remove("is-notice");
@@ -3871,7 +4255,6 @@
       prog.append(h("span", { class: "spinner", "aria-hidden": "true" }), S.progress || "Working");
       prog.append(h("button", { class: "linklike", type: "button", onclick: () => {
         S.stopRequested = true;
-        if (S.batch && S.batch.running) { S.batch.stop = true; renderSendDialog(); }
         S.progress = "Stopping after the current request";
         renderStatus();
       } }, "Stop"));
@@ -3987,7 +4370,8 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden) store.flush(); else { autoTick(); readOpen(); } });
     // Coming back to the window reads what arrived in the open conversation meanwhile.
     window.addEventListener("focus", readOpen);
-    window.addEventListener("beforeunload", (ev) => { if (S.batch && S.batch.running) { ev.preventDefault(); ev.returnValue = ""; } });
+    // Closing the tab stops every task that is sending, so Firefox asks first.
+    window.addEventListener("beforeunload", (ev) => { if (sending()) { ev.preventDefault(); ev.returnValue = ""; } });
     // Keeps "5m" and "Synced 5m ago" current.
     setInterval(() => {
       if (document.hidden) return;
@@ -3995,9 +4379,18 @@
       if (!S.busy && Date.now() - S.lastListRender > 5 * 60000) refresh({ keepFocus: true });
     }, 60000);
     // Locks after the time you chose without use, but never in the middle of a sync or a send.
-    lock.watch(() => !!S.busy || !!(S.batch && S.batch.running));
+    lock.watch(() => !!S.busy || sending());
+    // Notifications about tasks: whether Firefox allows them, and a click on one opens its task.
+    if (env.notifyAllowed) env.notifyAllowed().then((ok) => { S.notifyAllowed = !!ok; renderTasks(); }).catch(() => {});
+    if (env.onNotifyClick) env.onNotifyClick((id) => {
+      const m = /^task-(\d+)$/.exec(id || "");
+      if (!m) return;
+      if (env.focusSelf) env.focusSelf().catch(() => {});
+      openTask(S.tasks.find((t) => t.id === Number(m[1])));
+    });
     renderQueryHighlight();
     refresh();
+    renderTasks();
     if (lock.created && !lock.hasPassphrase()) {
       showNotice("Your inbox is now stored encrypted on this computer. Set a passphrase so nobody who copies your Firefox profile can read it.", "Set a passphrase", () => openPassDialog("set"));
     }

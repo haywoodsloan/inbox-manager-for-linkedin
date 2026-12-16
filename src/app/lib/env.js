@@ -127,10 +127,49 @@
   // A link of LinkedIn's in a new tab, where Firefox opens or saves what it leads to.
   function openUrl(url) { window.open(url, "_blank", "noopener,noreferrer"); }
 
+  // Firefox notifications, for background tasks. The permission is optional: Firefox asks for it
+  // when you turn notifications on, and only from inside a click, so requestNotify() must be the
+  // first thing the click does.
+  const NOTIFY = { permissions: ["notifications"] };
+  function requestNotify() { return browser.permissions.request(NOTIFY); }
+  function notifyAllowed() { return browser.permissions.contains(NOTIFY); }
+  async function notify(id, title, message) {
+    if (!browser.notifications) return false;
+    await browser.notifications.create(id, { type: "basic", title, message, iconUrl: browser.runtime.getURL("icons/icon.svg") });
+    return true;
+  }
+  function onNotifyClick(fn) {
+    if (!browser.notifications || !browser.notifications.onClicked) return;
+    browser.notifications.onClicked.addListener((id) => { fn(id); browser.notifications.clear(id).catch(() => {}); });
+  }
+  // Brings this tab to the front.
+  async function focusSelf() {
+    const tab = await browser.tabs.getCurrent();
+    if (tab) await focusTab(tab);
+  }
+
+  // While messages are going out, an update of the extension waits (see background.js): an
+  // update reloads the extension, which would close this tab and stop them.
+  let holding = null;
+  function holdUpdates(on) {
+    if (on && !holding) {
+      try { holding = browser.runtime.connect({ name: "sending" }); } catch (e) { holding = null; }
+    } else if (!on && holding) {
+      try { holding.disconnect(); } catch (e) {}
+      holding = null;
+    }
+  }
+
   LIM.env = {
     openFile,
     saveFile,
     openUrl,
+    requestNotify,
+    notifyAllowed,
+    notify,
+    onNotifyClick,
+    focusSelf,
+    holdUpdates,
     storageArea: browser.storage.local,
     sessionArea: browser.storage.session || null,
     onSessionChanged: (fn) => browser.storage.onChanged.addListener((changes, area) => { if (area === "session") fn(changes); }),

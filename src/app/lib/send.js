@@ -100,35 +100,57 @@
     return n;
   }
 
-  // opts: { send(item, text, { originToken, dedupe }), gapMs, sleep(ms), onUpdate(items), shouldStop() }
+  // opts: { send(item, text, { originToken, dedupe }), gapMs, sleep(ms), onUpdate(items), shouldStop(),
+  // pacer, skip(item) }.
+  // pacer (see createPacer): every batch that shares it takes turns, so messages leave one gap apart
+  // however many batches are running. Without one, the batch pauses gapMs between its own sends.
+  // skip(item): checked right before an entry is sent; returning an error marks the entry failed
+  // without sending it (its conversation was deleted meanwhile, say). It takes no time off the pace.
   async function runBatch(items, text, opts) {
     const o = opts || {};
     const gap = o.gapMs == null ? api.GAP_MS : o.gapMs;
     const sleep = o.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     const stopNow = () => !!(o.shouldStop && o.shouldStop());
     const notify = () => { if (o.onUpdate) o.onUpdate(items); };
+    const pacer = o.pacer || null;
     const queue = items.filter((i) => i.state === "waiting");
     let halted = "";
     for (let k = 0; k < queue.length; k++) {
       const it = queue[k];
       if (halted || stopNow()) { it.state = "not-sent"; continue; }
-      it.state = "sending";
-      it.attempts++;
-      notify();
+      // With a pacer, an entry stays waiting until it is this batch's turn.
+      if (pacer && !(await pacer.turn(stopNow))) { it.state = "not-sent"; continue; }
+      let went = true;
       try {
-        const r = await o.send(it, text, { originToken: it.originToken, dedupe: it.attempts > 1 });
-        it.state = "sent";
-        it.at = (r && r.at) || Date.now();
-        it.error = "";
-        it.code = "";
-      } catch (e) {
-        it.code = (e && e.code) || "error";
-        it.error = (e && e.message) || String(e);
-        it.state = it.code === "unconfirmed" ? "unknown" : "failed";
-        if (STOPS_BATCH.includes(it.code)) halted = it.code;
+        const skip = o.skip ? o.skip(it) : null;
+        if (skip) {
+          went = false;
+          it.code = skip.code || "error";
+          it.error = skip.message || String(skip);
+          it.state = "failed";
+          notify();
+          continue;
+        }
+        it.state = "sending";
+        it.attempts++;
+        notify();
+        try {
+          const r = await o.send(it, text, { originToken: it.originToken, dedupe: it.attempts > 1 });
+          it.state = "sent";
+          it.at = (r && r.at) || Date.now();
+          it.error = "";
+          it.code = "";
+        } catch (e) {
+          it.code = (e && e.code) || "error";
+          it.error = (e && e.message) || String(e);
+          it.state = it.code === "unconfirmed" ? "unknown" : "failed";
+          if (STOPS_BATCH.includes(it.code)) halted = it.code;
+        }
+      } finally {
+        if (pacer) pacer.done(went);
       }
       notify();
-      if (k < queue.length - 1 && !halted) {
+      if (!pacer && k < queue.length - 1 && !halted) {
         // Wait in short steps so Stop takes effect quickly.
         for (let waited = 0; waited < gap && !stopNow(); waited += 250) await sleep(Math.min(250, gap - waited));
       }
@@ -137,6 +159,95 @@
     return Object.assign(summarize(items), { halted, stopped: stopNow() });
   }
 
-  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, eligibility, createItems, groupMember, creditsNeeded, summarize, requeue, runBatch };
+  // One line for every batch that is sending: a batch waits for its turn, sends one message, and
+  // gives the turn back. The next turn starts a gap after the last message went out, so several
+  // batches together still send one message per gap. First come, first served, so running batches
+  // take turns one message each. o: { gapMs, sleep(ms), now(), step }; the gap is read each time
+  // it is needed, so a change to GAP_MS applies at once. step: how often a waiting caller looks
+  // again (250 ms).
+  function createPacer(o) {
+    const opts = o || {};
+    const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const now = opts.now || (() => Date.now());
+    const step = opts.step || 250;
+    const gapOf = () => (opts.gapMs == null ? api.GAP_MS : opts.gapMs);
+    const line = [];
+    let held = false;
+    let last = -Infinity; // when the last message went out
+    let seq = 0;
+    // Resolves true once it is this caller's turn, or false (and leaves the line) when
+    // shouldStop() turns true first. Looks at shouldStop at least every `step`.
+    async function turn(shouldStop) {
+      const stop = () => !!(shouldStop && shouldStop());
+      const me = ++seq;
+      line.push(me);
+      try {
+        for (;;) {
+          if (stop()) return false;
+          if (!held && line[0] === me) {
+            const wait = last + gapOf() - now();
+            if (wait <= 0) { held = true; return true; }
+            await sleep(Math.min(step, wait));
+          } else {
+            await sleep(step);
+          }
+        }
+      } finally {
+        const i = line.indexOf(me);
+        if (i >= 0) line.splice(i, 1);
+      }
+    }
+    // Gives the turn back. went: false when nothing was sent, so the next turn need not wait.
+    function done(went) {
+      held = false;
+      if (went !== false) last = now();
+    }
+    return { turn, done, get waiting() { return line.length; }, get held() { return held; } };
+  }
+
+  // Where a started batch stands: sending, stopping, halted (stopped by a problem that affects
+  // every message), stopped (by you), issues (finished with some not sent), or done (all sent).
+  // task: { items, running, stop, haltNow, halt, stopped }.
+  function taskStatus(task) {
+    const sum = summarize(task.items);
+    let state;
+    if (task.running) state = task.stop || task.haltNow ? "stopping" : "sending";
+    else if (task.halt) state = "halted";
+    else if (task.stopped) state = "stopped";
+    else if (sum.failed || sum.unknown || sum.notSent || sum.waiting) state = "issues";
+    else state = "done";
+    return { state, sum };
+  }
+
+  // Milliseconds until batch `index` is done, when the running batches have `left[i]` messages
+  // still to send each and take turns: every other batch sends as many as this one has left (or
+  // all of its own, if fewer) in between.
+  function timeLeft(left, index, gapMs) {
+    const gap = gapMs == null ? api.GAP_MS : gapMs;
+    const mine = left[index] || 0;
+    if (!mine) return 0;
+    let turns = mine;
+    left.forEach((n, i) => { if (i !== index) turns += Math.min(n || 0, mine); });
+    return turns * gap;
+  }
+
+  // Why a batch stopped by itself, in a few words, for a problem that affects every message.
+  const HALT_REASON = {
+    "rate-limited": "LinkedIn is limiting how fast you can send",
+    "signed-out": "LinkedIn is signed out",
+    "no-tab": "no LinkedIn tab is open",
+    network: "LinkedIn could not be reached",
+    unconfirmed: "LinkedIn did not confirm a message",
+    "account-changed": "LinkedIn is signed in to another account",
+    "file-refused": "LinkedIn did not take a file",
+    "no-credits": "there are not enough InMail credits",
+    "no-me": "your LinkedIn profile is not loaded",
+  };
+
+  // Problems that stop every running batch, not only the one that met it: sending more into the
+  // same wall would only repeat it.
+  const STOPS_ALL = ["rate-limited", "signed-out", "no-tab", "network", "account-changed", "no-me"];
+
+  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, STOPS_ALL, HALT_REASON, eligibility, createItems, groupMember, creditsNeeded, summarize, requeue, runBatch, createPacer, taskStatus, timeLeft };
   LIM.send = api;
 })(window.LIM = window.LIM || {});

@@ -13,6 +13,7 @@
     query: "",
     syncOnOpen: true,   // sync each time the Inbox Manager opens
     checkMinutes: 1,    // look for new messages this often while it stays open (0 = never; see live.js)
+    taskNotify: false,  // a Firefox notification when a background task stops or finishes
   };
 
   function blank() {

@@ -62,7 +62,7 @@ Message previews come with the sync. A full thread loads when you open a convers
 - **While it stays open**, it looks for new messages every minute: one request each for the newest conversations in Focused, Other and Message requests (the ones of those you sync). Messages you receive, and ones you send from LinkedIn itself or your phone, show up by themselves; so do conversations you read on LinkedIn. An open conversation shows its new messages too, and what you are typing stays put. When there are more changes than those newest conversations show, it syncs. The status bar says **Checked just now** after each look.
 - In a background tab it looks at most every 5 minutes, and right away when you come back to the tab. Change how often (every 1, 2, 5 or 15 minutes, or never) under **More → New messages**.
 - A reply to an archived conversation moves it back to your inbox on LinkedIn, so the look finds it there. Conversations you archive or delete on LinkedIn, and changes to older ones, still need a sync.
-- Nothing starts by itself while a sync, a download, archiving, deleting or a batch of messages is running, and a look gives way to any of them. If a sync that started by itself fails, it is tried again after 2 minutes, then 4, 8, up to 30. After LinkedIn limits requests, nothing starts by itself for an hour.
+- Nothing starts by itself while a sync, a download, archiving or deleting is running, and a look gives way to any of them. Messages being sent don't hold these up. If a sync that started by itself fails, it is tried again after 2 minutes, then 4, 8, up to 30. After LinkedIn limits requests, nothing starts by itself for an hour.
 
 ## Encryption
 
@@ -136,7 +136,7 @@ Each sync brings only the latest message of each conversation. The rest of a con
 - Conversations in Focused and Other can be archived. Message requests and Spam can be deleted, not archived.
 - After archiving or moving back to the inbox, a note at the top of the list offers **Undo**.
 - Several at once: up to 25 conversations are archived per request, a second apart. Deleting takes one request per conversation, a second apart. **Stop** in the status bar stops before the next one. If LinkedIn refuses one conversation, the others go ahead and the refused one stays selected. If LinkedIn limits your account or signs you out, the rest are left as they are.
-- Nothing is archived or deleted while a sync, a download or a batch of messages is running.
+- Nothing is archived or deleted while a sync or a download is running. Messages being sent don't hold this up: a conversation you delete before its turn in a batch is skipped, and says so.
 
 ## Sending messages
 
@@ -246,11 +246,22 @@ Choose **One group conversation** to start a new group conversation with everyon
 
 Limits and safeguards:
 
-- Up to 500 conversations per batch for now (normally 10, raised for testing), sent one at a time, 10 seconds apart, so a full batch takes about an hour and a half. Keep the Inbox Manager tab open until the batch finishes. Closing the tab stops the batch.
+- Up to 500 conversations per batch for now (normally 10, raised for testing), sent one at a time, 10 seconds apart, so a full batch takes about an hour and a half. You can move it to the background and keep working (see below). Keep the Inbox Manager tab open until the batch finishes: closing the tab stops it, and Firefox asks first.
 - Message requests you have received, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
 - A message is never sent twice automatically. If LinkedIn does not confirm a message (for example the connection drops mid-send), it is marked **not confirmed** and the batch stops: check that conversation in LinkedIn before sending again.
 - If LinkedIn limits your account or signs you out, the batch stops and the rest are marked **not sent**. **Send to the N not sent** continues later.
 - Conversations that got the message leave the selection. The rest stay selected for the next batch.
+
+### Background tasks
+
+While a batch is sending, **Move to background** (or the X, or `Esc`) closes the sending screen and the messages keep going out while you read, reply, sync, archive or start another message.
+
+- A **Tasks** button appears in the top bar, with a spinner while something is sending. Its menu lists every background task, newest first: who it goes to, the first line of the message, how many are sent, and about how long the rest will take. **Open** shows the sending screen again, **Stop** ends it after the message that is going out, and **Remove** takes an ended task off the list (**Clear finished** removes them all).
+- Several tasks take turns, one message each, so together they still send one message every 10 seconds.
+- When a task stops early (LinkedIn limits your account, you are signed out, no LinkedIn tab is open, a message is not confirmed) or finishes with some people not sent, a banner at the top of the list says so with **Open task**, the Tasks button shows a red count, and the tab's title starts with "(!)". A problem that affects every message (a limit, a sign-out, no LinkedIn tab, another account) stops the other running tasks too. **Send to the N not sent** on the sending screen continues later.
+- **Tell me with a Firefox notification** in the Tasks menu also shows a Firefox notification when a task ends while you are not looking at the tab. Firefox asks you to allow notifications the first time. Clicking one opens that task.
+- While a task is sending the tab's title shows the progress ("Sending 37 of 120"), the page does not lock itself, and an update of the extension waits until the sending is done.
+- Tasks live in the Inbox Manager tab: closing or reloading it stops them and forgets the list.
 
 LinkedIn's User Agreement does not allow third-party tools that automate activity on its site, and LinkedIn can restrict accounts that send many similar messages in a short time. The batch size and the pause are there to keep use of this tool close to what you would do by hand.
 
@@ -282,7 +293,7 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 
 ## Privacy
 
-- Permissions: `storage`, `unlimitedStorage`, `tabs`, and access to `www.linkedin.com` only.
+- Permissions: `storage`, `unlimitedStorage`, `tabs`, and access to `www.linkedin.com` only. `notifications` is optional: Firefox asks for it only if you turn on notifications for background tasks.
 - Data collection declared to Firefox: **personal communications**, because messages you write here, and files you attach to them, are sent to LinkedIn. Nothing is sent to anyone else, and there is no analytics.
 - Attached files are read only when a message is sent, and are uploaded only to the place LinkedIn gives for them, on LinkedIn's own site. They are not stored by the extension.
 - Conversations, your list of connections (name, headline and profile link), downloaded message text, tags, notes, drafts and a log of when you sent messages from here are kept in `browser.storage.local`, encrypted (see [Encryption](#encryption)). Removing the extension deletes them. The only values stored unencrypted are the encryption settings (which hold the key itself only when no passphrase is set) and the version numbers of LinkedIn's internal queries.
@@ -293,7 +304,8 @@ In the filter box, `Tab` or `Enter` accepts a suggestion.
 
 ```
 manifest.json      Extension manifest (Manifest V2, Firefox 142 or later)
-background.js      Opens the Inbox Manager tab from the toolbar button
+background.js      Opens the Inbox Manager tab from the toolbar button; holds back an update of the
+                   extension while messages are being sent
 writer.js          In the background page: finishes encrypted saves when the tab closes, and forgets
                    the unlocked key after the time you chose
 bridge.js          Content script on linkedin.com; relays API requests with your session.
@@ -301,9 +313,10 @@ bridge.js          Content script on linkedin.com; relays API requests with your
                    editing the text of a message, uploading a file that a message carries, archiving
                    or unarchiving conversations, and deleting a conversation.
 app/               The Inbox Manager page
-  app.js           Interface: list, details, reply box, send dialog, sync, automatic syncs and looks
+  app.js           Interface: list, details, reply box, send dialog, background tasks, sync, automatic
+                   syncs and looks
   lib/linkedin.js  LinkedIn messaging client and data clean-up
-  lib/send.js      Batch sending: order, pause, stop, results
+  lib/send.js      Batch sending: order, taking turns between batches, stop, results
   lib/live.js      Keeping up while the page is open: what a look at the newest conversations found
   lib/query.js     Filter language: tokenizer, parser, matching (message filters too), suggestions
   lib/macros.js    Macros in messages ({firstName}, {tag:event}, ...): tokenizer, filling in, suggestions
@@ -311,7 +324,7 @@ app/               The Inbox Manager page
   lib/vault.js     Encryption: the key (stored, or under a passphrase and recovery key), AES-GCM for stored values
   lib/lock.js      Encryption in the page: first-time setup, the lock screen, turning a passphrase on and off
   lib/vendor/      Argon2id from hash-wasm 4.13.0 (MIT), unmodified
-  lib/env.js       Finds the LinkedIn tab and talks to bridge.js
+  lib/env.js       Finds the LinkedIn tab and talks to bridge.js; notifications
   lib/dom.js       DOM helpers
   fonts/           Recursive variable font (SIL Open Font License)
 icons/icon.svg

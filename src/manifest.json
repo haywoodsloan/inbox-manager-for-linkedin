@@ -25,6 +25,9 @@
     "tabs",
     "https://www.linkedin.com/*"
   ],
+  "optional_permissions": [
+    "notifications"
+  ],
   "background": {
     "scripts": [
       "app/lib/vault.js",

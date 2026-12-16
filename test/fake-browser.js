@@ -699,6 +699,15 @@
     store,
     injected: 0,
     focused: null,
+    // Notifications (an optional permission): whether it is granted, whether Firefox grants it when
+    // asked (?nonotify: refused), what was shown, and the click listeners.
+    notifyGranted: false,
+    notifyAnswer: !params.has("nonotify"),
+    notifyAsked: 0,
+    notes: [],
+    noteClicks: [],
+    // Ports the page opened to the background page ("sending" holds back updates).
+    ports: [],
   });
 
   // A large inbox already in storage, so drawing and filtering can be timed without a long sync.
@@ -801,6 +810,24 @@
       // The background page; here the writer (src/writer.js) is loaded into this page instead.
       getBackgroundPage: async () => (params.has("nobg") ? null : window),
       onMessage: { addListener: (fn) => fake.bridgeListeners.push(fn) },
+      connect: (o) => {
+        const port = { name: (o && o.name) || "", open: true, disconnect() { port.open = false; } };
+        fake.ports.push(port);
+        return port;
+      },
+    },
+    permissions: {
+      contains: async (p) => !!(p && p.permissions && p.permissions.includes("notifications") && fake.notifyGranted),
+      request: async (p) => {
+        fake.notifyAsked++;
+        if (p && p.permissions && p.permissions.includes("notifications") && fake.notifyAnswer) fake.notifyGranted = true;
+        return fake.notifyGranted;
+      },
+    },
+    notifications: {
+      create: async (id, o) => { if (!fake.notifyGranted) throw new Error("Missing notifications permission"); fake.notes.push(Object.assign({ id }, o)); return id; },
+      clear: async () => true,
+      onClicked: { addListener: (fn) => fake.noteClicks.push(fn) },
     },
     tabs: {
       query: async (q) => {
