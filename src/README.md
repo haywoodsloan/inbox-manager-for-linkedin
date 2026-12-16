@@ -151,16 +151,16 @@ Your messages have an **Edit** button next to their time for 60 minutes after yo
 - Macros work in the edit box as in the reply box, filled in for that conversation.
 - A message sent from LinkedIn shows up here after a sync or **Reload messages**.
 
-### Attach a file
+### Attach files
 
-Select **Attach file** under the message box (in a reply, or in the message dialog), drop a file on it, or paste a picture. A message can carry one file of up to 20 MB, with or without text. Picking another file replaces the one attached.
+Select **Attach files** under the message box (in a reply, or in the message dialog), drop files on it, or paste a picture. The file picker takes several files at once (Ctrl or Shift as you click), and you can keep adding more. A message can carry up to 10 files of up to 20 MB each, with or without text; they go out together in one message, as on linkedin.com. A file that is already attached is not added twice, and once 10 are attached the button is greyed out until you remove one.
 
 - File kinds LinkedIn takes in messages: PDF, Word (DOC, DOCX), Excel (XLS, XLSX), PowerPoint (PPT, PPTX), text (TXT), pictures (JPEG, PNG, GIF, BMP) and videos (MP4, MOV). Other kinds are refused before anything is sent.
 - Files work with every kind of message: replies, new conversations, message requests, InMail and group conversations.
-- When one message goes to several conversations, each one gets its own copy of the file: it is uploaded to LinkedIn again before each message, the same as sending it by hand.
-- The file is uploaded first and the message is sent only once LinkedIn has taken it. If LinkedIn does not take the file, nothing is sent and the batch stops.
+- When one message goes to several conversations, each one gets its own copy of the files: they are uploaded to LinkedIn again before each message, the same as sending it by hand.
+- The files are uploaded first, one after another (a reply says which one is going up), and the message is sent only once LinkedIn has taken all of them. If LinkedIn does not take one, nothing is sent and the batch stops.
 - Attached files are not saved with drafts. They stay attached until you send, remove them, or close the Inbox Manager tab.
-- Messages with files show the file name in the thread, with **Open** and **Download** (see below).
+- Messages with files list each one in the thread, with **Open** and **Download** (see below).
 
 ### Open or download a file someone sent
 

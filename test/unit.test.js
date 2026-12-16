@@ -1722,6 +1722,8 @@ t("files: LinkedIn's kinds and sizes are checked before anything is uploaded", (
   assert.ok(!ok("x".repeat(252) + ".pdf", 1).ok, "names over 255 characters");
   assert.ok(!ok("bad\u0000name.pdf", 1).ok && !ok("bad\nname.pdf", 1).ok, "control characters in names");
   for (const bad of [null, undefined, {}, { name: 5, size: 1 }, { name: "a.pdf" }, { name: "a.pdf", size: NaN }, { name: "  ", size: 3 }]) assert.ok(!L.checkFile(bad).ok, JSON.stringify(bad));
+  // what is wrong, in one word, so the app can put several files with one problem in one note
+  same([ok("a.pdf", 1).problem, ok("", 1).problem, ok("x".repeat(252) + ".pdf", 1).problem, ok("a.zip", 1).problem, ok("a.pdf", 0).problem, ok("a.pdf", L.MAX_FILE_BYTES + 1).problem], ["", "name", "long-name", "kind", "empty", "size"]);
   same([L.formatBytes(1), L.formatBytes(820), L.formatBytes(2048), L.formatBytes(3.45 * 1024 * 1024), L.formatBytes(20 * 1024 * 1024)], ["1 byte", "820 bytes", "2 KB", "3.5 MB", "20 MB"]);
 });
 t("files: the message body carries each file the way the LinkedIn website does", () => {
@@ -1776,9 +1778,40 @@ t("files: each message uploads its file first, then names it in the message", as
   assert.ok(req.messageRequestContextByRecipient && req.message.renderContentUnions.length === 1);
   assert.strictEqual(new Set(x.sends().map((s) => JSON.parse(s.body).message.renderContentUnions.map((r) => r.file.assetUrn).join())).size, 5, "every message has its own upload");
 });
+t("files: one message carries several files, uploaded one after another, as linkedin.com sends them", async () => {
+  assert.strictEqual(L.MAX_ATTACHMENTS, 10);
+  let n = 0;
+  const x = fileClient(() => ({ status: 201, urn: ASSET + n++ }));
+  const heard = [];
+  const files = [fileOf("plan.pdf", 30), fileOf("shot.png", 20), fileOf("notes.txt", 10)];
+  const sent = await x.c.sendMessage(CONV, "Three things", { files, onUpload: (i, count, name) => heard.push([i, count, name, x.uploads().length]) });
+  assert.deepStrictEqual(x.calls.map((c) => c.kind || c.method), ["li-upload", "li-upload", "li-upload", "POST"]);
+  assert.deepStrictEqual(heard, [[0, 3, "plan.pdf", 0], [1, 3, "shot.png", 1], [2, 3, "notes.txt", 2]], "each upload is announced before it starts");
+  assert.deepStrictEqual(x.uploads().map((u) => [u.name, u.uploadType]), [["plan.pdf", "MESSAGING_FILE_ATTACHMENT"], ["shot.png", "MESSAGING_PHOTO_ATTACHMENT"], ["notes.txt", "MESSAGING_FILE_ATTACHMENT"]]);
+  const b = JSON.parse(x.sends()[0].body);
+  same(b.message.renderContentUnions, [
+    { file: { assetUrn: ASSET + "0", byteSize: 30, mediaType: "application/pdf", name: "plan.pdf" } },
+    { file: { assetUrn: ASSET + "1", byteSize: 20, mediaType: "image/png", name: "shot.png" } },
+    { file: { assetUrn: ASSET + "2", byteSize: 10, mediaType: "text/plain", name: "notes.txt" } },
+  ], "one message, every file in the order attached");
+  assert.deepStrictEqual(sent.files, ["plan.pdf", "shot.png", "notes.txt"]);
+  // ten is the most
+  const ten = Array.from({ length: 10 }, (_, i) => fileOf("f" + i + ".pdf", 5));
+  await x.c.sendToGroup(["urn:li:fsd_profile:P1", "urn:li:fsd_profile:P2"], "", { files: ten });
+  assert.strictEqual(JSON.parse(x.sends()[1].body).message.renderContentUnions.length, 10);
+  // a refused second file: nothing is sent, and the third is never uploaded
+  let k = 0;
+  const y = fileClient(() => (k++ === 1 ? { status: 400, stage: "upload" } : { status: 201, urn: ASSET + k }));
+  assert.strictEqual(await codeOf(y.c.sendMessage(CONV, "hi", { files })), "file-refused");
+  assert.deepStrictEqual([y.uploads().length, y.sends().length], [2, 0]);
+  // a listener that is not a function is left out
+  const z = fileClient({ status: 201, urn: ASSET });
+  assert.strictEqual(await codeOf(z.c.sendMessage(CONV, "hi", { files: [fileOf("a.pdf", 5)], onUpload: "nope" })), "ok");
+});
 t("files: nothing is sent when a file is not right or its upload fails", async () => {
   // refused before anything leaves
-  for (const files of [[fileOf("a.zip", 5)], [fileOf("a.pdf", 0)], [fileOf("a.pdf", 5), fileOf("b.pdf", 5)], "nope", [{ name: "big.pdf", size: L.MAX_FILE_BYTES + 1, data: new ArrayBuffer(1) }]]) {
+  const eleven = Array.from({ length: L.MAX_ATTACHMENTS + 1 }, (_, i) => fileOf("f" + i + ".pdf", 5));
+  for (const files of [[fileOf("a.zip", 5)], [fileOf("a.pdf", 0)], eleven, [fileOf("a.pdf", 5), fileOf("b.zip", 5)], "nope", [{ name: "big.pdf", size: L.MAX_FILE_BYTES + 1, data: new ArrayBuffer(1) }]]) {
     const x = fileClient({ status: 201, urn: ASSET });
     assert.strictEqual(await codeOf(x.c.sendMessage(CONV, "hi", { files })), "rejected", JSON.stringify(files).slice(0, 60));
     assert.strictEqual(x.calls.length, 0);

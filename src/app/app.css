@@ -608,9 +608,13 @@ html.is-resizing, html.is-resizing * { cursor: ns-resize !important; user-select
 /* ---------- attached files ---------- */
 
 .attach-btn { flex: none; }
-.files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+/* Attached files sit side by side as chips and wrap onto more lines. */
+.files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .file {
   display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   min-height: 30px;
@@ -621,7 +625,10 @@ html.is-resizing, html.is-resizing * { cursor: ns-resize !important; user-select
   font-size: 13px;
 }
 .file > .icon { color: var(--graphite); width: 14px; height: 14px; }
-.file-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-name { flex: 0 1 auto; min-width: 0; max-width: 240px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Under a reply, two lines of them show at once, with the top of a third peeking out when there
+   are more (they scroll), so the message box and Send keep their room. */
+.composer .files { max-height: 84px; overflow-y: auto; }
 .file-size { flex: none; color: var(--graphite); font-size: var(--small); font-variant-numeric: tabular-nums; }
 .file .chip-x { color: var(--graphite); }
 .composer-form.is-drop, .dlg-part.is-drop { outline: 2px dashed var(--teal); outline-offset: 4px; border-radius: var(--radius); }

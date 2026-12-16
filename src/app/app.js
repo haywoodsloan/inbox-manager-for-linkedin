@@ -1648,31 +1648,59 @@
 
   // A paperclip button with a file picker, and the list of attached files. Attached files are
   // kept in memory only: they are not saved with drafts, and are gone when this tab closes.
+  // Several files can be picked at once, or one after another, up to L.MAX_ATTACHMENTS.
   // o: { get() -> files, set(files), changed(note), busy() -> true while sending }
   function attachPicker(o) {
-    const input = h("input", { class: "file-input", type: "file", accept: ACCEPT, multiple: L.MAX_ATTACHMENTS > 1 || null, tabindex: "-1", "aria-hidden": "true" });
+    const many = L.MAX_ATTACHMENTS > 1;
+    const input = h("input", { class: "file-input", type: "file", accept: ACCEPT, multiple: many || null, tabindex: "-1", "aria-hidden": "true" });
     input.hidden = true;
-    const btn = h("button", { class: "btn btn-quiet attach-btn", type: "button", title: "Attach a file up to " + L.formatBytes(L.MAX_FILE_BYTES) + ": " + L.FILE_KINDS }, icon("attach"), h("span", { text: "Attach file" }));
+    const title = many
+      ? "Attach up to " + L.MAX_ATTACHMENTS + " files, each up to " + L.formatBytes(L.MAX_FILE_BYTES) + ": " + L.FILE_KINDS
+      : "Attach a file up to " + L.formatBytes(L.MAX_FILE_BYTES) + ": " + L.FILE_KINDS;
+    const btn = h("button", { class: "btn btn-quiet attach-btn", type: "button", title }, icon("attach"), h("span", { text: many ? "Attach files" : "Attach file" }));
     const list = h("ul", { class: "files", "aria-label": "Attached files", hidden: true });
-    btn.addEventListener("click", () => { if (!o.busy()) input.click(); });
+    btn.addEventListener("click", () => { if (!o.busy() && !full()) input.click(); });
     input.addEventListener("change", () => { const picked = Array.from(input.files || []); input.value = ""; add(picked); });
+    const full = () => many && o.get().length >= L.MAX_ATTACHMENTS;
+    const same = (a, b) => a === b || (a.name === b.name && a.size === b.size && a.lastModified === b.lastModified);
     function add(picked) {
       if (o.busy() || !picked.length) return;
       let files = o.get().slice();
-      const notes = [];
-      let taken = 0;
+      const refused = [];
+      const twice = [];
+      const over = [];
       for (const f of picked) {
         const chk = L.checkFile(f);
-        if (!chk.ok) { notes.push(chk.reason); continue; }
-        taken++;
+        if (!chk.ok) { refused.push(chk); continue; }
         // With room for one file, a new one takes the place of the one attached before.
-        if (L.MAX_ATTACHMENTS === 1) files = [f];
+        if (!many) { files = [f]; continue; }
+        if (files.some((x) => same(x, f))) twice.push(f.name);
         else if (files.length < L.MAX_ATTACHMENTS) files.push(f);
-        else { notes.push("A message can carry up to " + L.MAX_ATTACHMENTS + " files."); break; }
+        else over.push(f.name);
       }
-      if (L.MAX_ATTACHMENTS === 1 && taken > 1) notes.push("A message can carry one file, so only " + files[0].name + " is attached.");
+      const notes = refusedNotes(refused);
+      if (twice.length) notes.push(fileNames(twice) + (twice.length === 1 ? " is" : " are") + " already attached.");
+      if (over.length) notes.push("A message can carry up to " + L.MAX_ATTACHMENTS + " files, so " + (over.length === 1 ? over[0] + " was" : fileNames(over) + " were") + " not attached.");
+      if (!many && picked.length - refused.length > 1) notes.push("A message can carry one file, so only " + files[0].name + " is attached.");
       o.set(files);
       o.changed(notes.join(" "));
+    }
+    // What was wrong with the files that were turned away: one file gets its own reason; several
+    // with the same problem share one sentence, so the note stays short however many were picked.
+    function refusedNotes(refused) {
+      const out = [];
+      groupBy(refused, (c) => c.problem).forEach((cs) => {
+        if (cs.length === 1) { out.push(cs[0].reason); return; }
+        const names = fileNames(cs.map((c) => c.name || "(no name)"));
+        const n = cs.length + " files";
+        const p = cs[0].problem;
+        out.push(p === "kind" ? n + " are kinds LinkedIn does not take in messages: " + names + ". It takes " + L.FILE_KINDS + "."
+          : p === "size" ? n + " are over " + L.formatBytes(L.MAX_FILE_BYTES) + ", the most LinkedIn takes: " + names + "."
+          : p === "empty" ? n + " are empty: " + names + "."
+          : p === "long-name" ? n + " have names too long for LinkedIn: " + names + ". Rename them to under 255 characters."
+          : n + " have no usable name.");
+      });
+      return out;
     }
     function render() {
       const files = o.get();
@@ -1683,8 +1711,10 @@
         h("span", { class: "file-size", text: L.formatBytes(f.size) }),
         busy ? null : h("button", { class: "chip-x", type: "button", "aria-label": "Remove " + f.name, onclick: () => { o.set(o.get().filter((x) => x !== f)); o.changed(""); } }, icon("close"))))));
       list.hidden = !files.length;
-      btn.disabled = busy;
-      btn.lastChild.textContent = files.length >= L.MAX_ATTACHMENTS ? (L.MAX_ATTACHMENTS === 1 ? "Replace file" : "Attach file") : "Attach file";
+      // Full or busy: the button is off, and its tooltip says why.
+      btn.disabled = busy || full();
+      btn.title = busy ? "Wait for the message to be sent" : full() ? "A message can carry up to " + L.MAX_ATTACHMENTS + " files. Remove one to attach another." : title;
+      btn.lastChild.textContent = !many ? (files.length ? "Replace file" : "Attach file") : "Attach files";
     }
     // Files dropped on `zone`, or pasted into `box`, are attached too.
     function dropZone(zone, box) {
@@ -1863,7 +1893,9 @@
     try {
       // Checks which account LinkedIn is signed in to, so a reply never goes out from another one.
       await ensureReady({ verify: true });
-      const sent = await client.sendMessage(urn, text, files.length ? { files } : undefined);
+      // With several files, the line beside Send says which one is going up.
+      const onUpload = (i, n) => { if (n > 1) { st.note = "Uploading file " + (i + 1) + " of " + n; updateComposer(); } };
+      const sent = await client.sendMessage(urn, text, files.length ? { files, onUpload } : undefined);
       recordSent(urn, sent);
       delete D.drafts[urn];
       delete S.files[urn];
@@ -1871,6 +1903,7 @@
       if (els.d && els.d.urn === urn) els.d.composer.input.value = "";
       st.note = "Sent " + new Date(sent.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
     } catch (e) {
+      st.note = "";
       st.error = e.message || String(e);
       if (["rate-limited", "signed-out", "no-tab", "account-changed"].includes(e.code)) showError(e);
     } finally {
@@ -2285,6 +2318,11 @@
   // "Ana", "Ana and Ben", "Ana, Ben and Cy", then "Ana, Ben and 47 others".
   function fewNames(names) {
     return names.length <= 3 ? nameList(names) : names.slice(0, 2).join(", ") + " and " + (names.length - 2) + " others";
+  }
+
+  // File names the same way: "a.pdf, b.png and 4 more".
+  function fileNames(names) {
+    return names.length <= 3 ? nameList(names) : names.slice(0, 2).join(", ") + " and " + (names.length - 2) + " more";
   }
 
   // The same, with the others as a count that lists them. people: [{ name, url }].
@@ -3127,8 +3165,8 @@
       const files = b.files;
       sd.howNote.hidden = n < 2;
       sd.howNote.textContent = group
-        ? "Everyone gets this message in one new group conversation, and can see who else is in it" + (files.length ? " and open the file." : ".")
-        : "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart" + (files.length ? ", with its own copy of the file" : "") + ". Keep this tab open until the last one is sent.";
+        ? "Everyone gets this message in one new group conversation, and can see who else is in it" + (files.length ? " and open " + (files.length === 1 ? "the file." : "the files.") : ".")
+        : "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart" + (files.length ? ", with its own copy of " + (files.length === 1 ? "the file" : "the " + files.length + " files") : "") + ". Keep this tab open until the last one is sent.";
       sd.text.placeholder = group ? "Write the message for the group" : n > 1 ? "Write the message every conversation will get" : "Write your message";
       sd.fileNote.textContent = b.fileNote || "";
       sd.fileNote.hidden = !b.fileNote;

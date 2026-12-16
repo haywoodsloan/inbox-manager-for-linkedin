@@ -1,6 +1,6 @@
 # Inbox Manager for LinkedIn
 
-A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, edit a message you sent in the last 60 minutes, send one message to several conversations or start a group conversation, with a file attached if you like, open or download the files people send you, including message requests and InMail to people outside your connections, and archive or delete conversations. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
+A Firefox extension that keeps a local copy of your LinkedIn conversations so you can search, sort, filter, tag and annotate them, reply, edit a message you sent in the last 60 minutes, send one message to several conversations or start a group conversation, with files attached if you like, including message requests and InMail to people outside your connections, open or download the files people send you, and archive or delete conversations. It talks only to LinkedIn, through a LinkedIn tab you are already signed in to.
 
 How to install and use it: [src/README.md](src/README.md). That file ships inside the extension package.
 
