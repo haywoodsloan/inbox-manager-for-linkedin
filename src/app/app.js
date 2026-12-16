@@ -3443,10 +3443,9 @@
       if (res && res.halted) {
         const failed = b.items.find((it) => it.code === res.halted && (it.state === "failed" || it.state === "unknown"));
         b.halt = { code: res.halted, message: (failed && failed.error) || "" };
-      } else if (res && res.stopped && b.haltNow) {
-        b.halt = b.haltNow;
-      } else if (res && res.stopped) {
-        b.stopped = true;
+      } else if (res && res.stopped && b.items.some((it) => it.state === "not-sent")) {
+        // Stopped before the end. A stop that came after the last message changes nothing.
+        if (b.haltNow) b.halt = b.haltNow; else b.stopped = true;
       }
       b.haltNow = null;
       const shown = S.batch === b;

@@ -1640,7 +1640,7 @@ function envWith(tabs, o) {
   const sandbox = { browser, window: {}, setTimeout: (fn) => Promise.resolve().then(fn), Promise, URL };
   vm.createContext(sandbox);
   vm.runInContext(ENV, sandbox, { filename: BASE + "app/lib/env.js" });
-  return { env: sandbox.window.LIM.env, log, tabs: list };
+  return { env: sandbox.window.LIM.env, log, tabs: list, browser };
 }
 const apiCalls = (log) => log.sent.filter((x) => x[1] === "li-api").map((x) => x[0]);
 t("env: holding back updates opens one port while sending, and closes it after", () => {
@@ -1671,6 +1671,18 @@ t("env: notifications ask for the optional permission and show with the add-on's
   x = envWith([], { noNotifications: true });
   assert.strictEqual(await x.env.notify("task-1", "a", "b"), false);
   x.env.onNotifyClick(() => {});
+});
+t("env: a click on a notification is heard even when the permission came after the page opened", async () => {
+  const x = envWith([], { allowNotify: true, noNotifications: true });
+  const clicked = [];
+  x.env.onNotifyClick((id) => clicked.push(id));
+  // Firefox adds the API once the permission is granted (checked in a real Firefox 162)
+  x.browser.notifications = { create: async (id) => id, clear: async () => true, onClicked: { addListener: (fn) => { x.log.noteClick = fn; } } };
+  assert.strictEqual(await x.env.notify("task-2", "a", "b"), true);
+  x.log.noteClick("task-2");
+  await x.env.notify("task-3", "a", "b");
+  x.log.noteClick("task-3");
+  assert.deepStrictEqual(clicked, ["task-2", "task-3"], "one listener, added once");
 });
 t("env: the signed-in LinkedIn tab is chosen; unloaded tabs are skipped", async () => {
   let x = envWith([{ id: 1, discarded: true, bridge: signedIn }, { id: 2, bridge: signedOut }, { id: 3, url: "https://www.linkedin.com/messaging/", bridge: signedIn }, { id: 4, url: "https://example.com/", bridge: signedIn }]);

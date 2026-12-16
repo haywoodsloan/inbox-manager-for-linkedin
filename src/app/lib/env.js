@@ -133,14 +133,27 @@
   const NOTIFY = { permissions: ["notifications"] };
   function requestNotify() { return browser.permissions.request(NOTIFY); }
   function notifyAllowed() { return browser.permissions.contains(NOTIFY); }
+  // Firefox adds browser.notifications to an open page only once the permission is granted, so the
+  // click listener is added then (checked again before each notification).
+  const clickFns = [];
+  let listening = false;
+  function listenForClicks() {
+    if (listening || !browser.notifications || !browser.notifications.onClicked) return;
+    listening = true;
+    browser.notifications.onClicked.addListener((id) => {
+      clickFns.forEach((fn) => fn(id));
+      browser.notifications.clear(id).catch(() => {});
+    });
+  }
   async function notify(id, title, message) {
     if (!browser.notifications) return false;
+    listenForClicks();
     await browser.notifications.create(id, { type: "basic", title, message, iconUrl: browser.runtime.getURL("icons/icon.svg") });
     return true;
   }
   function onNotifyClick(fn) {
-    if (!browser.notifications || !browser.notifications.onClicked) return;
-    browser.notifications.onClicked.addListener((id) => { fn(id); browser.notifications.clear(id).catch(() => {}); });
+    clickFns.push(fn);
+    listenForClicks();
   }
   // Brings this tab to the front.
   async function focusSelf() {
