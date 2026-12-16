@@ -40,6 +40,13 @@ Do not change the add-on ID or `update_url` in `manifest.json`: Firefox uses the
 
 Message previews come with the sync. A full thread loads when you open a conversation, or all at once with **More → Download message text** (one thread every 1.5 seconds, for the conversations that match the filter). If LinkedIn cannot return one thread, the download goes on with the rest and says how many it skipped; run it again to retry them.
 
+### Read and unread
+
+- Opening an unread conversation marks it read, here and on LinkedIn, the same as opening it on LinkedIn. Only your own inbox changes: nobody is sent a read receipt.
+- While it is open, it keeps its place in the list, even in the **Unread** view or sorted **Unread first**. It moves when you open another conversation or close it.
+- A message that arrives in the open conversation is marked read too, while the Inbox Manager's window is in front. One that arrives while you are in another tab or window is marked read when you come back. If you mark the open conversation unread on LinkedIn, it stays unread until something new arrives.
+- If LinkedIn can't be reached or refuses, the conversation shows as unread again and the problem is shown at the top of the list.
+
 ### What a sync picks up
 
 - **Sync** reads each folder from the newest conversation back to a few hours before the previous sync, and as far back as the oldest conversation still marked unread (up to 60 days). New messages, read state, and recent conversations you archived or deleted on LinkedIn are all brought up to date.

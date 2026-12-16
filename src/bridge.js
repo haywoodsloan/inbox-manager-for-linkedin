@@ -4,7 +4,7 @@
 // website is using, so the Inbox Manager keeps working after LinkedIn updates.
 // The only requests that change anything: sending a message, editing the text of a message,
 // uploading a file that a message will carry, archiving conversations or moving them back to the
-// inbox, and deleting one conversation.
+// inbox, marking conversations as read, and deleting one conversation.
 (function () {
   "use strict";
 
@@ -25,7 +25,7 @@
   // (removing it), and deleting one conversation, the way the LinkedIn website does.
   const CONVERSATIONS_PATH = "/voyager/api/voyagerMessagingDashMessengerConversations";
   const CATEGORY_ACTIONS = ["addCategory", "removeCategory"];
-  const MAX_CATEGORY_URNS = 25;
+  const MAX_CATEGORY_URNS = 25; // conversations in one archive or mark-read request
   const CONVERSATION_URN = /^urn:li:msg_conversation:\(urn:li:fsd_profile:[A-Za-z0-9_-]+,[A-Za-z0-9_=+\/-]+\)$/;
   // Uploading a file for a message: LinkedIn says where to put it, then takes it there.
   const UPLOAD_PATH = "/voyager/api/voyagerVideoDashMediaUploadMetadata?action=upload";
@@ -89,7 +89,8 @@
 
   // The changes the bridge passes on, and nothing else: "send" (a message), "edit" (new text for
   // one message), "archive" (the ARCHIVE category added to or removed from up to 25 of your
-  // conversations), "delete" (one conversation). null for anything else.
+  // conversations), "read" (up to 25 conversations marked as read), "delete" (one conversation).
+  // null for anything else.
   function writeKind(target, method, body) {
     const path = target.pathname;
     const action = target.searchParams.get("action");
@@ -101,6 +102,7 @@
       return MESSAGE_URN.test(urn) && encodeURIComponent(urn) === id && editBody(body) ? "edit" : null;
     }
     if (method === "POST" && path === CONVERSATIONS_PATH && CATEGORY_ACTIONS.includes(action) && target.search === "?action=" + action) return archiveBody(body) ? "archive" : null;
+    if (method === "POST" && path === CONVERSATIONS_PATH && target.search.startsWith("?ids=")) return readBody(target.search, body) ? "read" : null;
     if (method === "DELETE" && !target.search && body == null && path.startsWith(CONVERSATIONS_PATH + "/")) {
       const id = path.slice(CONVERSATIONS_PATH.length + 1);
       let urn = "";
@@ -129,6 +131,25 @@
     if (!b || typeof b !== "object" || Object.keys(b).join(",") !== "conversationUrns,category" || b.category !== "ARCHIVE") return false;
     const urns = b.conversationUrns;
     return Array.isArray(urns) && urns.length >= 1 && urns.length <= MAX_CATEGORY_URNS && urns.every((u) => typeof u === "string" && CONVERSATION_URN.test(u));
+  }
+
+  // Exactly what the LinkedIn website sends to mark conversations as read:
+  // ?ids=List(<each conversation, percent-encoded>) and {"entities":{"<conversation>":{"patch":
+  // {"$set":{"read":true}}}, ...}} for the same conversations, in the same order.
+  const encUrn = (s) => encodeURIComponent(s).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  function readBody(search, body) {
+    if (typeof body !== "string") return false;
+    let b;
+    try { b = JSON.parse(body); } catch (e) { return false; }
+    const keys = (o) => (o && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).join(",") : null);
+    if (keys(b) !== "entities" || !keys(b.entities)) return false;
+    const urns = Object.keys(b.entities);
+    if (urns.length > MAX_CATEGORY_URNS) return false;
+    for (const urn of urns) {
+      const e = b.entities[urn];
+      if (!CONVERSATION_URN.test(urn) || keys(e) !== "patch" || keys(e.patch) !== "$set" || keys(e.patch.$set) !== "read" || e.patch.$set.read !== true) return false;
+    }
+    return search === "?ids=List(" + urns.map(encUrn).join(",") + ")";
   }
 
   async function handleApi(msg) {

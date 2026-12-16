@@ -659,7 +659,8 @@
 
     // Asks LinkedIn for a change other than a message (archiving, deleting) and turns its answer
     // into a result or a LinkedInError. `words` says what is being changed, for the messages.
-    async function change(req, words) {
+    // `answer` (optional) reads an accepted answer and returns the result.
+    async function change(req, words, answer) {
       let res;
       try {
         res = await transport(req);
@@ -679,7 +680,7 @@
       if (res.status === 404) throw new LinkedInError("not-found", words.notFound, { status: 404 });
       if (res.status >= 500) throw new LinkedInError("http", "LinkedIn returned an error (" + res.status + "). Try again in a few minutes.", { status: res.status });
       if (res.status >= 400) throw new LinkedInError("rejected", words.failed + " (error " + res.status + ").", { status: res.status });
-      return true;
+      return answer ? answer(res) : true;
     }
 
     // One of your own conversations, written out in full.
@@ -721,6 +722,46 @@
         notFound: "LinkedIn could not find this conversation. It may already be deleted: sync to check.",
         failed: "LinkedIn did not delete this conversation",
         unknown: "LinkedIn did not confirm the delete. Sync to see whether the conversation is gone.",
+      });
+    }
+
+    // ---------- marking conversations read ----------
+
+    // Marks conversations as read, the way the LinkedIn website does when you open one. Only the
+    // read state of your own inbox changes: nobody is sent a "Seen" receipt. Up to
+    // MAX_ARCHIVE_BATCH of your conversations in one request. LinkedIn answers with a result for
+    // each conversation; one it could not mark is reported like a refused request.
+    function markRead(urns) {
+      if (!meUrn) return Promise.reject(new LinkedInError("no-me", "Your LinkedIn profile is not loaded yet."));
+      const list = Array.isArray(urns) ? urns : [];
+      if (!list.length || list.length > MAX_ARCHIVE_BATCH || new Set(list).size !== list.length || !list.every(ownConversation)) {
+        return Promise.reject(new LinkedInError("rejected", "These conversations cannot be marked as read from the Inbox Manager."));
+      }
+      const them = list.length === 1 ? "this conversation" : "these conversations";
+      const words = {
+        refused: "LinkedIn refused to mark " + them + " as read.",
+        notFound: "LinkedIn could not find " + them + ". Sync to bring the list up to date.",
+        failed: "LinkedIn did not mark " + them + " as read",
+        unknown: "LinkedIn did not confirm that " + them + " " + (list.length === 1 ? "is" : "are") + " read. Sync to see whether it went through.",
+      };
+      const entities = {};
+      for (const urn of list) entities[urn] = { patch: { $set: { read: true } } };
+      return change({
+        method: "POST",
+        path: CONVERSATIONS_PATH + "?ids=List(" + list.map(enc).join(",") + ")",
+        accept: "application/json",
+        contentType: "text/plain;charset=UTF-8",
+        body: JSON.stringify({ entities }),
+      }, words, (res) => {
+        let j = null;
+        try { j = JSON.parse(res.text || "null"); } catch (e) {}
+        const errs = j && j.errors && typeof j.errors === "object" ? j.errors : {};
+        const bad = list.find((urn) => Object.prototype.hasOwnProperty.call(errs, urn));
+        if (!bad) return true;
+        const status = Number(errs[bad] && errs[bad].status) || 0;
+        if (status === 403) throw new LinkedInError("refused", words.refused, { status });
+        if (status === 404) throw new LinkedInError("not-found", words.notFound, { status });
+        throw new LinkedInError("rejected", words.failed + (status ? " (error " + status + ")." : "."), { status });
       });
     }
 
@@ -877,7 +918,7 @@
       return { pages, total, ended, stopped };
     }
 
-    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
+    return { getMe, setMe, setQueryIds, listConversationsPage, walkFolder, getMessages, sendMessage, sendToMember, sendToGroup, uploadFile, resolveRecipient, resolveMember, listConnectionsPage, walkConnections, getInMailCredits, setArchived, deleteConversation, markRead, editMessage, get meUrn() { return meUrn; }, get queryIds() { return Object.assign({}, queryIds); } };
   }
 
   LIM.linkedin = {

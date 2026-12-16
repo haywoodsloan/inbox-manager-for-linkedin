@@ -44,6 +44,15 @@
     return [c.lastActivityAt, c.unread, c.read !== false, (c.categories || []).join(","), (c.last && c.last.urn) || ""].join("|");
   }
 
+  // A conversation marked read here moments ago (readHere: when): LinkedIn's lists can take a
+  // while to show it, so a copy from LinkedIn that has no newer activity but still says unread is
+  // kept read. Returns `fresh`, or a read copy of it.
+  function keepRead(stored, fresh, now) {
+    if (!stored || !fresh || !stored.readHere || (now || Date.now()) - stored.readHere >= LOCAL_GRACE_MS) return fresh;
+    if (fresh.lastActivityAt > stored.lastActivityAt || !(fresh.unread > 0 || fresh.read === false)) return fresh;
+    return Object.assign({}, fresh, { unread: 0, read: true, readHere: stored.readHere });
+  }
+
   // Compares the newest page of a folder with what is stored here.
   //   stored: conversations by URN. page: the page's conversations, newest first.
   //   o.hasMore: LinkedIn has more after this page. o.me: your profile URN. o.now: the time.
@@ -66,10 +75,11 @@
       // The page reached a conversation with no new activity: everything after it is older still.
       known = true;
       if (s.local && now - s.local < LOCAL_GRACE_MS) continue;
-      if (signature(c) !== signature(s)) changed.push(c);
+      const f = keepRead(s, c, now);
+      if (signature(f) !== signature(s)) changed.push(f);
     }
     return { changed, complete: known || !opts.hasMore, foreign };
   }
 
-  LIM.live = { CHECK_CHOICES, DEFAULT_CHECK_MIN, HIDDEN_MIN, CHECK_FOLDERS, LOCAL_GRACE_MS, mailboxOf, checkMinutes, checkGap, signature, compare };
+  LIM.live = { CHECK_CHOICES, DEFAULT_CHECK_MIN, HIDDEN_MIN, CHECK_FOLDERS, LOCAL_GRACE_MS, mailboxOf, checkMinutes, checkGap, signature, keepRead, compare };
 })(window.LIM = window.LIM || {});

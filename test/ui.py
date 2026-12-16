@@ -2655,8 +2655,106 @@ def run(pw):
         check("no console errors (long lists)", not pg.errs, pg.errs[:5])
         done(pg)
 
+    def readopen():
+        pg = page()
+        urn = conv_urn
+        unread_here = lambda cid: pg.evaluate("u => { const c = LIM.app._data.conversations[u]; return c ? (c.unread > 0 || c.read === false) : null; }", urn(cid))
+        reads = lambda: pg.evaluate("__li.reads")
+        row = lambda cid: pg.locator('tr.row[data-urn="%s"]' % urn(cid))
+        row_class = lambda cid: row(cid).get_attribute("class") or ""
+        focus_urn = lambda: pg.evaluate("(() => { const r = document.querySelector('tr.row[tabindex=\"0\"]'); return r ? r.dataset.urn : null; })()")
+        side_unread = lambda: pg.evaluate("(() => { const b = [...document.querySelectorAll('.side-item')].find(x => /^Unread/.test(x.textContent)); return b ? b.textContent : ''; })()")
+        def settle():
+            pg.wait_for_function("LIM.app._state.reading.size === 0", timeout=20000); time.sleep(0.3)
+        def look():
+            pg.evaluate("LIM.app._auto.check()"); time.sleep(0.2); idle(pg); settle()
+        pg.evaluate("(() => { document.hasFocus = () => true; })()")
+        # A few more unread conversations, for the problems below.
+        pg.evaluate("['2-T2', '2-T3', '2-T5'].forEach(id => { __li.find(id).unread = 1; })"); look()
+
+        # Opening an unread conversation reads it, here and on LinkedIn, and it keeps its place.
+        setq(pg, "is:unread")
+        n = rows(pg)
+        side0 = side_unread()
+        check("read: T1 and T19 start unread, here and on LinkedIn", unread_here("2-T1") and unread_here("2-T19") and pg.evaluate("__li.find('2-T1').unread === 1") and "is-unread" in row_class("2-T1"), [n, row_class("2-T1")])
+        row("2-T1").click(); settle()
+        check("read: opening it asks LinkedIn to mark it read, once, in the website's form", reads() == [["2-T1"]] and pg.evaluate("__li.sendProblems") == [] and pg.evaluate("__li.find('2-T1').unread") == 0, [reads(), pg.evaluate("__li.sendProblems")])
+        check("read: it shows as read here at once", unread_here("2-T1") is False and "is-unread" not in row_class("2-T1") and "is-active" in row_class("2-T1"), row_class("2-T1"))
+        check("read: it stays in the Unread view while it is open", rows(pg) == n, [rows(pg), n])
+        check("read: the Unread count goes down", side_unread() != side0 and side_unread().replace("Unread", "").strip() == str(int(side0.replace("Unread", "").strip()) - 1), [side0, side_unread()])
+        time.sleep(0.6)
+        check("read: kept in storage", stored(pg, "S.conversations[arg].unread === 0 && S.conversations[arg].read === true", urn("2-T1")))
+        pg.screenshot(path=OUT + "/read-on-open.png")
+
+        # Opening another one: the first leaves the Unread view, and the keyboard focus stays on
+        # the row that was opened.
+        row("2-T19").click(); settle()
+        check("read: opening another one reads it too", reads() == [["2-T1"], ["2-T19"]], reads())
+        check("read: the one read before leaves the Unread view", rows(pg) == n - 1 and row("2-T1").count() == 0 and row("2-T19").count() == 1, rows(pg))
+        check("read: the keyboard focus stays on the open row", focus_urn() == urn("2-T19"), focus_urn())
+        pg.keyboard.press("j"); time.sleep(0.1)
+        nxt = focus_urn()
+        pg.keyboard.press("Enter"); settle()
+        check("read: j then Enter opens the next one, which keeps the focus as the rows move", nxt and nxt != urn("2-T19") and pg.evaluate("LIM.app._state.active") == nxt and focus_urn() == nxt and rows(pg) == n - 2, [nxt, focus_urn(), rows(pg)])
+
+        # A conversation that is read already sends nothing.
+        setq(pg, "")
+        before = len(reads())
+        pg.locator("tr.row:not(.is-unread)").nth(3).click(); settle()
+        check("read: opening a read conversation asks LinkedIn nothing", len(reads()) == before, reads())
+
+        # LinkedIn says no: it is unread again, and the problem is shown.
+        target = "2-T2"
+        check("read: T2 and T3 are still unread", unread_here("2-T2") and unread_here("2-T3"), [unread_here("2-T2"), unread_here("2-T3")])
+        pg.evaluate("u => { __li.hook = (e) => e.method === 'POST' && /ids=List/.test(e.path) ? { status: 200, json: { results: {}, errors: { [u]: { status: 403 } } } } : null; }", urn(target))
+        row(target).click(); settle()
+        check("read: refused by LinkedIn, it shows as unread again", unread_here(target) is True and "is-unread" in row_class(target), row_class(target))
+        check("read: and says so", "refused to mark this conversation as read" in banner(pg), banner(pg))
+        pg.evaluate("(() => { __li.hook = (e) => e.method === 'POST' && /ids=List/.test(e.path) ? { status: 500, json: {} } : null; })()")
+        row(target).click(); settle()
+        check("read: a LinkedIn error says the conversation is still unread there", unread_here(target) is True and "is still unread on LinkedIn" in banner(pg) and "(500)" in banner(pg), banner(pg))
+        # Without a LinkedIn tab nothing can be marked: it stays unread.
+        pg.evaluate("(() => { __li.hook = null; __fake.saved = __fake.tabs.splice(0); })()")
+        row(target).click(); settle()
+        check("read: with no LinkedIn tab it stays unread and says why", unread_here(target) is True and "Open LinkedIn in a Firefox tab" in banner(pg), banner(pg))
+        pg.evaluate("__fake.tabs.push(...__fake.saved)")
+        # The answer is lost on the way back: it may have gone through, so it stays read here.
+        pg.evaluate("(() => { __li.hook = (e) => e.method === 'POST' && /ids=List/.test(e.path) ? { throw: true } : null; })()")
+        pg.click(".d-close"); row(target).click(); settle()
+        check("read: an answer that never came leaves it read here, quietly, and the earlier problem goes away", unread_here(target) is False and banner(pg) == "", [unread_here(target), banner(pg)])
+
+        # LinkedIn's lists lag behind: a look or a sync right after leaves it read.
+        pg.evaluate("(() => { __li.hook = (e) => e.method === 'POST' && /ids=List/.test(e.path) ? { status: 200, json: { results: {}, errors: {} } } : null; })()")
+        lag = "2-T3"
+        pg.click(".d-close"); row(lag).click(); settle()
+        look()
+        check("read: a look right after, with LinkedIn still saying unread, leaves it read", unread_here(lag) is False and pg.evaluate("id => __li.find(id).unread", lag) == 1, unread_here(lag))
+        pg.evaluate("LIM.app.sync('new')"); time.sleep(0.3); idle(pg); settle()
+        check("read: so does a sync", unread_here(lag) is False, unread_here(lag))
+        pg.evaluate("(() => { __li.hook = null; })()")
+
+        # The open conversation is read while you look at it.
+        pg.click(".d-close"); setq(pg, 'name:"Grace Kim" -is:group'); pg.locator("tr.row").first.click(); settle()
+        g = pg.evaluate("LIM.app._state.active")
+        gid = g.split(",")[1][:-1]
+        n0 = len(reads())
+        pg.evaluate("id => __li.incoming(id, 'Did you see the draft?')", gid); look()
+        check("read: a message that arrives in the open conversation is read at once", unread_here(gid) is False and reads()[n0:] == [[gid]] and pg.evaluate("id => __li.find(id).unread", gid) == 0, [reads()[n0:], unread_here(gid)])
+        pg.evaluate("(() => { document.hasFocus = () => false; })()")
+        pg.evaluate("id => __li.incoming(id, 'Ping')", gid); look()
+        check("read: not while this window is in the background", unread_here(gid) is True and len(reads()) == n0 + 1, [unread_here(gid), reads()[n0:]])
+        pg.evaluate("(() => { document.hasFocus = () => true; window.dispatchEvent(new Event('focus')); })()"); settle()
+        check("read: coming back to the window reads it", unread_here(gid) is False and reads()[n0:] == [[gid], [gid]], reads()[n0:])
+        # Marked unread on LinkedIn (once LinkedIn's list shows the read): that sticks.
+        pg.evaluate("u => { LIM.app._data.conversations[u].readHere -= 11 * 60000; }", g)
+        pg.evaluate("id => { __li.find(id).unread = 1; }", gid); look()
+        check("read: marked unread on LinkedIn, it stays unread while open", unread_here(gid) is True and len(reads()) == n0 + 2, [unread_here(gid), reads()[n0:]])
+
+        check("no console errors (read on open)", not [e for e in pg.errs if "favicon" not in e], pg.errs[:5])
+        done(pg)
+
     scenarios = [("base", base), ("compose", compose), ("batch", batch), ("sync", syncing), ("problems", problems), ("large", large), ("newmsg", newmsg), ("connections", connections), ("requests", requests), ("inmail", inmail),
-                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists)]
+                 ("keyboard", keyboard), ("archive", archiving), ("download", download), ("msgsearch", msgsearch), ("resend", resend), ("attach", attach), ("macros", macros), ("tagmacros", tagmacros), ("replymacros", replymacros), ("preview", previewing), ("live", live), ("encryption", encryption), ("edit", editing), ("andor", andor), ("longlists", longlists), ("readopen", readopen)]
     for name, fn in scenarios:
         if ONLY and name not in ONLY: continue
         print("== " + name)

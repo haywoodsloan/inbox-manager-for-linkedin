@@ -851,6 +851,36 @@ t("live: a conversation archived here moments ago is left alone until LinkedIn's
   assert.strictEqual(r.changed.length, 1);
 });
 
+t("live: a conversation read here moments ago stays read until LinkedIn's list shows it", () => {
+  const now = 10 * 86400000;
+  const readHere = liveConv("A", now - 5000, { unread: 0, read: true, readHere: now - 60000 });
+  const stored = byUrn([readHere]);
+  const lagging = liveConv("A", now - 5000, { unread: 1, read: false });
+  // A copy that still says unread is kept read; the stored one is left as it is.
+  const kept = LIVE.keepRead(readHere, lagging, now);
+  assert.deepStrictEqual([kept.unread, kept.read, kept.readHere, lagging.unread], [0, true, readHere.readHere, 1]);
+  let r = LIVE.compare(stored, [lagging], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.length, r.complete], [0, true]);
+  // Something else that changed is kept, read.
+  r = LIVE.compare(stored, [liveConv("A", now - 5000, { unread: 1, read: false, categories: ["ARCHIVE"], folder: "archived" })], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.length, r.changed[0].folder, r.changed[0].unread, r.changed[0].read], [1, "archived", 0, true]);
+  // Ten minutes on, LinkedIn's word counts again.
+  assert.strictEqual(LIVE.keepRead(readHere, lagging, now - 60000 + LIVE.LOCAL_GRACE_MS), lagging);
+  assert.strictEqual(LIVE.compare(stored, [lagging], { hasMore: true, me: ME, now: now - 60000 + LIVE.LOCAL_GRACE_MS }).changed.length, 1);
+  // A new message is unread at once.
+  const newer = liveConv("A", now - 100, { unread: 1, read: false });
+  assert.strictEqual(LIVE.keepRead(readHere, newer, now), newer);
+  r = LIVE.compare(stored, [newer], { hasMore: true, me: ME, now });
+  assert.deepStrictEqual([r.changed.length, r.changed[0].unread], [1, 1]);
+  // Nothing to keep: not read here, nothing stored, or LinkedIn says read too.
+  const plain = liveConv("A", now - 5000);
+  assert.strictEqual(LIVE.keepRead(plain, lagging, now), lagging);
+  assert.strictEqual(LIVE.keepRead(undefined, lagging, now), lagging);
+  assert.strictEqual(LIVE.keepRead(readHere, plain, now), plain);
+  assert.strictEqual(LIVE.keepRead(readHere, null, now), null);
+  assert.strictEqual(LIVE.keepRead(Object.assign({}, readHere, { readHere: Date.now() }), lagging).read, true, "now is the default");
+});
+
 t("live: conversations of another account are never kept", () => {
   const now = 10 * 86400000;
   const other = liveConv("X", now - 10, { urn: "urn:li:msg_conversation:(urn:li:fsd_profile:OTHER9,2-X)" });
@@ -899,6 +929,39 @@ t("delete: the request is the one the LinkedIn website sends", async () => {
   for (const u of [CONV.replace("ME000", "OTHER"), "urn:li:msg_conversation:(" + ME + ",2-a)/../x", "", null, ["x"], MINE("")]) assert.strictEqual(await codeOf(c.deleteConversation(u)), "rejected", String(u));
   assert.strictEqual(calls.length, 1);
   assert.strictEqual(await codeOf(L.createClient(async () => ({ status: 204 })).deleteConversation(MINE("2-a"))), "no-me");
+});
+t("read: the request is the one the LinkedIn website sends", async () => {
+  const answer = (urns) => ({ status: 200, text: JSON.stringify({ results: Object.fromEntries(urns.map((u) => [u, { status: 204 }])), errors: {} }) });
+  const { c, calls } = clientWith((req) => answer(Object.keys(JSON.parse(req.body).entities)));
+  assert.strictEqual(await c.markRead([MINE("2-a=="), MINE("2-b/c+d")]), true);
+  const [a] = calls;
+  assert.deepStrictEqual([a.method, a.accept, a.contentType], ["POST", "application/json", "text/plain;charset=UTF-8"]);
+  assert.strictEqual(a.path, CONVS_PATH + "?ids=List(urn%3Ali%3Amsg_conversation%3A%28urn%3Ali%3Afsd_profile%3AME000%2C2-a%3D%3D%29,urn%3Ali%3Amsg_conversation%3A%28urn%3Ali%3Afsd_profile%3AME000%2C2-b%2Fc%2Bd%29)");
+  assert.strictEqual(a.body, JSON.stringify({ entities: { [MINE("2-a==")]: { patch: { $set: { read: true } } }, [MINE("2-b/c+d")]: { patch: { $set: { read: true } } } } }));
+  // only your own conversations, written out in full, up to 25 at a time, each once
+  const bad = [[], [MINE("2-a"), MINE("2-a")], [CONV.replace("ME000", "OTHER")], ["urn:li:msg_conversation:(" + ME + ",2-a b)"], [MINE("2-a") + "x"], [null], "not a list", MINE("2-a"),
+    Array.from({ length: 26 }, (_, i) => MINE("2-n" + i))];
+  for (const urns of bad) assert.strictEqual(await codeOf(c.markRead(urns)), "rejected", JSON.stringify(urns));
+  assert.strictEqual(await codeOf(c.markRead(Array.from({ length: 25 }, (_, i) => MINE("2-n" + i)))), "ok");
+  assert.strictEqual(calls.length, 2, "nothing refused here reached LinkedIn");
+  assert.strictEqual(await codeOf(L.createClient(async () => ({ status: 200 })).markRead([MINE("2-a")])), "no-me");
+});
+t("read: LinkedIn's answers map to the right problem", async () => {
+  const run = (res) => codeOf(clientWith(() => res).c.markRead([MINE("2-a")]));
+  const per = (status) => ({ status: 200, text: JSON.stringify({ results: {}, errors: { [MINE("2-a")]: { status } } }) });
+  const expect = [[{ status: 200, text: "" }, "ok"], [{ status: 204 }, "ok"], [{ status: 200, text: "{}" }, "ok"], [{ status: 200, text: "not json" }, "ok"],
+    [{ status: 200, text: JSON.stringify({ results: {}, errors: { [MINE("2-b")]: { status: 404 } } }) }, "ok"],
+    [per(403), "refused"], [per(404), "not-found"], [per(400), "rejected"], [per(undefined), "rejected"],
+    [{ status: 401 }, "signed-out"], [{ status: 200, redirected: true }, "signed-out"], [{ status: 429 }, "rate-limited"], [{ status: 403 }, "refused"], [{ status: 404 }, "not-found"],
+    [{ status: 400 }, "rejected"], [{ status: 500 }, "http"], [{ status: 0, sent: false, error: "This kind of request is not allowed." }, "network"], [{ status: 0, sent: "unknown" }, "unconfirmed"], [undefined, "unconfirmed"]];
+  for (const [res, code] of expect) assert.strictEqual(await run(res), code, JSON.stringify(res));
+  const nd = new Error("No LinkedIn tab answered."); nd.notDelivered = true;
+  assert.strictEqual(await codeOf(clientWith(() => { throw nd; }).c.markRead([MINE("2-a")])), "no-tab");
+  const msg = async (res, urns) => { try { await clientWith(() => res).c.markRead(urns || [MINE("2-a")]); return ""; } catch (e) { return e.message; } };
+  assert.match(await msg(per(403)), /refused to mark this conversation as read/);
+  assert.match(await msg(per(400)), /did not mark this conversation as read \(error 400\)/);
+  assert.match(await msg(per(undefined)), /did not mark this conversation as read\.$/);
+  assert.match(await msg({ status: 0, sent: "unknown" }, [MINE("2-a"), MINE("2-b")]), /did not confirm that these conversations are read/);
 });
 t("archive and delete: LinkedIn's answers map to the right problem", async () => {
   const both = async (res) => {
@@ -1134,6 +1197,54 @@ t("bridge: archiving and deleting your conversations are let through, in the web
   const y = bridge({ fetch: () => { throw new TypeError("NetworkError when attempting to fetch resource."); } });
   r = await y.api.handleApi({ path: del, method: "DELETE" });
   assert.deepStrictEqual([r.status, r.sent, y.log.fetch.length], [0, "unknown", 1]);
+});
+t("bridge: marking your conversations read is let through, in the website's form", async () => {
+  const x = bridge({ fetch: () => ({ status: 200, text: "{}" }) });
+  const urn = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-YmVl/MjVk+MTE=)";
+  const enc = (u) => encodeURIComponent(u).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  const many = (n) => Array.from({ length: n }, (_, i) => urn.replace("2-", "2-" + i));
+  const body = (urns, patch) => JSON.stringify({ entities: Object.fromEntries(urns.map((u) => [u, patch || { patch: { $set: { read: true } } }])) });
+  const path = (urns) => CONVS_PATH + "?ids=List(" + urns.map(enc).join(",") + ")";
+  let r = await x.api.handleApi({ path: path([urn]), method: "POST", accept: "application/json", contentType: "text/plain;charset=UTF-8", body: body([urn]) });
+  assert.strictEqual(r.status, 200);
+  const [url, init] = x.log.fetch[0];
+  assert.deepStrictEqual([url, init.method, init.credentials, init.headers["csrf-token"], init.headers.accept, init.headers["content-type"], init.body], ["https://www.linkedin.com" + path([urn]), "POST", "include", "ajax:123", "application/json", "text/plain;charset=UTF-8", body([urn])]);
+  r = await x.api.handleApi({ path: path(many(25)), method: "POST", accept: "application/json", body: body(many(25)) });
+  assert.strictEqual(r.status, 200);
+  // anything else is turned away
+  const other = "urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-other)";
+  const refused = [
+    { path: path([urn]), body: body([urn], { patch: { $set: { read: false } } }) },
+    { path: path([urn]), body: body([urn], { patch: { $set: { read: "true" } } }) },
+    { path: path([urn]), body: body([urn], { patch: { $set: { read: true, title: "x" } } }) },
+    { path: path([urn]), body: body([urn], { patch: { $set: { title: "x" } } }) },
+    { path: path([urn]), body: body([urn], { patch: { $set: { read: true } }, x: 1 }) },
+    { path: path([urn]), body: body([urn], { patch: { $unset: ["read"] } }) },
+    { path: path([urn]), body: body([urn], { patch: { $set: { read: true }, $unset: [] } }) },
+    { path: path([urn]), body: JSON.stringify({ entities: { [urn]: { patch: { $set: { read: true } } } }, x: 1 }) },
+    { path: path([urn]), body: JSON.stringify({ entities: {} }) },
+    { path: path([urn]), body: JSON.stringify({ entities: [] }) },
+    { path: path([urn]), body: "not json" },
+    { path: path([urn]) },
+    { path: path([urn]), body: body([other]) },
+    { path: path([urn, other]), body: body([urn]) },
+    { path: path([other, urn]), body: body([urn, other]) },
+    { path: path(many(26)), body: body(many(26)) },
+    { path: path(["urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-a b)"]), body: body(["urn:li:msg_conversation:(urn:li:fsd_profile:ME000,2-a b)"]) },
+    { path: path(["urn:li:fsd_profile:ME000"]), body: body(["urn:li:fsd_profile:ME000"]) },
+    { path: CONVS_PATH + "?ids=List(" + encodeURIComponent(urn) + ")", body: body([urn]) },
+    { path: CONVS_PATH + "?ids=List(" + urn + ")", body: body([urn]) },
+    { path: path([urn]) + "&action=addCategory", body: body([urn]) },
+    { path: CONVS_PATH + "?ids=" + enc(urn), body: body([urn]) },
+    { path: CONVS_PATH + "/" + encodeURIComponent(urn), body: body([urn]) },
+    { path: path([urn]), method: "DELETE" },
+    { path: path([urn]), method: "PUT", body: body([urn]) },
+  ];
+  for (const msg of refused) {
+    r = await x.api.handleApi(Object.assign({ method: "POST" }, msg));
+    assert.deepStrictEqual([r.status, r.sent], [0, false], JSON.stringify(msg));
+  }
+  assert.strictEqual(x.log.fetch.length, 2, "nothing else was requested");
 });
 t("bridge: an edit to one message's text is let through, in the website's form", async () => {
   const x = bridge({ fetch: () => ({ status: 200, text: "" }) });

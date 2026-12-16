@@ -71,6 +71,11 @@
     maybe: [],    // conversations the filter can't decide on until their messages are downloaded
     selected: new Set(),
     active: null,
+    // The open conversation as it was when opening it marked it read ({ urn, unread, read }): the
+    // list keeps showing it where it was until another one is opened.
+    pin: null,
+    seen: null,   // the open conversation's activity you have seen: { urn, at }
+    reading: new Set(), // conversations being marked read on LinkedIn now
     focus: -1,
     anchor: null,
     limit: PAGE,
@@ -211,15 +216,27 @@
     S.parsed = Q.parse(D.prefs.query || "", queryCtx());
     const pred = Q.compile(S.parsed, view);
     const hits = [], maybe = [];
+    // The row with the keyboard focus keeps it when rows above it come or go.
+    const focused = S.focus >= 0 && S.filtered[S.focus] ? S.filtered[S.focus].urn : null;
+    if (S.pin && (S.pin.urn !== S.active || !D.conversations[S.pin.urn])) S.pin = null;
     for (const c of Object.values(D.conversations)) {
-      const r = pred.check(c);
-      if (r) hits.push(c);
-      else if (r === null) maybe.push(c);
+      // The open conversation is filtered and sorted as it was before opening it marked it read,
+      // so it does not leave the Unread view or move while you read it.
+      let probe = c;
+      if (S.pin && S.pin.urn === c.urn) { view(c); probe = Object.assign({}, c, { unread: S.pin.unread, read: S.pin.read }); }
+      const r = pred.check(probe);
+      if (r) hits.push(probe);
+      else if (r === null) maybe.push(probe);
     }
-    S.filtered = sortList(hits);
-    S.maybe = sortList(maybe);
+    const real = (c) => D.conversations[c.urn];
+    S.filtered = sortList(hits).map(real);
+    S.maybe = sortList(maybe).map(real);
     const key = (D.prefs.query || "") + "\n" + (D.prefs.sort || "");
     if (key !== S.listKey) { S.listKey = key; S.limit = PAGE; }
+    if (focused) {
+      const i = S.filtered.findIndex((c) => c.urn === focused);
+      if (i >= 0) S.focus = i;
+    }
     if (S.focus >= S.filtered.length) S.focus = S.filtered.length - 1;
     for (const urn of Array.from(S.selected)) if (!D.conversations[urn]) S.selected.delete(urn);
     if (S.active && !D.conversations[S.active]) S.active = null;
@@ -1380,11 +1397,70 @@
   }
 
   function openConversation(urn) {
-    S.active = urn;
-    refresh({ keepFocus: true });
     const conv = D.conversations[urn];
+    S.active = urn;
+    S.seen = conv ? { urn, at: conv.lastActivityAt } : null;
+    // Opening a conversation reads it, here and on LinkedIn.
+    if (conv && isUnread(conv)) markRead(urn);
+    refresh({ keepFocus: true });
     const thread = D.threads[urn];
     if (conv && (!thread || thread.fetchedAt < conv.lastActivityAt)) loadThread(urn);
+  }
+
+  // ---------- marking conversations read ----------
+
+  // Marks a conversation read here and on LinkedIn, the way opening it on the LinkedIn website
+  // does (nobody is sent a "Seen" receipt). It shows as read at once. If LinkedIn does not mark it,
+  // it shows as unread again and the problem is shown, unless the page did this by itself
+  // (opts.auto). When LinkedIn's answer is lost, it stays read: the next sync or look shows.
+  async function markRead(urn, opts) {
+    const c = D.conversations[urn];
+    if (!c || !isUnread(c) || S.reading.has(urn)) return;
+    const was = { unread: c.unread, read: c.read };
+    const stamp = Date.now();
+    if (S.active === urn && !(S.pin && S.pin.urn === urn)) S.pin = { urn, unread: c.unread, read: c.read };
+    c.unread = 0;
+    c.read = true;
+    c.readHere = stamp; // LinkedIn's lists can lag behind: see LIVE.keepRead
+    S.reading.add(urn);
+    store.save("conversations", 500);
+    // A problem shown earlier with marking this conversation read is over once it goes through.
+    const over = () => { if (S.error && S.error.readUrn === urn) hideError(); };
+    try {
+      await ensureReady();
+      await client.markRead([urn]);
+      over();
+    } catch (e) {
+      if (e.code === "unconfirmed") { over(); return; }
+      const now = D.conversations[urn];
+      // Unless a sync or look has since brought LinkedIn's own copy, which tells the truth.
+      if (now && now.readHere === stamp) {
+        now.unread = was.unread;
+        now.read = was.read;
+        delete now.readHere;
+        store.save("conversations", 500);
+      }
+      if (!(opts && opts.auto)) {
+        const own = ["refused", "not-found", "rejected"].includes(e.code);
+        const err = own ? e : withDone(e, "The conversation with " + convName(urn) + " is still unread on LinkedIn. ");
+        err.readUrn = urn;
+        showError(err);
+      }
+    } finally {
+      S.reading.delete(urn);
+      refresh({ keepFocus: true });
+    }
+  }
+
+  // The open conversation is read while you look at it: a message that arrives in it while this
+  // page is in front is marked read, and one that arrived while it was not is marked read when you
+  // come back. Marking it unread on LinkedIn sticks until something new arrives.
+  function readOpen() {
+    if (!S.active || document.hidden || !document.hasFocus()) return;
+    const c = D.conversations[S.active];
+    if (!c || !isUnread(c) || (S.seen && S.seen.urn === c.urn && c.lastActivityAt <= S.seen.at)) return;
+    S.seen = { urn: c.urn, at: c.lastActivityAt };
+    markRead(c.urn, { auto: true });
   }
 
   async function loadThread(urn, opts) {
@@ -3147,10 +3223,11 @@
           stopBefore,
           shouldStop: () => S.stopRequested,
           onPage: (convs, info) => {
-            for (const c of convs) { D.conversations[c.urn] = c; seen.add(c.urn); invalidate(c.urn); }
+            for (const c of convs) { D.conversations[c.urn] = LIVE.keepRead(D.conversations[c.urn], c); seen.add(c.urn); invalidate(c.urn); }
             S.progress = "Syncing " + label + ": " + info.total + " conversations read";
             store.save("conversations", 5000);
             refresh({ keepFocus: true });
+            readOpen();
           },
         });
         if (res.stopped || S.stopRequested) break;
@@ -3250,7 +3327,7 @@
       if (S.stopRequested) return;
       await sleep(600);
       const page = await client.listConversationsPage(folderId);
-      for (const c of page.conversations) { D.conversations[c.urn] = c; seen.add(c.urn); invalidate(c.urn); }
+      for (const c of page.conversations) { D.conversations[c.urn] = LIVE.keepRead(D.conversations[c.urn], c); seen.add(c.urn); invalidate(c.urn); }
     }
     for (const c of gone) {
       if (seen.has(c.urn)) continue;
@@ -3345,6 +3422,7 @@
         for (const c of changed.values()) { D.conversations[c.urn] = c; invalidate(c.urn); }
         store.save("conversations");
         refresh({ keepFocus: true });
+        readOpen();
       }
       if (more) { autoSync(); return; }
       renderStatus();
@@ -3597,7 +3675,9 @@
     // Write anything still waiting to be saved when the tab closes.
     window.addEventListener("pagehide", () => { store.flush(); });
     // Coming back to the tab looks for new messages right away when a look is due.
-    document.addEventListener("visibilitychange", () => { if (document.hidden) store.flush(); else autoTick(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) store.flush(); else { autoTick(); readOpen(); } });
+    // Coming back to the window reads what arrived in the open conversation meanwhile.
+    window.addEventListener("focus", readOpen);
     window.addEventListener("beforeunload", (ev) => { if (S.batch && S.batch.running) { ev.preventDefault(); ev.returnValue = ""; } });
     // Keeps "5m" and "Synced 5m ago" current.
     setInterval(() => {

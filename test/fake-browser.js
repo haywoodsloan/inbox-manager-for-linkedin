@@ -25,6 +25,7 @@
     groupsStarted: 0,
     changes: [],      // conversations archived, moved back to the inbox or deleted: { action, ids }
     edits: [],        // messages edited: { id (conversation), urn, text }
+    reads: [],        // conversations marked read: their IDs, one list per request
   });
 
   const people = [
@@ -397,6 +398,32 @@
     return reply({ status: 204, body: "" });
   }
 
+  // Marking conversations as read, as the LinkedIn website asks for it: ?ids=List(<each URN,
+  // percent-encoded>) and a patch for each. LinkedIn answers with a result for each conversation.
+  const encUrn = (x) => encodeURIComponent(x).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  function markReadRequest(u, entry) {
+    const bad = (why) => { li.sendProblems.push("read: " + why); return reply({ status: 400, json: { message: why } }); };
+    const hd = entry.headers;
+    if (hd["content-type"] !== "text/plain;charset=UTF-8") li.sendProblems.push("read: content-type " + hd["content-type"]);
+    if (hd.accept !== "application/json") li.sendProblems.push("read: accept " + hd.accept);
+    let b;
+    try { b = JSON.parse(entry.body); } catch (e) { return bad("body is not JSON"); }
+    const urns = Object.keys((b && b.entities) || {});
+    if (Object.keys(b || {}).join(",") !== "entities" || !urns.length) return bad("body " + entry.body);
+    if (u.search !== "?ids=List(" + urns.map(encUrn).join(",") + ")") return bad("query " + u.search);
+    const results = {}, errors = {};
+    for (const urn of urns) {
+      const set = b.entities[urn] && b.entities[urn].patch && b.entities[urn].patch.$set;
+      if (!set || Object.keys(set).join(",") !== "read" || set.read !== true) return bad("patch " + JSON.stringify(b.entities[urn]));
+      const c = li.convs.find((x) => urnOf(x) === urn && x.owner === li.me.urn);
+      if (!c) { errors[urn] = { status: 404 }; continue; }
+      c.unread = 0;
+      results[urn] = { status: 204 };
+    }
+    li.reads.push(urns.filter((x) => results[x]).map((x) => li.convs.find((c) => urnOf(c) === x).id));
+    return reply({ status: 200, json: { results, errors } });
+  }
+
   // Editing the text of a message you sent, as the LinkedIn website asks for it. LinkedIn allows it
   // for 60 minutes after sending, and marks the message as edited.
   const MSGS_PATH = "/voyager/api/voyagerMessagingDashMessengerMessages";
@@ -514,6 +541,7 @@
     if (u.pathname.startsWith("/dms-uploads/") && entry.method === "PUT") return receiveUpload(u, entry);
     if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerConversations" && entry.method === "POST" && ["addCategory", "removeCategory"].includes(u.searchParams.get("action"))) return changeCategory(entry, u.searchParams.get("action"));
     if (u.pathname.startsWith("/voyager/api/voyagerMessagingDashMessengerConversations/") && entry.method === "DELETE") return deleteConversation(u, entry);
+    if (u.pathname === "/voyager/api/voyagerMessagingDashMessengerConversations" && entry.method === "POST" && u.searchParams.has("ids")) return markReadRequest(u, entry);
     return reply({ status: 404, json: {} });
   }
 
