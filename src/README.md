@@ -49,9 +49,9 @@ Message previews come with the sync. A full thread loads when you open a convers
 
 ### What a sync picks up
 
-- **Sync** reads each folder from the newest conversation back to a few hours before the previous sync, and as far back as the oldest conversation still marked unread (up to 60 days). New messages, read state, and recent conversations you archived or deleted on LinkedIn are all brought up to date.
+- **Sync** (and the sync when the page opens) reads new activity only: each folder from the newest conversation back to a few hours before the previous sync. New messages, and the read state of recent conversations and the ones you archived or deleted on LinkedIn, are brought up to date. While it runs, the status bar says how many conversations are new or changed. **More → Sync new activity** does the same.
 - Each sync also reads the connections you made since the previous one, so the **To** box can suggest them. The first sync reads all of them (40 per request, about a second apart).
-- **More → Full resync** reads every conversation, and your whole list of connections, again. Use it now and then to pick up older conversations you archived or deleted on LinkedIn, and to drop people you are no longer connected with.
+- **More → Full resync** reads every conversation, and your whole list of connections, again. Use it now and then to pick up older conversations you read, archived or deleted on LinkedIn (an older conversation you read on LinkedIn stays unread here until then, or until something new arrives in it), and to drop people you are no longer connected with.
 - Tags and notes are never removed by a sync.
 - While a sync runs, the buttons that have to wait for it (**Sync**, **Archive**, **Delete**, and **Sync new activity**, **Full resync** and **Download message text** under **More**) are greyed out. Hover over one to see what it is waiting for. The same goes while a download, archiving, deleting or sending runs. **Stop** in the status bar ends it early.
 

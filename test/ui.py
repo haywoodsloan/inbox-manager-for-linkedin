@@ -499,11 +499,17 @@ def run(pw):
         check("starting point", st("2-R25")[1] == 1 and st("2-T1")[1] == 1 and st("2-T2")[0] == "focused" and has("2-T9"), [st("2-R25"), st("2-T1"), st("2-T2")])
         # what happens on LinkedIn between two syncs
         pg.evaluate("(() => { __li.markRead('2-T1'); __li.markRead('2-R25'); __li.archive('2-T2'); __li.remove('2-R3'); __li.incoming('2-T12', 'Are you free Friday?'); __li.log.length = 0; })()")
+        check("the Sync button says it syncs new activity", "Sync new activity" in pg.get_attribute(".top-actions > .btn-primary", "title"), pg.get_attribute(".top-actions > .btn-primary", "title"))
+        # Every text the status bar shows during the sync.
+        pg.evaluate("(() => { window.__said = []; new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) window.__said.push(n.textContent); }).observe(document.querySelector('.status'), { childList: true }); })()")
         pg.click(".top-actions .btn-primary"); time.sleep(0.3); idle(pg)
-        focused_pages = pg.evaluate("__li.log.filter(e => /category:PRIMARY_INBOX/.test(e.path)).length")
+        progress = [t for t in pg.evaluate("window.__said") if t.startswith("Syncing Focused:")]
+        focused_pages = pg.evaluate("__li.log.filter(e => /category:PRIMARY_INBOX/.test(e.path) && !/nextCursor/.test(e.path)).length")
+        focused_more = pg.evaluate("__li.log.filter(e => /category:PRIMARY_INBOX/.test(e.path) && /nextCursor/.test(e.path)).length")
+        check("Sync shows how many conversations are new or changed, not how many it read", progress and all("new or changed" in t for t in progress), progress)
         check("read on LinkedIn: no longer unread here (recent)", st("2-T1")[1] == 0, st("2-T1"))
-        check("read on LinkedIn: no longer unread here (further back in the list)", st("2-R25")[1] == 0, [st("2-R25"), focused_pages])
-        check("the sync reads back only as far as needed", 2 <= focused_pages <= 3, focused_pages)
+        check("Sync reads only new activity: the newest page of Focused, nothing further back", focused_more == 0 and 1 <= focused_pages <= 2, [focused_pages, focused_more])
+        check("an older conversation read on LinkedIn waits for a full resync", st("2-R25")[1] == 1, st("2-R25"))
         check("archived on LinkedIn: moves to Archived here", st("2-T2")[0] == "archived", st("2-T2"))
         check("deleted on LinkedIn: removed here", not has("2-R3") and rows(pg) == total - 1, rows(pg))
         check("new incoming message: on top, unread, waiting on you", st("2-T12")[1] == 1 and "Are you free Friday?" in pg.inner_text("tr.row >> nth=0") and "Waiting on you" in pg.inner_text("tr.row >> nth=0"), pg.inner_text("tr.row >> nth=0"))
@@ -512,6 +518,7 @@ def run(pw):
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
         pg.evaluate("__li.hook = null")
         check("a message arriving mid-sync is not lost", has("2-T26") and st("2-T26")[2] == "Late reply" and rows(pg) == total - 1, [st("2-T26"), rows(pg)])
+        check("full resync: an older conversation read on LinkedIn is no longer unread here", st("2-R25")[1] == 0, st("2-R25"))
         # full resync removes old conversations deleted on LinkedIn
         pg.evaluate("__li.remove('2-T29')")
         pg.evaluate("void LIM.app.sync('full')"); time.sleep(0.3); idle(pg)
@@ -544,7 +551,7 @@ def run(pw):
         pg.evaluate("void (document.querySelector('.menu').open = false)")
         idle(pg)
         after = pg.evaluate(WAITS)
-        check("after the sync they are on again, with their own tooltips", not any(d for _, d, _ in after) and dict((n, t) for n, _, t in after).get("Archive") == "Archive (e)", after)
+        check("after the sync they are on again, with their own tooltips", not any(d for _, d, _ in after) and dict((n, t) for n, _, t in after).get("Archive") == "Archive (e)" and dict((n, t) for n, _, t in after).get("Sync", "").startswith("Sync new activity"), after)
         # the selection bar's buttons too
         pg.locator("tr.row >> nth=1 >> input[type=checkbox]").click(); time.sleep(0.2)
         pg.click(".top-actions .btn-primary"); time.sleep(0.2)

@@ -34,7 +34,7 @@
   const PAGE = 200;                          // rows drawn at a time
   const SUGGEST_MAX = 16;                    // options in the filter's suggestion list (every filter fits)
   const OVERLAP_MS = 6 * 3600000;            // how far before the last sync a new sync starts
-  const UNREAD_LOOKBACK_MS = 60 * 86400000;  // unread conversations newer than this are re-read on every sync
+  const SYNC_TIP = "Sync new activity: reads conversations that changed since the last sync. For everything, use More → Full resync.";
   const SEND_LOG_MAX = 500;
   // Problems that affect every request: a run of reads stops instead of repeating them.
   const STOPS_READING = ["rate-limited", "signed-out", "no-tab", "api-changed", "network", "account-changed"];
@@ -295,7 +295,7 @@
     els.qbar = h("div", { class: "q-bar" }, h("span", { class: "q-icon" }, icon("search")), els.qfield, els.qclear);
     els.qdiag = h("div", { class: "q-diag", id: "q-diag", "aria-live": "polite" });
     els.suggest = h("ul", { class: "q-suggest", id: "q-suggest", role: "listbox", hidden: true });
-    els.syncBtn = h("button", { class: "btn btn-primary", type: "button" }, icon("sync"), h("span", { text: "Sync" }));
+    els.syncBtn = h("button", { class: "btn btn-primary", type: "button", dataset: { tip: SYNC_TIP } }, icon("sync"), h("span", { text: "Sync" }));
     els.syncMenu = buildSyncMenu();
     els.helpBtn = h("button", { class: "btn btn-quiet", type: "button", title: "Filters and shortcuts (?)" }, "Filter help");
     els.newBtn = h("button", { class: "btn btn-new", type: "button", title: "New message (n)", "aria-label": "New message", onclick: () => openSendDialog(false) }, icon("send"), h("span", { text: "New message" }));
@@ -442,8 +442,8 @@
       h("span", { class: "menu-label", text: label }), h("span", { class: "menu-desc", text: desc }));
     // These start a task, so they are turned off while one runs (see renderStatus).
     els.taskItems = [
-      item("Sync new activity", "Reads conversations that changed since the last sync.", () => sync("new")),
-      item("Full resync", "Reads every conversation in the folders below, and your connections, again. Picks up old conversations you archived or deleted on LinkedIn, and people you are no longer connected with.", () => sync("full")),
+      item("Sync new activity", "Same as Sync: reads conversations that changed since the last sync.", () => sync("new")),
+      item("Full resync", "Reads every conversation in the folders below, and your connections, again. Picks up older conversations you read, archived or deleted on LinkedIn, and people you are no longer connected with.", () => sync("full")),
       item("Download message text", "Fetches each thread so search covers whole conversations. One request every 1.5 seconds.", () => downloadThreads()),
     ];
     panel.append(
@@ -3292,26 +3292,29 @@
       for (const folderId of folders) {
         if (S.stopRequested) break;
         const prev = D.sync.folders[folderId] || {};
-        let stopBefore = 0;
-        if (mode !== "full" && prev.lastSyncAt) {
-          stopBefore = prev.lastSyncAt - OVERLAP_MS;
-          // Read back as far as the oldest conversation still marked unread here, so messages
-          // you have since read on LinkedIn stop showing as unread.
-          const floor = Date.now() - UNREAD_LOOKBACK_MS;
-          for (const c of Object.values(D.conversations)) {
-            if (c.folder === folderId && isUnread(c) && c.lastActivityAt >= floor && c.lastActivityAt < stopBefore) stopBefore = c.lastActivityAt;
-          }
-        }
+        // Sync (the button, and the sync when the page opens) reads new activity only: each folder
+        // from the newest conversation back to a few hours before its last sync. A full resync,
+        // and the first sync of a folder, read all of it. Older conversations you read on LinkedIn
+        // since show as read here after a full resync, or once they get something new.
+        const stopBefore = mode !== "full" && prev.lastSyncAt ? prev.lastSyncAt - OVERLAP_MS : 0;
         const startedAt = Date.now();
         const label = FOLDER_LABEL[folderId];
+        let changed = 0;
         S.progress = "Syncing " + label;
         renderStatus();
         const res = await client.walkFolder(folderId, {
           stopBefore,
           shouldStop: () => S.stopRequested,
           onPage: (convs, info) => {
-            for (const c of convs) { D.conversations[c.urn] = LIVE.keepRead(D.conversations[c.urn], c); seen.add(c.urn); invalidate(c.urn); }
-            S.progress = "Syncing " + label + ": " + info.total + " conversations read";
+            for (const c of convs) {
+              const old = D.conversations[c.urn];
+              const kept = LIVE.keepRead(old, c);
+              if (!old || LIVE.signature(old) !== LIVE.signature(kept)) changed++;
+              D.conversations[c.urn] = kept;
+              seen.add(c.urn);
+              invalidate(c.urn);
+            }
+            S.progress = "Syncing " + label + ": " + (stopBefore ? (changed || "nothing") + " new or changed" : info.total + " conversations read");
             store.save("conversations", 5000);
             refresh({ keepFocus: true });
             readOpen();
@@ -3667,7 +3670,7 @@
     els.status.append(conn, prog, h("span", { class: "st-right", title: tip }, last));
     // What starts a task waits for the one running, and its tooltip says so.
     const wait = waitingFor();
-    for (const b of [els.syncBtn, ...(els.taskItems || [])]) { b.disabled = !!wait; b.title = wait; }
+    for (const b of [els.syncBtn, ...(els.taskItems || [])]) { b.disabled = !!wait; b.title = wait || b.dataset.tip || ""; }
   }
 
   // ---------- refresh ----------
