@@ -1135,6 +1135,7 @@
     if (!conv) {
       if (els.d || !els.detail.firstChild) {
         els.d = null;
+        if (paneWatch) paneWatch.disconnect();
         clear(els.detail).append(h("div", { class: "detail-empty" }, h("p", { text: "Pick a conversation to read the thread, reply, add tags and keep notes." })));
       }
       return;
@@ -1172,10 +1173,28 @@
       h("section", { class: "d-sec d-tags" }, h("h3", { text: "Tags" }), h("div", { class: "chips" }, d.chips, d.tagInput, d.tagList)),
       h("section", { class: "d-sec" }, h("h3", { text: "Notes" }), d.note));
     d.scroll = h("div", { class: "d-scroll" }, h("section", { class: "d-sec d-thread" }, h("h3", { text: "Messages" }), d.thread));
+    // Whether the newest message was in view when the messages last scrolled. The pane can shrink
+    // the messages before the reply box makes room again (a shorter window, the preview opening),
+    // and the box still brings the newest message back into view if it was.
+    d.atEnd = true;
+    d.scroll.addEventListener("scroll", () => { d.atEnd = atEnd(d.scroll); }, { passive: true });
     d.composer = buildComposer(urn);
     els.d = d;
     clear(els.detail).append(d.head, d.actions, d.fixed, d.scroll, d.composer.root);
+    // How tall the reply box may be depends on everything else in the pane, so it is fitted
+    // again whenever any of it changes size: the window, the tags and notes, the preview and
+    // file list under the box, and the box itself.
+    if (paneWatch) {
+      paneWatch.disconnect();
+      for (const el of [els.detail, d.head, d.actions, d.fixed, d.composer.root]) paneWatch.observe(el);
+    }
   }
+  // Called after the sizes have settled, a frame later, so fitting the box never resizes what is
+  // being observed while its sizes are handed out.
+  let paneFrame = 0;
+  const paneWatch = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+    if (!paneFrame) paneFrame = requestAnimationFrame(() => { paneFrame = 0; if (els.d) els.d.composer.mx.fit(); });
+  }) : null;
 
   function updateDetail(conv) {
     const d = els.d;
@@ -1560,8 +1579,23 @@
     const c = {};
     c.input = h("textarea", { class: "composer-input", rows: "3", placeholder: "Write a message", "aria-label": "Message" });
     c.input.value = D.drafts[urn] || "";
+    // The box grows with its text (macroEditor's fit), and its grip sets where it rests (see
+    // replyGrip). It may only take room the messages above can give up: they keep their
+    // min-height, and nothing in the pane, the Send button least of all, is pushed out of view.
+    const scroller = () => (els.d && els.d.urn === urn ? els.d.scroll : null);
+    c.size = {
+      rest: 0,
+      scroller,
+      pinned: () => { const s = scroller(); return !!s && (els.d.atEnd || atEnd(s)); },
+      room: () => {
+        const s = scroller();
+        if (!s) return Infinity;
+        const pane = s.parentElement;
+        return s.offsetHeight - (parseFloat(getComputedStyle(s).minHeight) || 0) - Math.max(0, pane.scrollHeight - pane.clientHeight);
+      },
+    };
     // Macros work here as in the new message dialog, filled in for this conversation.
-    c.mx = macroEditor(c.input, { id: "mx-reply", sample: () => replySample(urn), enabled: () => !(S.sendState[urn] && S.sendState[urn].sending), hideEmpty: true });
+    c.mx = macroEditor(c.input, { id: "mx-reply", sample: () => replySample(urn), enabled: () => !(S.sendState[urn] && S.sendState[urn].sending), hideEmpty: true, grow: c.size });
     c.count = h("span", { class: "composer-count" });
     c.status = h("p", { class: "composer-status", role: "status" });
     c.btn = h("button", { class: "btn btn-primary", type: "button", title: "Send (Ctrl+Enter)" }, icon("send"), h("span", { text: "Send" }));
@@ -1580,7 +1614,7 @@
       busy: () => !!(S.sendState[urn] && S.sendState[urn].sending),
     });
     c.preview = buildPreview("mx-reply-preview");
-    c.mx.field.append(replyGrip(c.input, () => (els.d && els.d.urn === urn ? els.d.scroll : null)));
+    c.mx.field.append(replyGrip(c.input, c.size));
     c.form = h("div", { class: "composer-form" }, c.mx.field, c.mx.diag, c.preview.root, c.picker.list, c.picker.input, h("div", { class: "composer-row" }, c.picker.btn, c.status, c.count, c.btn));
     c.picker.dropZone(c.form, c.input);
     c.root = h("footer", { class: "composer" }, c.blocked, c.form);
@@ -1598,12 +1632,16 @@
     return c;
   }
 
-  // The reply box sits at the foot of the conversation, so it can only grow upward. It is sized
-  // from a grip at its top right corner: drag up for a taller box, down for a shorter one, within
-  // the box's min-height and max-height. If the newest message was in view, it stays in view just
-  // above the box. Like the browser's own grip, which app.css turns off for this box, it is for
-  // the mouse (or a finger) only.
-  function replyGrip(input, scroller) {
+  const atEnd = (s) => s.scrollTop + s.clientHeight >= s.scrollHeight - 4;
+
+  // The reply box sits at the foot of the conversation, so it can only grow upward. It grows with
+  // its text by itself (macroEditor's fit), and can also be sized from a grip at its top right
+  // corner: drag up for a taller box, down for a shorter one, within the box's min-height and its
+  // max-height or the room there is (size.room). Where the grip leaves it is where it rests: the
+  // text can still grow it from there, and it shrinks back to there. If the newest message was in
+  // view, it stays in view just above the box. Like the browser's own grip, which app.css turns
+  // off for this box, it is for the mouse (or a finger) only.
+  function replyGrip(input, size) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 9 9");
     for (const [x1, y1, x2, y2] of [[1, 1, 8, 8], [5, 1, 8, 4]]) {
@@ -1617,12 +1655,13 @@
       ev.preventDefault(); // no text selection, and the cursor stays where it was
       const cs = getComputedStyle(input);
       const min = parseFloat(cs.minHeight) || 0;
-      const max = parseFloat(cs.maxHeight) || Infinity; // "none" is no limit
       const y0 = ev.clientY, h0 = input.offsetHeight;
-      const s = scroller();
-      const pinned = !!s && s.scrollTop + s.clientHeight >= s.scrollHeight - 4;
+      const max = Math.max(min, Math.min(parseFloat(cs.maxHeight) || Infinity, h0 + size.room())); // "none" is no limit
+      const s = size.scroller();
+      const pinned = size.pinned();
       const move = (e) => {
-        input.style.height = Math.round(Math.min(max, Math.max(min, h0 + y0 - e.clientY))) + "px";
+        size.rest = size.want = Math.round(Math.min(max, Math.max(min, h0 + y0 - e.clientY)));
+        input.style.height = size.rest + "px";
         if (pinned) s.scrollTop = s.scrollHeight;
       };
       const end = () => {
@@ -2366,6 +2405,7 @@
         ed.drawn = key;
       }
       ed.sync();
+      ed.fit();
       ed.renderDiag(parsed, ctx, smp);
     };
     ed.refresh = () => ed.render(false);
@@ -2388,6 +2428,42 @@
       ed.hl.style.paddingRight = px(cs.paddingRight) + bar + "px";
       ed.hl.style.lineHeight = cs.lineHeight;
       ed.hl.scrollTop = input.scrollTop;
+    };
+
+    // A box that grows with its text (the reply box). o.grow keeps what it needs: rest, the
+    // height it rests at (its rows, or where its grip last left it); room(), how much taller it
+    // can get before something else in its pane is squeezed or pushed out of view; scroller()
+    // and pinned(), the messages above it and whether the newest one is in view.
+    // The box wants to be as tall as its text, and no shorter than where it rests. That is worked
+    // out again only when the text or the box's width changes, so the grip can still make it
+    // shorter than its text until the next keystroke. Whatever it wants, it is kept between its
+    // min-height and the lower of its max-height and the room there is, past which the text
+    // scrolls. The copy underneath lays the text out as the box does, so with its bottom let go,
+    // its height is the height the text needs. If the newest message was in view, it stays so.
+    ed.fit = () => {
+      const g = o.grow;
+      if (!g || input.offsetParent === null) return;
+      const cs = getComputedStyle(input);
+      const px = (v) => parseFloat(v) || 0;
+      const cur = input.offsetHeight;
+      if (!input.style.height) g.rest = g.rest || cur;
+      const width = input.offsetWidth;
+      if (input.value !== g.text || width !== g.width) {
+        g.text = input.value;
+        g.width = width;
+        ed.hl.style.bottom = "auto";
+        const need = ed.hl.clientHeight + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
+        ed.hl.style.bottom = "";
+        g.want = Math.max(g.rest, need);
+      }
+      const min = px(cs.minHeight);
+      const max = Math.max(min, Math.min(parseFloat(cs.maxHeight) || Infinity, cur + g.room()));
+      const want = Math.ceil(Math.max(min, Math.min(max, g.want)));
+      if (want === cur) return;
+      const s = g.scroller();
+      const pinned = g.pinned();
+      input.style.height = want + "px";
+      if (pinned) s.scrollTop = s.scrollHeight;
     };
 
     // The line under the box.

@@ -136,7 +136,7 @@ Each sync brings only the latest message of each conversation. The rest of a con
 
 ### Reply to one conversation
 
-Open a conversation, write in the box under the thread, and select **Send** or press `Ctrl+Enter`. What you have typed is kept as a draft for that conversation until you send it. To make the box taller, drag the grip in its top right corner upward (and down to make it shorter again).
+Open a conversation, write in the box under the thread, and select **Send** or press `Ctrl+Enter`. What you have typed is kept as a draft for that conversation until you send it. The box grows upward as your message needs more lines, and shrinks again as you take them out. It stops growing at 40% of the window, or sooner so that the **Send** button and a strip of the messages above stay in view; past that, the text scrolls inside the box. You can also drag the grip in its top right corner: up for a taller box, down for a shorter one. Where you leave it is the smallest the box gets until you open another conversation.
 
 ### Edit a message you sent
 
