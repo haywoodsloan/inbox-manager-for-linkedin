@@ -402,7 +402,7 @@ t("batch: which conversations can be messaged", () => {
     assert.ok(e.reason.length > 5);
   }
   // MAX_BATCH is temporarily 500 for tests by hand (since 2026-12-14); it goes back to 10 after.
-  assert.ok(SEND.MAX_BATCH <= 500 && SEND.GAP_MS >= 10000);
+  assert.ok(SEND.MAX_BATCH <= 500 && SEND.GAP_MS >= 5000);
 });
 
 // ---------------------------------------------------------------- background tasks: taking turns

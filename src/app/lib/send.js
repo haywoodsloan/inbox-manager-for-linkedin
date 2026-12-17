@@ -6,7 +6,7 @@
   // Conversations per batch. Temporarily 500 so Sloan can test large batches by hand
   // (raised to 100 on 2026-12-14, to 500 on 2026-12-16); it goes back to 10 once that's done.
   const MAX_BATCH = 500;
-  const GAP_MS = 10000;   // pause between two sends
+  const GAP_MS = 5000;    // pause between two sends (10 s until 0.23.1)
 
   // Problems that affect every send. The batch stops instead of repeating the same failure.
   // file-refused: LinkedIn did not take the attached file, so it would refuse it for everyone.
