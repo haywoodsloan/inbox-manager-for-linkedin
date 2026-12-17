@@ -349,24 +349,24 @@ t("batch: sends in order, once each, with a pause between", async () => {
   const items = batch(4);
   const calls = [];
   let slept = 0;
-  const r = await SEND.runBatch(items, "hi", { gapMs: 1000, sleep: async (ms) => { slept += ms; }, send: async (it, text, o) => { calls.push([it.urn, text, o.originToken, o.dedupe]); return { at: 5 }; } });
+  const r = await SEND.runBatch(items, "hi", { gapMs: 1000, wobbleMs: 0, sleep: async (ms) => { slept += ms; }, send: async (it, text, o) => { calls.push([it.urn, text, o.originToken, o.dedupe]); return { at: 5 }; } });
   assert.deepStrictEqual(calls, [["c0", "hi", "tok0", false], ["c1", "hi", "tok1", false], ["c2", "hi", "tok2", false], ["c3", "hi", "tok3", false]]);
   assert.strictEqual(slept, 3000, "pause after every send except the last");
   assert.deepStrictEqual([r.sent, r.failed, r.unknown, r.notSent, r.halted], [4, 0, 0, 0, ""]);
   // running it again sends nothing
-  await SEND.runBatch(items, "hi", { gapMs: 0, send: async () => { throw new Error("must not be called"); } });
+  await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async () => { throw new Error("must not be called"); } });
 });
 t("batch: a refusal for one conversation does not stop the rest", async () => {
   const items = batch(3);
   let n = 0;
-  const r = await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => { n++; if (it.urn === "c1") throw err("refused"); return { at: 1 }; } });
+  const r = await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it) => { n++; if (it.urn === "c1") throw err("refused"); return { at: 1 }; } });
   assert.deepStrictEqual([items.map((i) => i.state), n, r.halted], [["sent", "failed", "sent"], 3, ""]);
 });
 t("batch: account-wide problems stop the batch", async () => {
   for (const code of SEND.STOPS_BATCH) {
     const items = batch(4);
     let n = 0;
-    const r = await SEND.runBatch(items, "hi", { gapMs: 0, send: async () => { n++; if (n === 2) throw err(code); return { at: 1 }; } });
+    const r = await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async () => { n++; if (n === 2) throw err(code); return { at: 1 }; } });
     assert.strictEqual(n, 2, code);
     assert.deepStrictEqual(items.map((i) => i.state), ["sent", code === "unconfirmed" ? "unknown" : "failed", "not-sent", "not-sent"], code);
     assert.strictEqual(r.halted, code);
@@ -375,7 +375,7 @@ t("batch: account-wide problems stop the batch", async () => {
 t("batch: Stop takes effect during the pause", async () => {
   const items = batch(5);
   let n = 0, stop = false, slept = 0;
-  const r = await SEND.runBatch(items, "hi", { gapMs: 10000, shouldStop: () => stop, sleep: async (ms) => { slept += ms; if (slept >= 500) stop = true; }, send: async () => { n++; return { at: 1 }; } });
+  const r = await SEND.runBatch(items, "hi", { gapMs: 10000, wobbleMs: 0, shouldStop: () => stop, sleep: async (ms) => { slept += ms; if (slept >= 500) stop = true; }, send: async () => { n++; return { at: 1 }; } });
   assert.strictEqual(n, 1);
   assert.ok(slept <= 750, "stopped waiting after " + slept + "ms");
   assert.deepStrictEqual([items.map((i) => i.state), r.stopped], [["sent", "not-sent", "not-sent", "not-sent", "not-sent"], true]);
@@ -383,12 +383,12 @@ t("batch: Stop takes effect during the pause", async () => {
 t("batch: sending the rest reuses each message's ID and never touches sent or unconfirmed ones", async () => {
   const items = batch(5);
   let n = 0;
-  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => { n++; if (it.urn === "c1") throw err("refused"); if (it.urn === "c2") throw err("unconfirmed"); return { at: 1 }; } });
+  await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it) => { n++; if (it.urn === "c1") throw err("refused"); if (it.urn === "c2") throw err("unconfirmed"); return { at: 1 }; } });
   assert.deepStrictEqual(items.map((i) => i.state), ["sent", "failed", "unknown", "not-sent", "not-sent"]);
   assert.strictEqual(SEND.requeue(items), 3);
   assert.deepStrictEqual(items.map((i) => i.state), ["sent", "waiting", "unknown", "waiting", "waiting"]);
   const calls = [];
-  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it, text, o) => { calls.push([it.urn, o.originToken, o.dedupe]); return { at: 2 }; } });
+  await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it, text, o) => { calls.push([it.urn, o.originToken, o.dedupe]); return { at: 2 }; } });
   assert.deepStrictEqual(calls, [["c1", "tok1", true], ["c3", "tok3", false], ["c4", "tok4", false]]);
   assert.deepStrictEqual(items.map((i) => i.state), ["sent", "sent", "unknown", "sent", "sent"]);
 });
@@ -403,6 +403,50 @@ t("batch: which conversations can be messaged", () => {
   }
   // MAX_BATCH is temporarily 500 for tests by hand (since 2026-12-14); it goes back to 10 after.
   assert.ok(SEND.MAX_BATCH <= 500 && SEND.GAP_MS >= 5000);
+  // Sloan's pace (2026-12-17): 5 to 8 seconds between messages, picked at random each time.
+  assert.deepStrictEqual([SEND.GAP_MS, SEND.WOBBLE_MS], [5000, 3000]);
+});
+t("pause: a random 5 to 8 seconds, picked afresh for every message", async () => {
+  assert.strictEqual(SEND.pickGap(null, 0), 5000);
+  assert.strictEqual(SEND.pickGap(null, 0.5), 6500);
+  assert.strictEqual(SEND.pickGap(null, 0.999999), 8000);
+  assert.strictEqual(SEND.pickGap({ gapMs: 100, wobbleMs: 50 }, 0.2), 110);
+  assert.strictEqual(SEND.pickGap({ gapMs: 100, wobbleMs: 50, random: () => 1.5 }), 150, "kept in range");
+  assert.strictEqual(SEND.pickGap({ gapMs: 100, wobbleMs: 50, random: () => -1 }), 100, "kept in range");
+  const many = Array.from({ length: 2000 }, () => SEND.pickGap());
+  assert.ok(many.every((g) => g >= 5000 && g <= 8000), "always between 5 and 8 seconds");
+  assert.ok(Math.min(...many) < 5300 && Math.max(...many) > 7700, "spread over the whole range");
+  assert.ok(new Set(many).size > 500, "not the same pause each time");
+  assert.strictEqual(SEND.gapText(), "5 to 8 seconds");
+  assert.strictEqual(SEND.averageGap(), 6500);
+  const saved = [SEND.GAP_MS, SEND.WOBBLE_MS];
+  try {
+    SEND.WOBBLE_MS = 0;
+    assert.strictEqual(SEND.gapText(), "5 seconds");
+    SEND.GAP_MS = 1000;
+    assert.strictEqual(SEND.gapText(), "1 second");
+  } finally {
+    [SEND.GAP_MS, SEND.WOBBLE_MS] = saved;
+  }
+  // a batch on its own: each pause gets its own random part
+  const rolls = [0, 0.5, 1];
+  const pauses = [];
+  await SEND.runBatch(batch(4), "hi", { gapMs: 1000, wobbleMs: 600, random: () => rolls.shift(), sleep: async (ms) => { pauses[pauses.length - 1] += ms; }, send: async () => { pauses.push(0); return { at: 1 }; } });
+  assert.deepStrictEqual(pauses, [1000, 1300, 1600, 0], "a pause after every send except the last");
+});
+t("pacer: the gap after each message gets its own random part", async () => {
+  const rolls = [0, 1, 0.5];
+  let clock = 0;
+  const pacer = SEND.createPacer({ gapMs: 100, wobbleMs: 60, random: () => rolls.shift(), now: () => clock, sleep: async (ms) => { clock += ms; }, step: 1 });
+  const at = [];
+  await SEND.runBatch(named("w", 4), "x", { pacer, send: async () => { at.push(clock); return { at: 1 }; } });
+  assert.deepStrictEqual(at, [0, 100, 260, 390]);
+  // without a random part, the gap is flat
+  clock = 0;
+  const flat = SEND.createPacer({ gapMs: 100, wobbleMs: 0, now: () => clock, sleep: async (ms) => { clock += ms; }, step: 1 });
+  const at2 = [];
+  await SEND.runBatch(named("f", 3), "x", { pacer: flat, send: async () => { at2.push(clock); return { at: 1 }; } });
+  assert.deepStrictEqual(at2, [0, 100, 200]);
 });
 
 // ---------------------------------------------------------------- background tasks: taking turns
@@ -411,7 +455,7 @@ function named(prefix, n) {
   return SEND.createItems(Array.from({ length: n }, (_, i) => ({ urn: prefix + i, name: prefix.toUpperCase() + i })), () => prefix + "tok" + k++);
 }
 t("pacer: two batches take turns, one message per gap in all, the first at once", async () => {
-  const pacer = SEND.createPacer({ gapMs: 60, step: 5 });
+  const pacer = SEND.createPacer({ gapMs: 60, wobbleMs: 0, step: 5 });
   const a = named("a", 3), b = named("b", 3);
   const log = [];
   const send = async (it) => { log.push([it.urn, Date.now()]); return { at: 1 }; };
@@ -423,7 +467,7 @@ t("pacer: two batches take turns, one message per gap in all, the first at once"
   assert.deepStrictEqual([ra.sent, rb.sent, pacer.held, pacer.waiting], [3, 3, false, 0]);
 });
 t("pacer: a batch that starts later waits for the gap after the last message", async () => {
-  const pacer = SEND.createPacer({ gapMs: 80, step: 5 });
+  const pacer = SEND.createPacer({ gapMs: 80, wobbleMs: 0, step: 5 });
   const log = [];
   const send = async (it) => { log.push([it.urn, Date.now()]); return { at: 1 }; };
   await SEND.runBatch(named("a", 1), "x", { pacer, send });
@@ -431,7 +475,7 @@ t("pacer: a batch that starts later waits for the gap after the last message", a
   assert.ok(log[1][1] - log[0][1] >= 75, (log[1][1] - log[0][1]) + "ms");
 });
 t("pacer: a batch stopped while it waits leaves the line, and the other keeps its pace", async () => {
-  const pacer = SEND.createPacer({ gapMs: 50, step: 5 });
+  const pacer = SEND.createPacer({ gapMs: 50, wobbleMs: 0, step: 5 });
   const a = named("a", 3), b = named("b", 3);
   let stopB = false;
   const log = [];
@@ -441,7 +485,7 @@ t("pacer: a batch stopped while it waits leaves the line, and the other keeps it
   assert.deepStrictEqual([ra.sent, rb.notSent, rb.stopped, b.map((i) => i.state)], [3, 3, true, ["not-sent", "not-sent", "not-sent"]]);
   assert.deepStrictEqual([pacer.held, pacer.waiting], [false, 0]);
   // turn() itself: false once shouldStop is true, and the line is left
-  const p2 = SEND.createPacer({ gapMs: 1000, step: 5 });
+  const p2 = SEND.createPacer({ gapMs: 1000, wobbleMs: 0, step: 5 });
   assert.strictEqual(await p2.turn(), true);
   let stop = false;
   setTimeout(() => { stop = true; }, 30);
@@ -450,7 +494,7 @@ t("pacer: a batch stopped while it waits leaves the line, and the other keeps it
   p2.done();
 });
 t("pacer: a batch halted by a problem frees the line for the others", async () => {
-  const pacer = SEND.createPacer({ gapMs: 30, step: 5 });
+  const pacer = SEND.createPacer({ gapMs: 30, wobbleMs: 0, step: 5 });
   const a = named("a", 3), b = named("b", 3);
   const log = [];
   const send = async (it) => { log.push(it.urn); if (it.urn === "a0") throw err("rate-limited"); return { at: 1 }; };
@@ -459,7 +503,7 @@ t("pacer: a batch halted by a problem frees the line for the others", async () =
   assert.deepStrictEqual([log, rb.sent], [["a0", "b0", "b1", "b2"], 3]);
 });
 t("batch: skip() fails an entry without sending it, and takes no time off the pace", async () => {
-  const pacer = SEND.createPacer({ gapMs: 100, step: 5 });
+  const pacer = SEND.createPacer({ gapMs: 100, wobbleMs: 0, step: 5 });
   const items = named("c", 3);
   const at = [];
   const t0 = Date.now();
@@ -498,7 +542,7 @@ t("tasks: time left counts the turns the other running batches take", () => {
   assert.strictEqual(SEND.timeLeft([3, 10], 1, 1000), 13000);
   assert.strictEqual(SEND.timeLeft([0, 10], 0, 1000), 0);
   assert.strictEqual(SEND.timeLeft([2, 2, 2], 2, 1000), 6000);
-  assert.strictEqual(SEND.timeLeft([4], 0), 4 * SEND.GAP_MS, "GAP_MS by default");
+  assert.strictEqual(SEND.timeLeft([4], 0), 4 * 6500, "the average pause by default");
 });
 t("background page: an update waits while the Inbox Manager is sending", () => {
   const listeners = { connect: [], update: [] };
@@ -754,7 +798,7 @@ t("batch: entries for new conversations keep the person's ID", async () => {
   const items = SEND.createItems([{ urn: "c0", name: "Ana" }, { urn: null, recipientUrn: "urn:li:fsd_profile:D", name: "Dana", person: { name: "Dana" } }], () => "tok" + k++);
   assert.deepStrictEqual(items.map((i) => [i.urn, i.recipientUrn, i.isNew]), [["c0", null, false], [null, "urn:li:fsd_profile:D", true]]);
   const seen = [];
-  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => { seen.push(it.isNew ? it.recipientUrn : it.urn); return { at: 1 }; } });
+  await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it) => { seen.push(it.isNew ? it.recipientUrn : it.urn); return { at: 1 }; } });
   assert.deepStrictEqual(seen, ["c0", "urn:li:fsd_profile:D"]);
 });
 
@@ -820,7 +864,7 @@ t("requests: message requests go in a batch with anyone else, each sent on its o
   // two requests, a conversation and a connection: one send each, in order, each with its own context and ID
   const items = make([rosa, ana, tess, dana]);
   const seen = [];
-  const res = await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it, text, o) => { seen.push([it.urn || it.recipientUrn, it.requestContextUrn, o.originToken, o.dedupe]); return { at: 1 }; } });
+  const res = await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it, text, o) => { seen.push([it.urn || it.recipientUrn, it.requestContextUrn, o.originToken, o.dedupe]); return { at: 1 }; } });
   assert.deepStrictEqual(seen, [
     ["urn:li:fsd_profile:R", "urn:li:fsd_company:1035", items[0].originToken, false],
     ["c0", null, items[1].originToken, false],
@@ -831,7 +875,7 @@ t("requests: message requests go in a batch with anyone else, each sent on its o
   assert.deepStrictEqual([res.sent, res.halted, items.map((i) => i.state)], [4, "", ["sent", "sent", "sent", "sent"]]);
   // LinkedIn turning down one request does not stop the others
   const again = make([rosa, tess, ana]);
-  const res2 = await SEND.runBatch(again, "hi", { gapMs: 0, send: async (it) => {
+  const res2 = await SEND.runBatch(again, "hi", { gapMs: 0, wobbleMs: 0, send: async (it) => {
     if (it.recipientUrn === "urn:li:fsd_profile:R") { const e = new Error("LinkedIn refused this message."); e.code = "refused"; throw e; }
     return { at: 1 };
   } });
@@ -925,7 +969,7 @@ t("inmail: InMail goes in a batch with anyone else; only paid InMail counts agai
   assert.strictEqual(SEND.creditsNeeded(items), 1);
   assert.strictEqual(SEND.creditsNeeded(make([vic, vic, xav])), 2);
   const seen = [];
-  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => {
+  await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it) => {
     seen.push([it.recipientUrn || it.urn, it.isInmail]);
     if (it.recipientUrn === "urn:li:fsd_profile:V") { const e = new Error("LinkedIn refused this InMail."); e.code = "refused"; throw e; }
     return { at: 1 };
@@ -1912,14 +1956,15 @@ t("query: today, yesterday and what the bar says about dates", () => {
 t("batch: odd answers from the send function are still recorded", async () => {
   const items = batch(3);
   const before = Date.now();
-  await SEND.runBatch(items, "hi", { gapMs: 0, send: async (it) => { if (it.urn === "c1") throw "plain string"; if (it.urn === "c2") throw null; return undefined; } });
+  await SEND.runBatch(items, "hi", { gapMs: 0, wobbleMs: 0, send: async (it) => { if (it.urn === "c1") throw "plain string"; if (it.urn === "c2") throw null; return undefined; } });
   assert.deepStrictEqual(items.map((i) => [i.state, i.code]), [["sent", ""], ["failed", "error"], ["failed", "error"]]);
   assert.ok(items[0].at >= before, "sent without a time from LinkedIn: now");
   assert.deepStrictEqual([items[1].error, items[2].error], ["plain string", "null"]);
   // with no pause given, the default pause is used
   const waits = [];
   await SEND.runBatch(batch(2), "hi", { sleep: async (ms) => { waits.push(ms); }, send: async () => ({ at: 1 }) });
-  assert.strictEqual(waits.reduce((a, b) => a + b, 0), SEND.GAP_MS);
+  const total = waits.reduce((a, b) => a + b, 0);
+  assert.ok(total >= SEND.GAP_MS && total <= SEND.GAP_MS + SEND.WOBBLE_MS, total + "ms");
 });
 t("send: message IDs are made the same way where crypto.randomUUID is missing", () => {
   const box = { window: {}, crypto: { getRandomValues: (b) => { for (let i = 0; i < b.length; i++) b[i] = (i * 37 + 11) & 255; return b; } }, Uint8Array, Array, String, Number, JSON, Object, Math, Date, URL, encodeURIComponent, decodeURIComponent };

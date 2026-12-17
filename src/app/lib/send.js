@@ -6,7 +6,10 @@
   // Conversations per batch. Temporarily 500 so Sloan can test large batches by hand
   // (raised to 100 on 2026-12-14, to 500 on 2026-12-16); it goes back to 10 once that's done.
   const MAX_BATCH = 500;
-  const GAP_MS = 5000;    // pause between two sends (10 s until 0.23.1)
+  // Pause between two sends: GAP_MS plus a random part of WOBBLE_MS, picked afresh for every
+  // message, so messages leave 5 to 8 seconds apart (10 s flat until 0.23.0, 5 s flat in 0.23.1).
+  const GAP_MS = 5000;
+  const WOBBLE_MS = 3000;
 
   // Problems that affect every send. The batch stops instead of repeating the same failure.
   // file-refused: LinkedIn did not take the attached file, so it would refuse it for everyone.
@@ -100,15 +103,36 @@
     return n;
   }
 
-  // opts: { send(item, text, { originToken, dedupe }), gapMs, sleep(ms), onUpdate(items), shouldStop(),
-  // pacer, skip(item) }.
+  // One pause between two sends, in ms: gapMs plus a random part of wobbleMs. Both are read when
+  // the pause is picked, so a change to GAP_MS or WOBBLE_MS applies to the next pause.
+  function pickGap(o, r) {
+    const opts = o || {};
+    const gap = opts.gapMs == null ? api.GAP_MS : opts.gapMs;
+    const wobble = opts.wobbleMs == null ? api.WOBBLE_MS : opts.wobbleMs;
+    const rand = r == null ? (opts.random || Math.random)() : r;
+    return gap + Math.round(Math.min(Math.max(rand, 0), 1) * wobble);
+  }
+
+  // The pause between sends in words: "5 to 8 seconds", or "5 seconds" when it does not vary.
+  function gapText() {
+    const lo = Math.round(api.GAP_MS / 1000), hi = Math.round((api.GAP_MS + api.WOBBLE_MS) / 1000);
+    return hi > lo ? lo + " to " + hi + " seconds" : lo + (lo === 1 ? " second" : " seconds");
+  }
+
+  // The average pause, for estimates of how long sending will take.
+  function averageGap() {
+    return api.GAP_MS + api.WOBBLE_MS / 2;
+  }
+
+  // opts: { send(item, text, { originToken, dedupe }), gapMs, wobbleMs, random(), sleep(ms),
+  // onUpdate(items), shouldStop(), pacer, skip(item) }.
   // pacer (see createPacer): every batch that shares it takes turns, so messages leave one gap apart
-  // however many batches are running. Without one, the batch pauses gapMs between its own sends.
+  // however many batches are running. Without one, the batch pauses between its own sends: gapMs
+  // plus a random part of wobbleMs (GAP_MS and WOBBLE_MS by default), picked for each pause.
   // skip(item): checked right before an entry is sent; returning an error marks the entry failed
   // without sending it (its conversation was deleted meanwhile, say). It takes no time off the pace.
   async function runBatch(items, text, opts) {
     const o = opts || {};
-    const gap = o.gapMs == null ? api.GAP_MS : o.gapMs;
     const sleep = o.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     const stopNow = () => !!(o.shouldStop && o.shouldStop());
     const notify = () => { if (o.onUpdate) o.onUpdate(items); };
@@ -151,6 +175,7 @@
       }
       notify();
       if (!pacer && k < queue.length - 1 && !halted) {
+        const gap = pickGap(o);
         // Wait in short steps so Stop takes effect quickly.
         for (let waited = 0; waited < gap && !stopNow(); waited += 250) await sleep(Math.min(250, gap - waited));
       }
@@ -162,18 +187,20 @@
   // One line for every batch that is sending: a batch waits for its turn, sends one message, and
   // gives the turn back. The next turn starts a gap after the last message went out, so several
   // batches together still send one message per gap. First come, first served, so running batches
-  // take turns one message each. o: { gapMs, sleep(ms), now(), step }; the gap is read each time
-  // it is needed, so a change to GAP_MS applies at once. step: how often a waiting caller looks
+  // take turns one message each. o: { gapMs, wobbleMs, random(), sleep(ms), now(), step }. Each
+  // gap is gapMs plus a random part of wobbleMs (GAP_MS and WOBBLE_MS by default); the random part
+  // is picked when a message goes out, and gapMs and wobbleMs are read each time they are needed,
+  // so a change to GAP_MS or WOBBLE_MS applies at once. step: how often a waiting caller looks
   // again (250 ms).
   function createPacer(o) {
     const opts = o || {};
     const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     const now = opts.now || (() => Date.now());
     const step = opts.step || 250;
-    const gapOf = () => (opts.gapMs == null ? api.GAP_MS : opts.gapMs);
     const line = [];
     let held = false;
     let last = -Infinity; // when the last message went out
+    let rand = 0;         // the random part of the gap after it
     let seq = 0;
     // Resolves true once it is this caller's turn, or false (and leaves the line) when
     // shouldStop() turns true first. Looks at shouldStop at least every `step`.
@@ -185,7 +212,7 @@
         for (;;) {
           if (stop()) return false;
           if (!held && line[0] === me) {
-            const wait = last + gapOf() - now();
+            const wait = last + pickGap(opts, rand) - now();
             if (wait <= 0) { held = true; return true; }
             await sleep(Math.min(step, wait));
           } else {
@@ -200,7 +227,7 @@
     // Gives the turn back. went: false when nothing was sent, so the next turn need not wait.
     function done(went) {
       held = false;
-      if (went !== false) last = now();
+      if (went !== false) { last = now(); rand = (opts.random || Math.random)(); }
     }
     return { turn, done, get waiting() { return line.length; }, get held() { return held; } };
   }
@@ -221,9 +248,9 @@
 
   // Milliseconds until batch `index` is done, when the running batches have `left[i]` messages
   // still to send each and take turns: every other batch sends as many as this one has left (or
-  // all of its own, if fewer) in between.
+  // all of its own, if fewer) in between. gapMs: the time per message, the average pause by default.
   function timeLeft(left, index, gapMs) {
-    const gap = gapMs == null ? api.GAP_MS : gapMs;
+    const gap = gapMs == null ? averageGap() : gapMs;
     const mine = left[index] || 0;
     if (!mine) return 0;
     let turns = mine;
@@ -248,6 +275,6 @@
   // same wall would only repeat it.
   const STOPS_ALL = ["rate-limited", "signed-out", "no-tab", "network", "account-changed", "no-me"];
 
-  const api = { MAX_BATCH, GAP_MS, STOPS_BATCH, STOPS_ALL, HALT_REASON, eligibility, createItems, groupMember, creditsNeeded, summarize, requeue, runBatch, createPacer, taskStatus, timeLeft };
+  const api = { MAX_BATCH, GAP_MS, WOBBLE_MS, pickGap, gapText, averageGap, STOPS_BATCH, STOPS_ALL, HALT_REASON, eligibility, createItems, groupMember, creditsNeeded, summarize, requeue, runBatch, createPacer, taskStatus, timeLeft };
   LIM.send = api;
 })(window.LIM = window.LIM || {});

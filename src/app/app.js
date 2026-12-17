@@ -124,7 +124,7 @@
 
   const els = {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  // Every batch takes turns through this, so messages leave one GAP_MS apart however many run.
+  // Every batch takes turns through this, so messages leave one pause (5 to 8 s) apart however many run.
   const pacer = SEND.createPacer();
   const sending = () => S.tasks.some((t) => t.running);
   const isUnread = (c) => c.unread > 0 || c.read === false;
@@ -3203,7 +3203,7 @@
       sd.howNote.hidden = n < 2;
       sd.howNote.textContent = group
         ? "Everyone gets this message in one new group conversation, and can see who else is in it" + (files.length ? " and open " + (files.length === 1 ? "the file." : "the files.") : ".")
-        : "Each conversation gets this text as its own message, " + Math.round(SEND.GAP_MS / 1000) + " seconds apart" + (files.length ? ", with its own copy of " + (files.length === 1 ? "the file" : "the " + files.length + " files") : "") + ". You can keep working while they go out, as long as this tab stays open.";
+        : "Each conversation gets this text as its own message, " + SEND.gapText() + " apart" + (files.length ? ", with its own copy of " + (files.length === 1 ? "the file" : "the " + files.length + " files") : "") + ". You can keep working while they go out, as long as this tab stays open.";
       sd.text.placeholder = group ? "Write the message for the group" : n > 1 ? "Write the message every conversation will get" : "Write your message";
       sd.fileNote.textContent = b.fileNote || "";
       sd.fileNote.hidden = !b.fileNote;
@@ -3483,7 +3483,7 @@
   // A batch that has started is a task. Closing the sending screen (Move to background, the X or
   // Esc) leaves it sending, and the Tasks button in the top bar lists it: its progress, Open to see
   // the sending screen again, Stop, and Remove once it has ended. Tasks take turns through one
-  // pacer, so one message leaves every GAP_MS however many run. When one stops early or ends with
+  // pacer, so one message leaves every 5 to 8 s however many run. When one stops early or ends with
   // people not sent, a banner, a count on the Tasks button and the tab's title say so, and so does
   // a Firefox notification if you turned them on. Tasks live in this tab: closing it stops them
   // (Firefox asks first), and an update of the extension waits until they are done.
@@ -3647,7 +3647,7 @@
       h("div", { class: "menu-sep" }),
       h("label", { class: "menu-check" }, els.notifyBox, "Tell me with a Firefox notification when a task stops or finishes"),
       els.notifyNote,
-      h("p", { class: "menu-desc menu-note", text: "Tasks take turns, so one message leaves every " + Math.round(SEND.GAP_MS / 1000) + " seconds however many are running. They stop if this tab is closed." }));
+      h("p", { class: "menu-desc menu-note", text: "Tasks take turns, so one message leaves every " + SEND.gapText() + " however many are running. They stop if this tab is closed." }));
     details.append(els.tasksBtn, panel);
     // Closes on a click anywhere else, and on Esc (focus goes back to the button).
     // The event's path, not contains(): Remove takes its own row (and itself) out of the menu.

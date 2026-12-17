@@ -70,7 +70,7 @@ def run(pw):
         pg.wait_for_function("window.LIM && LIM.app && (document.querySelector('.status') || document.querySelector('.empty'))", timeout=20000)
         if wait_sync:
             pg.wait_for_function(SYNCED, timeout=60000)
-        pg.evaluate("g => { LIM.send.GAP_MS = g; }", gap)
+        pg.evaluate("g => { LIM.send.GAP_MS = g; LIM.send.WOBBLE_MS = 0; }", gap)
         if not live: pg.evaluate("LIM.app._auto && LIM.app._auto.stop()")
         return pg
 
@@ -3140,6 +3140,14 @@ def run(pw):
         names = [n for n in names if names.count(n) == 1]  # picked by name, so only names that appear once
         check("tasks: precondition: enough conversations to send to", len(names) >= 9, len(names))
         check("tasks: no Tasks button before anything is sent", pg.locator(".tasks-menu").is_hidden())
+        # the real pace, in words: a random 5 to 8 seconds between messages
+        pg.evaluate("(() => { LIM.send.GAP_MS = 5000; LIM.send.WOBBLE_MS = 3000; })()")
+        unselect(); pick(names[0:2]); open_dialog(pg)
+        how = pg.evaluate("[...document.querySelectorAll('.send-dlg .dlg-note')].filter(e => e.className === 'dlg-note' && !e.hidden).map(e => e.textContent).join(' | ')")
+        check("tasks: the sending screen says messages go 5 to 8 seconds apart", "its own message, 5 to 8 seconds apart." in how, how)
+        pg.click(cancel); time.sleep(0.2)
+        pg.evaluate("(() => { LIM.send.GAP_MS = 1000; LIM.send.WOBBLE_MS = 0; })()")
+        check("tasks: precondition: the dialog closed without sending", not dlg_open() and ntasks() == 0)
 
         # ---- a batch moved to the background keeps going; replies and syncs don't wait for it
         n0 = len(posts(pg))

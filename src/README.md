@@ -246,7 +246,7 @@ Choose **One group conversation** to start a new group conversation with everyon
 
 Limits and safeguards:
 
-- Up to 500 conversations per batch for now (normally 10, raised for testing), sent one at a time, 5 seconds apart, so a full batch takes about 40 minutes. You can move it to the background and keep working (see below). Keep the Inbox Manager tab open until the batch finishes: closing the tab stops it, and Firefox asks first.
+- Up to 500 conversations per batch for now (normally 10, raised for testing), sent one at a time with a random pause of 5 to 8 seconds between them, so a full batch takes about 55 minutes. You can move it to the background and keep working (see below). Keep the Inbox Manager tab open until the batch finishes: closing the tab stops it, and Firefox asks first.
 - Message requests you have received, Spam, and conversations with no one else in them are left out. Reply to those in LinkedIn.
 - A message is never sent twice automatically. If LinkedIn does not confirm a message (for example the connection drops mid-send), it is marked **not confirmed** and the batch stops: check that conversation in LinkedIn before sending again.
 - If LinkedIn limits your account or signs you out, the batch stops and the rest are marked **not sent**. **Send to the N not sent** continues later.
@@ -257,7 +257,7 @@ Limits and safeguards:
 While a batch is sending, **Move to background** (or the X, or `Esc`) closes the sending screen and the messages keep going out while you read, reply, sync, archive or start another message.
 
 - A **Tasks** button appears in the top bar, with a spinner while something is sending. Its menu lists every background task, newest first: who it goes to, the first line of the message, how many are sent, and about how long the rest will take. **Open** shows the sending screen again, **Stop** ends it after the message that is going out, and **Remove** takes an ended task off the list (**Clear finished** removes them all).
-- Several tasks take turns, one message each, so together they still send one message every 5 seconds.
+- Several tasks take turns, one message each, so together they still send one message every 5 to 8 seconds.
 - When a task stops early (LinkedIn limits your account, you are signed out, no LinkedIn tab is open, a message is not confirmed) or finishes with some people not sent, a banner at the top of the list says so with **Open task**, the Tasks button shows a red count, and the tab's title starts with "(!)". A problem that affects every message (a limit, a sign-out, no LinkedIn tab, another account) stops the other running tasks too. **Send to the N not sent** on the sending screen continues later.
 - **Tell me with a Firefox notification** in the Tasks menu also shows a Firefox notification when a task ends while you are not looking at the tab. Firefox asks you to allow notifications the first time. Clicking one opens that task.
 - While a task is sending the tab's title shows the progress ("Sending 37 of 120"), the page does not lock itself, and an update of the extension waits until the sending is done.
